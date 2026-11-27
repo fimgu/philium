@@ -12,6 +12,7 @@
 //!   namespace_manifest {workspace_id}              -> Value (policy bundle, no cluster calls)
 //!   workspace_pod_manifest {workspace_id, agent, image?} -> Value (restricted Pod JSON, no cluster calls)
 //!   workspace_target {workspace_id}                  -> read-only identity probe on explicit target
+//!   workspace_namespace_dry_run {workspace_id, cluster_uid} -> namespace creation admission check
 //!   create_pod {agent, agent_id?, image?, repo_url?, branch?, gh_user?} -> {pod, namespace}
 //!   delete_pod {pod, namespace?}                     -> {ok}
 //!   exec {pod, command, namespace?}                  -> {ok, code, stdout, stderr}
@@ -138,6 +139,54 @@ async fn probe_workspace_target(cfg: &Config) -> Result<Value, String> {
     }
     let identity = serde_json::from_slice(&out.stdout).map_err(|_| "Invalid cluster identity response")?;
     workspace_target_response(cfg, &identity)
+}
+
+fn workspace_namespace_admission_manifest(
+    workspace_id: &str,
+    expected_uid: &str,
+    target: &Value,
+) -> Result<Value, String> {
+    if !is_dns_label(expected_uid) || target["cluster_uid"] != expected_uid {
+        return Err("Selected Kubernetes cluster does not match the preflight identity".into());
+    }
+    Ok(namespace_manifest(workspace_id)?["items"][0].clone())
+}
+
+async fn workspace_namespace_dry_run(
+    cfg: &Config,
+    workspace_id: &str,
+    expected_uid: &str,
+) -> Result<Value, String> {
+    use tokio::io::AsyncWriteExt;
+
+    let target = probe_workspace_target(cfg).await?;
+    let manifest = workspace_namespace_admission_manifest(workspace_id, expected_uid, &target)?;
+    let body = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+    let mut child = tokio::process::Command::new("kubectl")
+        .args(["--kubeconfig", &cfg.kubeconfig, "--context", &cfg.context,
+            "--request-timeout=10s", "create", "--dry-run=server", "-f", "-", "-o", "json"])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("kubectl unavailable: {e}"))?;
+    let out = tokio::time::timeout(std::time::Duration::from_secs(15), async move {
+        let mut stdin = child.stdin.take().ok_or("Could not open kubectl input")?;
+        stdin.write_all(&body).await.map_err(|_| "Could not submit namespace template to kubectl")?;
+        drop(stdin);
+        child.wait_with_output().await.map_err(|_| "Could not read kubectl response")
+    }).await.map_err(|_| "Timed out checking namespace admission")??;
+    if !out.status.success() {
+        return Err("Namespace dry run rejected: verify permissions, admission policy, and that the namespace name is unused".into());
+    }
+    let admitted: Value = serde_json::from_slice(&out.stdout).map_err(|_| "Invalid namespace admission response")?;
+    if admitted["kind"] != "Namespace" || admitted["metadata"]["name"] != cfg.namespace
+        || admitted["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] != "restricted"
+    {
+        return Err("Cluster admission returned an unexpected namespace or security profile".into());
+    }
+    Ok(json!({ "namespace": cfg.namespace, "namespace_admitted": true, "persisted": false }))
 }
 
 const WORKSPACE_SERVICE_ACCOUNT: &str = "workspace-runner";
@@ -562,6 +611,12 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             let cfg = workspace_target_config(load(ctx), &arg_str(&args, "workspace_id")?)?;
             probe_workspace_target(&cfg).await
         }
+        "workspace_namespace_dry_run" => {
+            let workspace_id = arg_str(&args, "workspace_id")?;
+            let expected_uid = arg_str(&args, "cluster_uid")?;
+            let cfg = workspace_target_config(load(ctx), &workspace_id)?;
+            workspace_namespace_dry_run(&cfg, &workspace_id, &expected_uid).await
+        }
         "workspace_pod_manifest" => workspace_pod_manifest(
             &load(ctx), &arg_str(&args, "workspace_id")?, &arg_str(&args, "agent")?,
             arg_opt_str(&args, "image").as_deref(),
@@ -692,6 +747,18 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn namespace_admission_rejects_retargeting() {
+        let target = json!({ "cluster_uid": "first-cluster" });
+        for invalid in ["second-cluster", "", "--flag"] {
+            assert!(workspace_namespace_admission_manifest("sample", invalid, &target).is_err());
+        }
+        let manifest = workspace_namespace_admission_manifest("sample", "first-cluster", &target).unwrap();
+        assert_eq!(manifest["kind"], "Namespace");
+        assert_eq!(manifest["metadata"]["name"], "philium-ws-sample");
+        assert_eq!(manifest["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted");
+    }
 
     #[test]
     fn workspace_target_refuses_implicit_or_invalid_contexts() {
