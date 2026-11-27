@@ -9,6 +9,7 @@
 //!   test {}                                          -> {ok, server_version?, namespace_exists, can_create_pods, error?}
 //!   pods {}                                          -> {namespace, pods[]}
 //!   pod_manifest {agent, image?, repo_url?, branch?, gh_user?} -> Value (Pod JSON)
+//!   namespace_manifest {workspace_id}              -> Value (policy bundle, no cluster calls)
 //!   create_pod {agent, agent_id?, image?, repo_url?, branch?, gh_user?} -> {pod, namespace}
 //!   delete_pod {pod, namespace?}                     -> {ok}
 //!   exec {pod, command, namespace?}                  -> {ok, code, stdout, stderr}
@@ -90,6 +91,31 @@ fn is_dns_label(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
+}
+
+/// Render only. Namespace lifecycle and network enforcement must be verified before
+/// a runner is launched, so callers cannot accidentally opt an existing agent in.
+fn namespace_manifest(workspace_id: &str) -> Result<Value, String> {
+    if !is_dns_label(workspace_id) || workspace_id.len() > 50 {
+        return Err("workspace_id must be a lowercase DNS label of at most 50 characters".into());
+    }
+    let ns = format!("philium-ws-{workspace_id}");
+    let labels = json!({
+        "app.kubernetes.io/managed-by": "philium",
+        "philium.dev/workspace": workspace_id,
+        "pod-security.kubernetes.io/enforce": "restricted",
+    });
+    Ok(json!({ "apiVersion": "v1", "kind": "List", "items": [
+        { "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": ns, "labels": labels } },
+        { "apiVersion": "v1", "kind": "ResourceQuota", "metadata": { "name": "workspace-capacity", "namespace": ns },
+          "spec": { "hard": { "pods": "8", "requests.cpu": "2", "limits.cpu": "4", "requests.memory": "2Gi", "limits.memory": "4Gi", "persistentvolumeclaims": "2", "requests.storage": "10Gi" } } },
+        { "apiVersion": "v1", "kind": "LimitRange", "metadata": { "name": "workspace-defaults", "namespace": ns },
+          "spec": { "limits": [{ "type": "Container", "defaultRequest": { "cpu": "250m", "memory": "256Mi" }, "default": { "cpu": "1", "memory": "1Gi" } }] } },
+        { "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": "workspace-runner", "namespace": ns }, "automountServiceAccountToken": false },
+        { "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": { "name": "workspace-only", "namespace": ns },
+          "spec": { "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
+            "ingress": [{ "from": [{ "podSelector": {} }] }], "egress": [{ "to": [{ "podSelector": {} }] }] } }
+    ] }))
 }
 
 fn safe_arg(s: &str, field: &str) -> Result<(), String> {
@@ -458,6 +484,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             .await
             .map_err(|e| e.to_string())?
         }
+        "namespace_manifest" => namespace_manifest(&arg_str(&args, "workspace_id")?),
         "pod_manifest" => {
             let cfg = load(ctx);
             let agent = arg_str(&args, "agent")?;
@@ -584,6 +611,26 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_namespace_manifest_is_scoped() {
+        let bundle = namespace_manifest("workspace-42").unwrap();
+        let items = bundle["items"].as_array().unwrap();
+        assert_eq!(items[0]["metadata"]["name"], "philium-ws-workspace-42");
+        assert_eq!(items[0]["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted");
+        for item in &items[1..] {
+            assert_eq!(item["metadata"]["namespace"], "philium-ws-workspace-42");
+        }
+        assert_eq!(items[1]["spec"]["hard"]["pods"], "8");
+        assert_eq!(items[3]["automountServiceAccountToken"], false);
+        assert_eq!(items[4]["spec"]["policyTypes"], json!(["Ingress", "Egress"]));
+        assert_eq!(items[4]["spec"]["ingress"], json!([{ "from": [{ "podSelector": {} }] }]));
+        assert_eq!(items[4]["spec"]["egress"], json!([{ "to": [{ "podSelector": {} }] }]));
+        for bad in ["", "a/b", "UPPER", "--all", "trailing-", &"x".repeat(51)] {
+            assert!(namespace_manifest(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(namespace_manifest(&"x".repeat(50)).is_ok());
+    }
 
     #[test]
     fn config_round_trip_and_validation() {

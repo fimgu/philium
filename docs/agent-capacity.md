@@ -16,4 +16,6 @@ Go build path normalization is opt-in. It uses Go's existing cache in Standard s
 
 A namespace is not a virtual Kubernetes control plane. Workloads that need CRDs or other cluster-scoped resources, or a stronger boundary between mutually untrusted tenants, must use a dedicated cluster or a separately validated virtual-cluster mode. Never give agents the provisioner's kubeconfig. Do not report isolation active until the selected cluster has verified policies that enforce it.
 
+`k8s_exec.namespace_manifest` only renders a candidate policy bundle. It does not provision a namespace, bind runner permissions, launch pods, or delete resources. The template allows traffic only between pods in that namespace, so DNS and external access would need explicit policy before use. The legacy runner is not wired to the bundle or configured for its restricted pod security profile.
+
 Before enabling shared mode, verify quota enforcement, lateral traffic denial, scoped service-account permissions, and two-agent cleanup on both a disposable local cluster and an explicitly authorized EKS sandbox. Persist the creation target and the resource identity for cleanup. Treat a changed target, missing ownership record, or mismatched identity as a refusal to delete, not a fallback to the current context. No existing environment is stopped or migrated by turning the new mode on or off.
