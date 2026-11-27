@@ -10,6 +10,7 @@
 //!   pods {}                                          -> {namespace, pods[]}
 //!   pod_manifest {agent, image?, repo_url?, branch?, gh_user?} -> Value (Pod JSON)
 //!   namespace_manifest {workspace_id}              -> Value (policy bundle, no cluster calls)
+//!   workspace_pod_manifest {workspace_id, agent, image?} -> Value (restricted Pod JSON, no cluster calls)
 //!   create_pod {agent, agent_id?, image?, repo_url?, branch?, gh_user?} -> {pod, namespace}
 //!   delete_pod {pod, namespace?}                     -> {ok}
 //!   exec {pod, command, namespace?}                  -> {ok, code, stdout, stderr}
@@ -93,13 +94,18 @@ fn is_dns_label(s: &str) -> bool {
         && !s.ends_with('-')
 }
 
-/// Render only. Namespace lifecycle and network enforcement must be verified before
-/// a runner is launched, so callers cannot accidentally opt an existing agent in.
-fn namespace_manifest(workspace_id: &str) -> Result<Value, String> {
+fn workspace_namespace(workspace_id: &str) -> Result<String, String> {
     if !is_dns_label(workspace_id) || workspace_id.len() > 50 {
         return Err("workspace_id must be a lowercase DNS label of at most 50 characters".into());
     }
-    let ns = format!("philium-ws-{workspace_id}");
+    Ok(format!("philium-ws-{workspace_id}"))
+}
+
+const WORKSPACE_SERVICE_ACCOUNT: &str = "workspace-runner";
+
+/// Render only. Namespace lifecycle and network enforcement must be verified before launch.
+fn namespace_manifest(workspace_id: &str) -> Result<Value, String> {
+    let ns = workspace_namespace(workspace_id)?;
     let labels = json!({
         "app.kubernetes.io/managed-by": "philium",
         "philium.dev/workspace": workspace_id,
@@ -111,7 +117,7 @@ fn namespace_manifest(workspace_id: &str) -> Result<Value, String> {
           "spec": { "hard": { "pods": "8", "requests.cpu": "2", "limits.cpu": "4", "requests.memory": "2Gi", "limits.memory": "4Gi", "persistentvolumeclaims": "2", "requests.storage": "10Gi" } } },
         { "apiVersion": "v1", "kind": "LimitRange", "metadata": { "name": "workspace-defaults", "namespace": ns },
           "spec": { "limits": [{ "type": "Container", "defaultRequest": { "cpu": "250m", "memory": "256Mi" }, "default": { "cpu": "1", "memory": "1Gi" } }] } },
-        { "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": "workspace-runner", "namespace": ns }, "automountServiceAccountToken": false },
+        { "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": WORKSPACE_SERVICE_ACCOUNT, "namespace": ns }, "automountServiceAccountToken": false },
         { "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": { "name": "workspace-only", "namespace": ns },
           "spec": { "podSelector": {}, "policyTypes": ["Ingress", "Egress"],
             "ingress": [{ "from": [{ "podSelector": {} }] }], "egress": [{ "to": [{ "podSelector": {} }] }] } }
@@ -196,7 +202,7 @@ pub fn sanitize_pod_name(agent: &str) -> String {
     full.chars().take(63).collect::<String>().trim_end_matches('-').to_string()
 }
 
-/// Deterministic, non-root Pod manifest for one Philium agent running in k3s or EKS.
+/// Legacy Pod manifest for one Philium agent running in k3s or EKS.
 pub fn build_pod_manifest(
     cfg: &Config,
     agent: &str,
@@ -264,6 +270,34 @@ pub fn build_pod_manifest(
             }]
         }
     }))
+}
+
+fn workspace_pod_manifest(
+    cfg: &Config,
+    workspace_id: &str,
+    agent: &str,
+    image: Option<&str>,
+) -> Result<Value, String> {
+    if !is_dns_label(agent) || agent.len() > 55 {
+        return Err("agent must be a lowercase DNS label of at most 55 characters".into());
+    }
+    let mut scoped = cfg.clone();
+    scoped.namespace = workspace_namespace(workspace_id)?;
+    let mut pod = build_pod_manifest(&scoped, agent, image, None, None, None)?;
+    pod["metadata"]["labels"]["philium.dev/workspace"] = json!(workspace_id);
+    let spec = &mut pod["spec"];
+    spec["serviceAccountName"] = json!(WORKSPACE_SERVICE_ACCOUNT);
+    spec["enableServiceLinks"] = json!(false);
+    spec["os"] = json!({ "name": "linux" });
+    spec["nodeSelector"] = json!({ "kubernetes.io/os": "linux" });
+    spec["securityContext"] = json!({
+        "runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+        "seccompProfile": { "type": "RuntimeDefault" }
+    });
+    spec["containers"][0]["securityContext"] = json!({
+        "allowPrivilegeEscalation": false, "capabilities": { "drop": ["ALL"] }
+    });
+    Ok(pod)
 }
 
 /// Safe teardown invoked by `reaper::destroy` for `kind == "k8s_pod"`.
@@ -485,6 +519,10 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             .map_err(|e| e.to_string())?
         }
         "namespace_manifest" => namespace_manifest(&arg_str(&args, "workspace_id")?),
+        "workspace_pod_manifest" => workspace_pod_manifest(
+            &load(ctx), &arg_str(&args, "workspace_id")?, &arg_str(&args, "agent")?,
+            arg_opt_str(&args, "image").as_deref(),
+        ),
         "pod_manifest" => {
             let cfg = load(ctx);
             let agent = arg_str(&args, "agent")?;
@@ -611,6 +649,29 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn workspace_pod_rpc_renders_without_modifying_legacy_configuration() {
+        let ctx = Ctx::test();
+        let cfg = load(&ctx);
+        let args = json!({ "workspace_id": "workspace-42", "agent": "agent-1", "image": "example/runner" });
+        let pod = call(&ctx, "workspace_pod_manifest", args.clone()).await.unwrap();
+        let bundle = namespace_manifest("workspace-42").unwrap();
+        let account = &bundle["items"][3]["metadata"];
+        assert_eq!(pod["metadata"]["namespace"], account["namespace"]);
+        assert_eq!(pod["spec"]["serviceAccountName"], account["name"]);
+        assert_eq!(pod["spec"]["automountServiceAccountToken"], false);
+        assert_eq!(pod["spec"]["securityContext"]["runAsNonRoot"], true);
+        assert_eq!(pod["spec"]["securityContext"]["seccompProfile"]["type"], "RuntimeDefault");
+        let security = &pod["spec"]["containers"][0]["securityContext"];
+        assert_eq!(security["allowPrivilegeEscalation"], false);
+        assert_eq!(security["capabilities"]["drop"], json!(["ALL"]));
+        let legacy = call(&ctx, "pod_manifest", args).await.unwrap();
+        assert_eq!(legacy["metadata"]["namespace"], cfg.namespace);
+        assert!(legacy["spec"]["serviceAccountName"].is_null());
+        assert_eq!(load(&ctx), cfg);
+        assert!(workspace_pod_manifest(&cfg, "workspace-42", &"x".repeat(56), Some("example/runner")).is_err());
+    }
 
     #[test]
     fn workspace_namespace_manifest_is_scoped() {
