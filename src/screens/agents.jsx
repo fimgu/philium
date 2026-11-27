@@ -581,7 +581,9 @@ function AgentView(props) {
   useVisibleEvent("agents:changed", (p) => { if (p.id === props.id) refetch(); });
   useVisibleEvent("library", () => refetch(), { debounceMs: 250 });
 
-  const a = () => info()?.id === props.id ? info() : props.agent;
+  // Read without suspending: a refetch on every agents:changed must not blank the whole screen.
+  const infoNow = () => (info.state === "ready" || info.state === "refreshing") ? info.latest : undefined;
+  const a = () => infoNow()?.id === props.id ? infoNow() : props.agent;
   const state = () => agentNeedsToolApproval(a(), store.agentApprovals()) ? "waiting" : a()?.state;
   const [effort, setEffort] = createSignal("default");
   const [effortPending, setEffortPending] = createSignal(false);
@@ -1005,7 +1007,7 @@ function AgentView(props) {
             <Conversation agent={a()?.name} events={events()} busy={busy()} readOnly={!live()} loadAttachment={agentAttachmentLoader(props.id)} onForkAt={handleForkAt} onEditAt={handleEditAt} emptyText={historyLoading() ? "Loading saved conversation…" : historyError() ? "History could not be loaded. Retry above." : isProvisioning() ? "Starting agent…" : live() ? "Send the first message to start." : "No saved messages. This agent is stopped. Resume it to continue."}
               externalApprovals />
             <Composer draftKey={`agent:${props.id}`} mentionTarget={a()?.worktree_id ? { worktree_id: a().worktree_id } : null} dropTarget={() => agentMain} onSend={send} busy={busy()} disabled={!live()}
-              onQueue={queue} onSteer={steer} queued={queued() ?? []} queueTarget={a()?.name}
+              onQueue={queue} onSteer={steer} queued={((queued.state === "ready" || queued.state === "refreshing") ? queued.latest : null) ?? []} queueTarget={a()?.name}
               onTakeQueued={(q) => rpc("agents.queue_take", { id: props.id, item: q.id }).then((r) => r?.text).catch((e) => { toast(String(e), "danger"); return null; })}
               onRemoveQueued={(q) => rpc("agents.queue_remove", { id: props.id, item: q.id }).catch((e) => toast(String(e), "danger"))} onCancel={() => rpc("agents.cancel", { id: props.id }, { action: true }).catch((e) => toast(String(e), "danger"))}
               effort={effort()} speed={effortSpeed(effort())} effortOptions={activeModel()?.effort_details ?? []} effortPending={effortPending()} onEffort={changeEffort} onSpeed={changeEffort} onSlashModel={handleSlashModel}
@@ -1014,7 +1016,7 @@ function AgentView(props) {
           </Show>
           <Show when={tab() === "terms"}><Terminals id={props.id} /></Show>
           <Show when={tab() === "changes"}><Changes id={props.id} agent={a()} onOpenShell={() => setAside("terminal")} /></Show>
-          <Show when={tab() === "info" && info()}><Details agent={info()} onRefetch={refetch} /></Show>
+          <Show when={tab() === "info" && infoNow()}><Details agent={infoNow()} onRefetch={refetch} /></Show>
         </div>
         <div class="agent-aside" classList={{ hidden: aside() === "none" }} style={{ width: `${asideW()}px` }}>
           <div class="aside-grip" onPointerDown={drag} title="Drag to resize" />
