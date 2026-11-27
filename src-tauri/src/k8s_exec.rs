@@ -122,13 +122,16 @@ fn workspace_target_response(cfg: &Config, identity: &Value) -> Result<Value, St
     Ok(json!({ "context": cfg.context, "namespace": cfg.namespace, "cluster_uid": uid }))
 }
 
-fn probe_workspace_target(cfg: &Config) -> Result<Value, String> {
+async fn probe_workspace_target(cfg: &Config) -> Result<Value, String> {
     // Use --kubeconfig, not KUBECONFIG, so the probe cannot merge a list of files.
-    let out = Command::new("kubectl")
+    let out = tokio::time::timeout(std::time::Duration::from_secs(15), tokio::process::Command::new("kubectl")
         .args(["--kubeconfig", &cfg.kubeconfig, "--context", &cfg.context,
             "--request-timeout=10s", "get", "namespace", "kube-system", "-o", "json"])
+        .kill_on_drop(true)
         .stdin(Stdio::null())
-        .output()
+        .output())
+        .await
+        .map_err(|_| "Timed out while checking the selected Kubernetes context")?
         .map_err(|e| format!("kubectl unavailable: {e}"))?;
     if !out.status.success() {
         return Err("Could not read cluster identity: verify the selected context can get namespace kube-system".into());
@@ -557,7 +560,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         "namespace_manifest" => namespace_manifest(&arg_str(&args, "workspace_id")?),
         "workspace_target" => {
             let cfg = workspace_target_config(load(ctx), &arg_str(&args, "workspace_id")?)?;
-            tokio::task::spawn_blocking(move || probe_workspace_target(&cfg)).await.map_err(|e| e.to_string())?
+            probe_workspace_target(&cfg).await
         }
         "workspace_pod_manifest" => workspace_pod_manifest(
             &load(ctx), &arg_str(&args, "workspace_id")?, &arg_str(&args, "agent")?,
