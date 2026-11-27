@@ -11,6 +11,7 @@
 //!   pod_manifest {agent, image?, repo_url?, branch?, gh_user?} -> Value (Pod JSON)
 //!   namespace_manifest {workspace_id}              -> Value (policy bundle, no cluster calls)
 //!   workspace_pod_manifest {workspace_id, agent, image?} -> Value (restricted Pod JSON, no cluster calls)
+//!   workspace_target {workspace_id}                  -> read-only identity probe on explicit target
 //!   create_pod {agent, agent_id?, image?, repo_url?, branch?, gh_user?} -> {pod, namespace}
 //!   delete_pod {pod, namespace?}                     -> {ok}
 //!   exec {pod, command, namespace?}                  -> {ok, code, stdout, stderr}
@@ -99,6 +100,41 @@ fn workspace_namespace(workspace_id: &str) -> Result<String, String> {
         return Err("workspace_id must be a lowercase DNS label of at most 50 characters".into());
     }
     Ok(format!("philium-ws-{workspace_id}"))
+}
+
+fn workspace_target_config(mut cfg: Config, workspace_id: &str) -> Result<Config, String> {
+    cfg.namespace = workspace_namespace(workspace_id)?;
+    cfg.context = cfg.context.trim().to_owned();
+    cfg.kubeconfig = cfg.kubeconfig.trim().to_owned();
+    validate(&cfg)?;
+    if !cfg.enabled || cfg.context.is_empty() || !std::path::Path::new(&cfg.kubeconfig).is_absolute() {
+        return Err("Shared workspace preflight requires Remote Execution, an explicit context, and an absolute kubeconfig path".into());
+    }
+    Ok(cfg)
+}
+
+fn workspace_target_response(cfg: &Config, identity: &Value) -> Result<Value, String> {
+    let metadata = &identity["metadata"];
+    let uid = metadata["uid"].as_str().filter(|s| is_dns_label(s));
+    if identity["kind"] != "Namespace" || metadata["name"] != "kube-system" || uid.is_none() {
+        return Err("Could not verify cluster identity from the kube-system namespace".into());
+    }
+    Ok(json!({ "context": cfg.context, "namespace": cfg.namespace, "cluster_uid": uid }))
+}
+
+fn probe_workspace_target(cfg: &Config) -> Result<Value, String> {
+    // Use --kubeconfig, not KUBECONFIG, so the probe cannot merge a list of files.
+    let out = Command::new("kubectl")
+        .args(["--kubeconfig", &cfg.kubeconfig, "--context", &cfg.context,
+            "--request-timeout=10s", "get", "namespace", "kube-system", "-o", "json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("kubectl unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err("Could not read cluster identity: verify the selected context can get namespace kube-system".into());
+    }
+    let identity = serde_json::from_slice(&out.stdout).map_err(|_| "Invalid cluster identity response")?;
+    workspace_target_response(cfg, &identity)
 }
 
 const WORKSPACE_SERVICE_ACCOUNT: &str = "workspace-runner";
@@ -519,6 +555,10 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             .map_err(|e| e.to_string())?
         }
         "namespace_manifest" => namespace_manifest(&arg_str(&args, "workspace_id")?),
+        "workspace_target" => {
+            let cfg = workspace_target_config(load(ctx), &arg_str(&args, "workspace_id")?)?;
+            tokio::task::spawn_blocking(move || probe_workspace_target(&cfg)).await.map_err(|e| e.to_string())?
+        }
         "workspace_pod_manifest" => workspace_pod_manifest(
             &load(ctx), &arg_str(&args, "workspace_id")?, &arg_str(&args, "agent")?,
             arg_opt_str(&args, "image").as_deref(),
@@ -649,6 +689,29 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_target_refuses_implicit_or_invalid_contexts() {
+        let mut cfg = Config::default();
+        cfg.kubeconfig = std::env::temp_dir().join("fixture-kubeconfig").to_string_lossy().into_owned();
+        cfg.context = " selected-sandbox ".into();
+        assert!(workspace_target_config(cfg.clone(), "sample").is_err());
+        cfg.enabled = true;
+        let target = workspace_target_config(cfg.clone(), "sample").unwrap();
+        assert_eq!(target.context, "selected-sandbox");
+        assert_eq!(target.namespace, "philium-ws-sample");
+        let obj = |kind, name, uid| json!({ "kind": kind, "metadata": { "name": name, "uid": uid } });
+        assert_eq!(workspace_target_response(&target, &obj("Namespace", "kube-system", "cluster-1")).unwrap(),
+            json!({ "context": "selected-sandbox", "namespace": "philium-ws-sample", "cluster_uid": "cluster-1" }));
+        for identity in [obj("Namespace", "other", "cluster-1"), obj("Pod", "kube-system", "cluster-1"), obj("Namespace", "kube-system", "")] {
+            assert!(workspace_target_response(&target, &identity).is_err());
+        }
+        cfg.context = " ".into();
+        assert!(workspace_target_config(cfg.clone(), "sample").is_err());
+        cfg.context = "selected-sandbox".into();
+        cfg.kubeconfig = "relative/config".into();
+        assert!(workspace_target_config(cfg, "sample").is_err());
+    }
 
     #[tokio::test]
     async fn workspace_pod_rpc_renders_without_modifying_legacy_configuration() {
