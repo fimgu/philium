@@ -61,6 +61,7 @@ pub struct Runtime {
     pub env: Vec<(String, String)>,
     /// Seatbelt policy for Strict agents; commands they run are wrapped too.
     pub policy: Option<crate::sandbox::Policy>,
+    turns: tokio::sync::Mutex<()>,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -478,7 +479,7 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
             s.push_str(
                 "- You coordinate:\n\
                  1. Read `## Codebase map` and `## Worktrees and branches` above. Use `repo_context` and `session_search` when you need more.\n\
-                 2. Break the goal into board tasks (`board_create`) and spawn focused workers (`agent_spawn` with `role: \"worker\"` or `\"reviewer\"`, `task_id`, and `job`: `explore` for searching and running tests, `code` for writing code, `verify` for confirming a finding), 2 to 6 at a time. Give tasks that touch different files to different workers.\n\
+                 2. Delegate only when independent work or a second check is worth another session. Handle small or sequential work yourself. Spawn one or two focused helpers first, and add more only when they can work independently. Set `job` to `explore`, `code`, or `verify` and omit `model` so workspace routing can choose according to configured models and available quota. Do not duplicate builds or tests across helpers.\n\
                  3. Follow them with `agent_status` and `mail_read`. Before finishing, check each worker's branch with `repo_context {branch}`. `repo_context` also lists clashes between worktrees.\n\
                  4. Send the person one summary.\n",
             );
@@ -627,10 +628,12 @@ fn helper_scope(ctx: &Ctx, parent: &str, repo: Option<&str>, model: Option<&str>
     if repo != p["repo"].as_str() || (parent_strict && !strict) {
         return Err("Helpers must keep the parent's workspace, model recipient and restrictions".into());
     }
-    // Same model as the parent, or (routing on, parent not Strict) an allowed, trusted, enabled
+    // Same recipient as the parent, or (routing on, parent not Strict) an allowed, trusted, enabled
     // provider for this workspace. Rechecked at every provision.
     let model_ok = model.is_some_and(|m| {
-        m == parent_model || (!parent_strict && !strict && crate::routing::helper_model_ok(ctx, repo, parent_model, m))
+        m == parent_model
+            || (parent_strict == strict && m.split_once('/').zip(parent_model.split_once('/')).is_some_and(|((provider, _), (parent_provider, _))| provider == parent_provider))
+            || (!parent_strict && !strict && crate::routing::helper_model_ok(ctx, repo, parent_model, m))
     });
     if !model_ok {
         return Err("Helpers must keep the parent's workspace, model recipient and restrictions".into());
@@ -795,6 +798,13 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         ("BROWSER".into(), open_shim),
         ("PATH".into(), path),
     ];
+    if !strict && cfg!(target_os = "macos") {
+        env.push(("PHILIUM_BUILD_SLOTS".into(), crate::surfaces::build_slots(ctx).to_string()));
+        env.push(("PHILIUM_BUILD_SLOT_DIR".into(), ctx.data_dir.join("build-slots").to_string_lossy().into()));
+        if ctx.setting("build.go_trimpath", "false") == "true" {
+            env.push(("PHILIUM_GO_TRIMPATH".into(), "1".into()));
+        }
+    }
     // Agent worktrees of one repo share a target dir so each new worktree does not compile cold.
     if let Some(rid) = row["repo_id"].as_str() {
         let t = ctx.data_dir.join("cargo-target").join(rid);
@@ -902,7 +912,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     )?;
 
     let pump = tokio::spawn(pump_events(ctx.clone(), id.to_string(), hal.clone(), session.clone()));
-    let rt = Arc::new(Runtime { hal: hal.clone(), session: session.clone(), name: name.clone(), cwd, strict, env, policy, pump });
+    let rt = Arc::new(Runtime { hal: hal.clone(), session: session.clone(), name: name.clone(), cwd, strict, env, policy, turns: Default::default(), pump });
     if let Some(old) = runtimes().lk().insert(id.to_string(), rt) {
         old.pump.abort();
         tokio::task::spawn_blocking(move || old.hal.stop());
@@ -1385,6 +1395,43 @@ fn rt(id: &str) -> Result<Arc<Runtime>, String> {
     Ok(r)
 }
 
+fn next_model_key(id: &str) -> String {
+    format!("agent.next_model.{id}")
+}
+
+fn validate_manual_model(ctx: &Ctx, id: &str, row: &Value, model: &str) -> Result<String, String> {
+    let (p, m) = providers::resolve(ctx, Some(model))?;
+    let strict = row["strict"].as_i64() == Some(1);
+    let same_provider = row["model_ref"].as_str().and_then(|r| r.split_once('/')).is_some_and(|(id, _)| id == p.id);
+    if strict && (p.trusted || !same_provider) {
+        return Err("A Strict agent can only switch models within its provider".into());
+    }
+    if !strict && !p.trusted {
+        return Err("Switching to an untrusted provider needs a new Strict agent".into());
+    }
+    if !same_provider && (row["parent_id"].is_string() || !ctx.db.query("SELECT id FROM agents WHERE parent_id=?1 LIMIT 1", [id])?.is_empty()) {
+        return Err("This agent is in a helper family. Pick another model on the same provider, or start a separate agent to switch providers.".into());
+    }
+    Ok(format!("{}/{}", p.id, m))
+}
+
+async fn apply_manual_model(ctx: &Arc<Ctx>, id: &str, row: &Value, model: &str) -> Result<(), String> {
+    let model = validate_manual_model(ctx, id, row, model)?;
+    let cur_eff = ctx.db.kv_get(&format!("agent.effort.{id}")).unwrap_or_else(|| "default".into());
+    let next_eff = providers::validate_effort_for_ref(ctx, Some(&model), &cur_eff).unwrap_or_else(|_| "default".into());
+    if let Some(rt) = runtime(id) {
+        rt.hal.call(reqwest::Method::PATCH, &format!("/sessions/{}", rt.session), Some(json!({ "model": model }))).await?;
+    }
+    ctx.db.exec("UPDATE agents SET model_ref=?2 WHERE id=?1", rusqlite::params![id, model])?;
+    ctx.db.kv_set(&next_model_key(id), "")?;
+    if next_eff != cur_eff {
+        ctx.db.kv_set(&format!("agent.effort.{id}"), &next_eff)?;
+    }
+    ctx.gateway.set_effort(row["name"].as_str(), Some(&next_eff));
+    ctx.emit("agents:changed", json!({ "id": id, "effort": next_eff }));
+    Ok(())
+}
+
 pub async fn send(ctx: &Arc<Ctx>, id: &str, text: &str) -> Result<Value, String> {
     send_with_images(ctx, id, text, json!([])).await
 }
@@ -1398,6 +1445,14 @@ pub(crate) fn message_body(text: &str, images: Value) -> Value {
 
 pub async fn send_with_images(ctx: &Arc<Ctx>, id: &str, text: &str, images: Value) -> Result<Value, String> {
     let r = rt(id)?;
+    let _turn = r.turns.lock().await;
+    if let Some(model) = ctx.db.kv_get(&next_model_key(id)).filter(|m| !m.is_empty()) {
+        let row = get_row(ctx, id).ok_or("Agent not found")?;
+        if matches!(row["state"].as_str(), Some("running" | "waiting")) {
+            return Err("session is busy. The model switch will apply to the next turn.".into());
+        }
+        apply_manual_model(ctx, id, &row, &model).await?;
+    }
     if text != CONTINUE_AFTER_LIMIT {
         if let Some(v) = retry_state(ctx, id).filter(|v| v["until"].is_i64()) {
             let _ = ctx.db.kv_set(&retry_key(id), &json!({ "attempt": v["attempt"] }).to_string());
@@ -1566,7 +1621,7 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
 }
 
 /// May the routing watcher move this helper to `model`? Only routed, non-Strict helpers, and only
-/// within the workspace's allowed set. The user-facing `set_model` stays closed for helpers.
+/// within the workspace's allowed set. Manual switches inside a family stay on the same provider.
 pub fn routed_switch_check(ctx: &Ctx, row: &Value, model: &str) -> Result<(), String> {
     let parent = row["parent_id"].as_str().and_then(|p| get_row(ctx, p)).ok_or("Only helpers are routed")?;
     if row["strict"].as_i64() == Some(1) || parent["strict"].as_i64() == Some(1) {
@@ -1983,6 +2038,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 "SELECT * FROM resources WHERE agent_id=?1 AND state!='released' ORDER BY created_at",
                 [&id]
             )?);
+            row["next_model_ref"] = json!(ctx.db.kv_get(&next_model_key(&id)).filter(|m| !m.is_empty()));
             row["children"] = json!(ctx.db.query("SELECT id,name,state,role FROM agents WHERE parent_id=?1", [&id])?);
             if let Some(parent) = row["parent_id"].as_str().and_then(|p| get_row(ctx, p)) {
                 row["parent_name"] = parent["name"].clone();
@@ -2391,32 +2447,23 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         "set_model" => {
             let id = id()?;
             let model = ctx::arg_str(&args, "model")?;
+            let runtime = runtime(&id);
+            let _turn = match &runtime {
+                Some(rt) => Some(rt.turns.lock().await),
+                None => None,
+            };
             let row = get_row(ctx, &id).ok_or_else(|| crate::ctx::not_found("Agent not found"))?;
-            let (p, m) = providers::resolve(ctx, Some(&model))?;
-            let strict = row["strict"].as_i64() == Some(1);
-            if strict && !(p.trusted == false && row["model_ref"].as_str().unwrap_or("").starts_with(&format!("{}/", p.id))) {
-                return Err("a Strict agent can only switch models within its provider".into());
+            let r = validate_manual_model(ctx, &id, &row, &model)?;
+            if row["model_ref"].as_str() == Some(&r) {
+                ctx.db.kv_set(&next_model_key(&id), "")?;
+            } else if runtime.is_some() || row["state"] == "provisioning" {
+                // Never patch while HAL may be processing a turn. Apply immediately before
+                // the next message, including queued messages and coordinator mail.
+                ctx.db.kv_set(&next_model_key(&id), &r)?;
+            } else {
+                apply_manual_model(ctx, &id, &row, &r).await?;
             }
-            if !strict && !p.trusted {
-                return Err("switching to an untrusted provider needs a new Strict agent".into());
-            }
-            let r = format!("{}/{}", p.id, m);
-            if r != row["model_ref"] && (row["parent_id"].is_string() || !ctx.db.query("SELECT id FROM agents WHERE parent_id=?1 LIMIT 1", [&id])?.is_empty()) {
-                return Err("Start a separate agent to change the recipient of a helper family".into());
-            }
-            let cur_eff = ctx.db.kv_get(&format!("agent.effort.{id}")).unwrap_or_else(|| "default".into());
-            let next_eff = providers::validate_effort_for_ref(ctx, Some(&r), &cur_eff).unwrap_or_else(|_| "default".into());
-            if next_eff != cur_eff {
-                let _ = ctx.db.kv_set(&format!("agent.effort.{id}"), &next_eff);
-            }
-            ctx.gateway.set_effort(row["name"].as_str(), Some(&next_eff));
-            if let Some(rt) = runtime(&id) {
-                rt.hal
-                    .call(reqwest::Method::PATCH, &format!("/sessions/{}", rt.session), Some(json!({ "model": r })))
-                    .await?;
-            }
-            ctx.db.exec("UPDATE agents SET model_ref=?2 WHERE id=?1", rusqlite::params![id, r])?;
-            ctx.emit("agents:changed", json!({ "id": id, "effort": next_eff }));
+            ctx.emit("agents:changed", json!({ "id": id }));
             Ok(json!(r))
         }
         // A1: turn checkpoints live in HAL. Older HAL answers 404, shown as unavailable.
@@ -3223,9 +3270,30 @@ mod tests {
     fn fake_runtime(id: &str, base: String) {
         let rt = Runtime {
             hal: Arc::new(Hal::remote(base)), session: "s1".into(), name: id.into(), cwd: PathBuf::from("/tmp"),
-            strict: false, env: vec![], policy: None, pump: tokio::spawn(async {}),
+            strict: false, env: vec![], policy: None, turns: Default::default(), pump: tokio::spawn(async {}),
         };
         runtimes().lk().insert(id.to_string(), Arc::new(rt));
+    }
+
+    #[tokio::test]
+    async fn manual_model_change_waits_for_next_turn() {
+        let ctx = routing_fixture();
+        let (base, seen) = fake_hal().await;
+        let id = new_id();
+        ctx.db.exec("UPDATE agents SET state='idle' WHERE id='lead'", []).unwrap();
+        ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,parent_id,state,created_at,last_active_at) VALUES(?1,?1,'r','a/m1','lead','running',0,0)", [&id]).unwrap();
+        fake_runtime(&id, base);
+        assert!(call(&ctx, "set_model", json!({"id": id, "model":"b/m2"})).await.is_err());
+        assert_eq!(call(&ctx, "set_model", json!({"id": id, "model":"a/m2"})).await.unwrap(), "a/m2");
+        assert!(send(&ctx, &id, "too soon").await.is_err());
+        assert!(seen.lk().is_empty());
+        ctx.db.exec("UPDATE agents SET state='idle' WHERE id=?1", [&id]).unwrap();
+        send(&ctx, &id, "next turn").await.unwrap();
+        runtimes().lk().remove(&id);
+        assert_eq!(get_row(&ctx, &id).unwrap()["model_ref"], "a/m2");
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("a/m2"), None, false).is_ok());
+        assert!(seen.lk()[0].starts_with("PATCH /sessions/s1 {\"model\":\"a/m2\"}"));
+        assert!(seen.lk()[1].starts_with("POST /sessions/s1/messages "));
     }
 
     #[tokio::test]

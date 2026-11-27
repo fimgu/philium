@@ -711,6 +711,15 @@ export default function Settings() {
                   onChange={(v) => save("release_engineering_tools", v ? "true" : "false")}
                 />
               </Field>
+              <Field label="Concurrent local Go builds" hint="Applies to new Standard agent sessions on macOS. Auto reserves capacity for the desktop.">
+                <select aria-label="Concurrent local Go builds" value={value("build.slots", "")} disabled={busy()} onChange={(e) => save("build.slots", e.currentTarget.value)}>
+                  <option value="">Auto</option>
+                  <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(n) => <option value={n}>{n}</option>}</For>
+                </select>
+              </Field>
+              <Field label="Reuse Go builds across worktrees" hint="Opt in for new agent sessions. Removes absolute source paths from Go builds. Tests keep their existing defaults.">
+                <Toggle on={value("build.go_trimpath", "false") === "true"} disabled={busy()} label="Enable Go trimpath" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
+              </Field>
               <Field label="Workday sidebar item" hint="Pin the personal Workday activity log under System (always accessible via ⌘K).">
                 <Toggle
                   on={value("show_workday", "false") === "true"}

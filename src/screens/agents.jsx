@@ -589,7 +589,7 @@ function AgentView(props) {
   const [effortPending, setEffortPending] = createSignal(false);
   let effortRequest = 0;
   onCleanup(() => effortRequest++);
-  createEffect(on(() => props.id, (id) => {
+  createEffect(on([() => props.id, () => a()?.model_ref], ([id]) => {
     const request = ++effortRequest;
     setEffort("default");
     setEffortPending(true);
@@ -614,23 +614,27 @@ function AgentView(props) {
   const live = () => a()?.id === props.id ? a()?.live : props.agent?.live;
   const activeModel = createMemo(() => (models() ?? []).find((m) => m.ref === a()?.model_ref));
 
+  const [modelPending, setModelPending] = createSignal(false);
+  const nextModel = () => infoNow()?.id === props.id ? infoNow().next_model_ref : null;
+  const selectedModel = () => nextModel() || a()?.model_ref || "";
+  const familyProvider = () => (a()?.parent_id || a()?.children?.length) ? (a()?.model_ref || "").split("/")[0] : "";
   const changeModel = async (newRef) => {
-    if (!newRef || newRef === a()?.model_ref) return true;
+    if (modelPending()) return false;
+    if (!newRef || newRef === selectedModel()) return true;
+    const previous = a()?.model_ref;
+    const running = live() || a()?.state === "provisioning";
+    setModelPending(true);
     try {
-      const before = effort();
-      await rpc("agents.set_model", { id: props.id, model: newRef });
-      // Effort levels differ by model. Say so when the chosen level did not survive the switch.
-      rpc("agents.get_effort", { id: props.id }).then((v) => {
-        const now = v || "default";
-        setEffort(now);
-        if (before !== "default" && now !== before) toast(`${newRef.split("/").pop()} has no ${before} effort level. Effort is now Auto.`, "info");
-      }).catch(() => {});
-      toast(`Switched ${a()?.name ?? "agent"} model to ${newRef} (0 tokens used)`, "secure");
-      refetch();
+      const saved = await rpc("agents.set_model", { id: props.id, model: newRef }, { action: true });
+      await refetch();
+      const label = saved.split("/").pop();
+      toast(saved === previous ? `Keeping ${label}` : running ? `${label} selected for the next turn` : `Model set to ${label}`, "secure");
       return true;
     } catch (e) {
       toast(String(e), "danger");
       return false;
+    } finally {
+      setModelPending(false);
     }
   };
 
@@ -669,7 +673,7 @@ function AgentView(props) {
       if (m.enabled === 0) return false;
       const p = provMap[m.provider_id];
       if (!p || p.enabled === false) return false;
-      if (a()?.strict) return m.provider_id === curProv;
+      if (a()?.strict || familyProvider()) return m.provider_id === curProv;
       return !!p.trusted;
     });
     const match =
@@ -910,7 +914,8 @@ function AgentView(props) {
         <span class="small dim">{stateLabel(state())}</span>
         <ModelPicker
           compact
-          value={a()?.model_ref || ""}
+          value={selectedModel()}
+          lockedProvider={familyProvider()}
           onValue={changeModel}
           models={models() ?? []}
           providers={providers() ?? []}
@@ -919,6 +924,7 @@ function AgentView(props) {
           openRequest={pickModel()}
           onDismiss={backToComposer}
         />
+        <Show when={nextModel()}><span class="small dim" role="status">Next turn</span></Show>
         <Show when={a()?.strict}><Badge tone="strict"><Icon name="shield" size={11} /> Strict</Badge></Show>
         <Show when={isSessionAutoAllow(props.id)}>
           <button

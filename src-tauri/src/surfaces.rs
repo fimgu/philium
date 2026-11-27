@@ -118,6 +118,96 @@ pub fn open_shim_path(ctx: &Ctx) -> PathBuf {
     shim_bin_dir(ctx).join("open")
 }
 
+/// Local Go admission control for trusted agents. `-trimpath` is opt-in because it
+/// changes paths seen by debuggers, binaries and tests using `runtime.Caller`.
+const GO_SHIM: &str = r#"#!/bin/sh
+# Philium Go concurrency limit and optional cross-worktree cache reuse.
+SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+REAL_GO=""
+OLD_IFS="$IFS"
+IFS=:
+for d in $PATH; do
+  [ -z "$d" ] && continue
+  [ "$d" = "$SELF_DIR" ] && continue
+  if [ -x "$d/go" ] && [ ! -d "$d/go" ]; then
+    REAL_GO="$d/go"
+    break
+  fi
+done
+IFS="$OLD_IFS"
+if [ -z "$REAL_GO" ]; then
+  echo "go: command not found" >&2
+  exit 127
+fi
+if [ "${PHILIUM_GO_SHIM:-1}" = "0" ] || [ -n "${PHILIUM_GO_SLOT:-}" ]; then
+  exec "$REAL_GO" "$@"
+fi
+# Go's global -C flag, when present, must remain the first flag.
+if [ "${1:-}" = "-C" ]; then
+  [ "$#" -ge 3 ] || exec "$REAL_GO" "$@"
+  cd_flag="$1"
+  cd_value="$2"
+  shift 2
+elif [ "${1#-C=}" != "${1:-}" ]; then
+  cd_flag="$1"
+  shift
+fi
+sub="${1:-}"
+queue=0
+trim=0
+case "$sub" in
+  build|install|vet) queue=1; [ "${PHILIUM_GO_TRIMPATH:-0}" = "1" ] && trim=1 ;;
+  test) queue=1; [ "${PHILIUM_GO_TRIMPATH_TESTS:-0}" = "1" ] && trim=1 ;;
+esac
+case " ${GOFLAGS:-} $* " in *" -trimpath"*) trim=0 ;; esac
+if [ "$trim" = "1" ]; then
+  shift
+  set -- "$sub" -trimpath "$@"
+fi
+case "${cd_flag:-}" in
+  -C) set -- "$cd_flag" "$cd_value" "$@" ;;
+  -C=*) set -- "$cd_flag" "$@" ;;
+esac
+if [ "$queue" = "0" ] || [ ! -x /usr/bin/lockf ] || [ -z "${PHILIUM_BUILD_SLOT_DIR:-}" ]; then
+  exec "$REAL_GO" "$@"
+fi
+slots="${PHILIUM_BUILD_SLOTS:-4}"
+case "$slots" in ''|*[!0-9]*) slots=4 ;; esac
+[ "$slots" -lt 1 ] && slots=1
+dir="$PHILIUM_BUILD_SLOT_DIR"
+mkdir -p "$dir" || exit 1
+attempt=$(mktemp "$dir/attempt.XXXXXX") || exit 1
+trap 'rm -f "$attempt"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+waited=0
+while :; do
+  i=1
+  while [ "$i" -le "$slots" ]; do
+    (
+      /usr/bin/lockf -s -t 0 9 || exit "$?"
+      # Keep the FD open across exec. Distinguish contention from Go exit 75.
+      printf '.' >&8
+      PHILIUM_GO_SLOT=1 exec "$REAL_GO" "$@" 8>&-
+    ) 9>>"$dir/slot-$i" 8>"$attempt"
+    rc=$?
+    if [ -s "$attempt" ] || [ "$rc" != "75" ]; then exit "$rc"; fi
+    i=$((i + 1))
+  done
+  if [ "$waited" = "0" ]; then
+    echo "philium: all $slots build slots are busy, waiting for one to free up..." >&2
+    waited=1
+  fi
+  sleep 1
+done
+"#;
+
+/// Per-profile build slots. Start conservatively: one Go invocation can use all cores.
+pub fn build_slots(ctx: &Ctx) -> usize {
+    let fallback = std::thread::available_parallelism().map(|n| (n.get() / 4).clamp(1, 4)).unwrap_or(2);
+    ctx.setting("build.slots", "").trim().parse::<usize>().ok().filter(|n| (1..=64).contains(n)).unwrap_or(fallback)
+}
+
 /// Write executable `open` and `xdg-open` zero-interference shims into `<data_dir>/bin`.
 const GH_SHIM: &str = r#"#!/bin/sh
 # Philium gh shim: uses the repository's configured GitHub account (PHILIUM_GH_USER)
@@ -151,7 +241,7 @@ exec "$REAL_GH" "$@"
 pub fn ensure_shims(ctx: &Ctx) -> Result<PathBuf, String> {
     let dir = shim_bin_dir(ctx);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create shim dir: {e}"))?;
-    for (name, body) in [("open", OPEN_SHIM), ("xdg-open", OPEN_SHIM), ("gh", GH_SHIM)] {
+    for (name, body) in [("open", OPEN_SHIM), ("xdg-open", OPEN_SHIM), ("gh", GH_SHIM), ("go", GO_SHIM)] {
         let p = dir.join(name);
         let needs_write = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);
         if needs_write {
@@ -1331,6 +1421,69 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn go_shim_adds_trimpath_and_queues_builds() {
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        let shim = shim_bin_dir(&ctx).join("go");
+        assert!(shim.is_file());
+        // A fake real `go` that records its args and holds its slot briefly.
+        let real = ctx.data_dir.join("fake-go");
+        std::fs::create_dir_all(&real).unwrap();
+        let log = real.join("log");
+        std::fs::write(
+            real.join("go"),
+            format!("#!/bin/sh\necho \"start $*\" >> '{l}'\nsleep 0.6\necho \"end $*\" >> '{l}'\nexit \"${{FAKE_GO_EXIT:-3}}\"\n", l = log.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(real.join("go"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}:/usr/bin:/bin", shim_bin_dir(&ctx).display(), real.display());
+        let slots_key = format!("t{}", std::process::id());
+        let run = |args: &[&str], extra: &[(&str, &str)]| {
+            let mut c = Command::new(&shim);
+            c.args(args).env("PATH", &path).env("PHILIUM_BUILD_SLOTS", "1").env_remove("PHILIUM_GO_SLOT").env_remove("PHILIUM_GO_TRIMPATH").env_remove("PHILIUM_GO_TRIMPATH_TESTS").env_remove("PHILIUM_GO_SHIM").env_remove("GOFLAGS");
+            // Own slot dir so the test never shares slots with real agents on this machine.
+            c.env("PHILIUM_BUILD_SLOT_DIR", ctx.data_dir.join(&slots_key));
+            for (k, v) in extra {
+                c.env(k, v);
+            }
+            c.spawn().unwrap()
+        };
+        // Exit code passes through; build gets -trimpath; test does not by default.
+        assert_eq!(run(&["build", "./..."], &[]).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["-C", "my worktree", "build", "."], &[("PHILIUM_GO_TRIMPATH", "1"), ("FAKE_GO_EXIT", "75")]).wait().unwrap().code(), Some(75));
+        assert_eq!(run(&["test", "./x"], &[]).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["test", "./y"], &[("PHILIUM_GO_TRIMPATH_TESTS", "1")]).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["build", "-trimpath", "./z"], &[]).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["build", "./off"], &[("PHILIUM_GO_SHIM", "0")]).wait().unwrap().code(), Some(3));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("start build ./..."), "{text}");
+        assert_eq!(text.matches("start -C my worktree build -trimpath .\n").count(), 1, "{text}");
+        assert!(text.contains("start test ./x"), "{text}");
+        assert!(text.contains("start test -trimpath ./y"), "{text}");
+        assert!(text.contains("start build -trimpath ./z") && !text.contains("-trimpath -trimpath"), "{text}");
+        assert!(text.contains("start build ./off"), "{text}");
+        // With one slot, two concurrent builds never overlap.
+        std::fs::write(&log, "").unwrap();
+        let a = run(&["build", "./a"], &[]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let b = run(&["build", "./b"], &[]);
+        for mut ch in [a, b] {
+            ch.wait().unwrap();
+        }
+        let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|l| l.split(' ').next().unwrap().to_string()).collect();
+        assert_eq!(lines, ["start", "end", "start", "end"], "builds overlapped");
+        // A nested call (go invoked by a running build) reuses the slot instead of deadlocking.
+        std::fs::write(&log, "").unwrap();
+        let mut nested = run(&["build", "./n"], &[("PHILIUM_GO_SLOT", "1")]);
+        assert_eq!(nested.wait().unwrap().code(), Some(3));
+    }
 
     #[test]
     fn installs_executable_zero_interference_shims_and_blocks_host_apps() {
