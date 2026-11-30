@@ -36,7 +36,7 @@ pub async fn check(ctx: &Arc<Ctx>, quiet: bool) -> Result<Value, String> {
     let result = async { handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string()) }.await;
     let v = match result {
         Ok(Some(u)) => json!({ "phase": "available", "current": current, "version": u.version, "notes": u.body, "date": u.date.map(|d| d.to_string()) }),
-        Ok(None) => json!({ "phase": "idle", "current": current, "latest": true, "checked": now() }),
+        Ok(None) => json!({ "phase": "idle", "current": current, "latest": true, "checked": crate::db::now() }),
         Err(e) if quiet => { eprintln!("philium: update check: {e}"); json!({ "phase": "idle", "current": current }) }
         Err(e) => json!({ "phase": "error", "current": current, "error": format!("Could not check for updates: {e}") }),
     };
@@ -52,7 +52,7 @@ pub async fn install(ctx: &Arc<Ctx>) -> Result<Value, String> {
     let fail = |e: String| { let v = json!({ "phase": "error", "current": current, "error": e }); set(ctx, v.clone()); v };
     let update = match handle.updater().map_err(|e| e.to_string())?.check().await {
         Ok(Some(u)) => u,
-        Ok(None) => { let v = json!({ "phase": "idle", "current": current, "latest": true, "checked": now() }); set(ctx, v.clone()); return Ok(v); }
+        Ok(None) => { let v = json!({ "phase": "idle", "current": current, "latest": true, "checked": crate::db::now() }); set(ctx, v.clone()); return Ok(v); }
         Err(e) => return Ok(fail(format!("Could not check for updates: {e}"))),
     };
     let version = update.version.clone();
@@ -98,6 +98,3 @@ pub fn spawn_background(ctx: Arc<Ctx>) {
     });
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}

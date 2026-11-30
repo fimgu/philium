@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::params;
 use serde_json::{json, Value};
 
+use crate::util::truncate_utf8;
 use crate::ctx::Ctx;
 use crate::db::new_id;
 
@@ -98,25 +99,6 @@ fn steps_are_improved(existing_steps: &str, new_steps: &str) -> bool {
 
 fn estimate_tokens(s: &str) -> usize {
     (s.chars().count() / 4).max(1) + 8
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let suffix = "\n... [truncated]\n";
-    if max_bytes <= suffix.len() {
-        let mut end = max_bytes;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        return s[..end].to_string();
-    }
-    let mut end = max_bytes - suffix.len();
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{suffix}", &s[..end])
 }
 
 // ---------- Recording Verified Procedures ----------

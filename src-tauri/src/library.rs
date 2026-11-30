@@ -26,6 +26,7 @@
 //!   context_slate {repo_id?, q?, budget_tokens?, model_ref?, strict?, include_global?, triggers?},
 //!   intentions {scope?, repo_id?}, intention_add {scope?, repo_id?, trigger_kind, trigger_match?, instruction},
 //!   intention_remove {id}, consolidate_preview {scope?, repo_id?}, consolidate_promote {id}
+use crate::util::{scope_arg, scope_or_global, truncate_utf8};
 use crate::{ctx::Ctx, db::now};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -1867,26 +1868,6 @@ pub fn working_note_set(
     )
 }
 
-/// Truncate `s` cleanly on a UTF-8 boundary so the resulting string is at most `max_bytes` bytes.
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let suffix = "\n... [truncated]\n";
-    if max_bytes <= suffix.len() {
-        let mut end = max_bytes;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        return s[..end].to_string();
-    }
-    let mut end = max_bytes - suffix.len();
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{suffix}", &s[..end])
-}
-
 /// Concise, size-bounded (<= 2048 bytes) prompt block for a repo's working handoff note (if non-empty).
 pub fn working_note_prompt(ctx: &Ctx, repo_id: &str) -> Option<String> {
     let note = working_note_get(ctx, &format!("repo:{repo_id}")).ok()?;
@@ -3329,6 +3310,90 @@ pub async fn observe_session(ctx: &Arc<Ctx>, agent_id: &str) -> Result<Value, St
 
 // ---------- RPC Dispatch ----------
 
+async fn save_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let content = crate::ctx::arg_str(&args, "content")?;
+    let category = args["category"].as_str().unwrap_or("fact").to_string();
+    let scope = scope_or_global(&args);
+    let trust = args["trust_tier"].as_str().unwrap_or("user_direct").to_string();
+    let source = args["source"].as_str().unwrap_or("user").to_string();
+    let fact_key = args["fact_key"].as_str().map(str::to_string);
+    let supersedes_id = args["supersedes_id"].as_str().map(str::to_string);
+    let source_event_id = args["source_event_id"].as_str().map(str::to_string);
+    let provenance = args["provenance"].as_str().unwrap_or("operator:ui").to_string();
+    let valid_from = args["valid_from"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let valid_to = args["valid_to"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let (c, content_for_embed) = (ctx.clone(), content.clone());
+    let res = tokio::task::spawn_blocking(move || {
+        let saved = save_structured(&c, SaveOpts {
+            content: &content,
+            category: &category,
+            scope: &scope,
+            source: &source,
+            trust_tier: &trust,
+            fact_key: fact_key.as_deref(),
+            supersedes_id: supersedes_id.as_deref(),
+            source_event_id: source_event_id.as_deref(),
+            provenance: Some(&provenance),
+        })?;
+        if valid_from.is_some() || valid_to.is_some() {
+            if let Some(mid) = saved["id"].as_str() {
+                crate::memory_ledger::set_validity(&c, mid, valid_from.as_deref(), valid_to.as_deref())?;
+            }
+        }
+        Ok::<Value, String>(saved)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if res["status"].as_str() == Some("active") {
+        if let Some(mid) = res["id"].as_str() {
+            let _ = embed_memory_async(ctx, mid, &content_for_embed).await;
+        }
+    }
+    Ok(res)
+}
+
+async fn supersede_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let old_id = crate::ctx::arg_str(&args, "old_id")?;
+    let content = crate::ctx::arg_str(&args, "content")?;
+    let old = ctx
+        .db
+        .query("SELECT scope, category, fact_key FROM memories WHERE id=?1", [&old_id])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "memory to supersede not found".to_string())?;
+    let scope = old["scope"].as_str().unwrap_or("global").to_string();
+    let category = args["category"]
+        .as_str()
+        .or_else(|| old["category"].as_str())
+        .unwrap_or("fact")
+        .to_string();
+    let fk = args["fact_key"].as_str().or_else(|| old["fact_key"].as_str()).map(str::to_string);
+    let source_event_id = args["source_event_id"].as_str().map(str::to_string);
+    let provenance = args["provenance"].as_str().unwrap_or("operator:superseded").to_string();
+    let (c, content_for_embed) = (ctx.clone(), content.clone());
+    let res = tokio::task::spawn_blocking(move || {
+        save_structured(&c, SaveOpts {
+            content: &content,
+            category: &category,
+            scope: &scope,
+            source: "user",
+            trust_tier: "user_direct",
+            fact_key: fk.as_deref(),
+            supersedes_id: Some(&old_id),
+            source_event_id: source_event_id.as_deref(),
+            provenance: Some(&provenance),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if res["status"].as_str() == Some("active") {
+        if let Some(mid) = res["id"].as_str() {
+            let _ = embed_memory_async(ctx, mid, &content_for_embed).await;
+        }
+    }
+    Ok(res)
+}
+
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     match method {
         "status" => {
@@ -3373,94 +3438,8 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 args["limit"].as_i64().unwrap_or(100),
             )
         }
-        "save" => {
-            let content = crate::ctx::arg_str(&args, "content")?;
-            let category = args["category"].as_str().unwrap_or("fact").to_string();
-            let scope = if let Some(s) = args["scope"].as_str().filter(|s| !s.is_empty()) {
-                s.to_string()
-            } else if let Some(r) = args["repo_id"].as_str().filter(|s| !s.is_empty()) {
-                format!("repo:{r}")
-            } else {
-                "global".to_string()
-            };
-            let trust = args["trust_tier"].as_str().unwrap_or("user_direct").to_string();
-            let source = args["source"].as_str().unwrap_or("user").to_string();
-            let fact_key = args["fact_key"].as_str().map(str::to_string);
-            let supersedes_id = args["supersedes_id"].as_str().map(str::to_string);
-            let source_event_id = args["source_event_id"].as_str().map(str::to_string);
-            let provenance = args["provenance"].as_str().unwrap_or("operator:ui").to_string();
-            let valid_from = args["valid_from"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
-            let valid_to = args["valid_to"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
-            let (c, content_for_embed) = (ctx.clone(), content.clone());
-            let res = tokio::task::spawn_blocking(move || {
-                let saved = save_structured(&c, SaveOpts {
-                    content: &content,
-                    category: &category,
-                    scope: &scope,
-                    source: &source,
-                    trust_tier: &trust,
-                    fact_key: fact_key.as_deref(),
-                    supersedes_id: supersedes_id.as_deref(),
-                    source_event_id: source_event_id.as_deref(),
-                    provenance: Some(&provenance),
-                })?;
-                if valid_from.is_some() || valid_to.is_some() {
-                    if let Some(mid) = saved["id"].as_str() {
-                        crate::memory_ledger::set_validity(&c, mid, valid_from.as_deref(), valid_to.as_deref())?;
-                    }
-                }
-                Ok::<Value, String>(saved)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if res["status"].as_str() == Some("active") {
-                if let Some(mid) = res["id"].as_str() {
-                    let _ = embed_memory_async(ctx, mid, &content_for_embed).await;
-                }
-            }
-            Ok(res)
-        }
-        "supersede" => {
-            let old_id = crate::ctx::arg_str(&args, "old_id")?;
-            let content = crate::ctx::arg_str(&args, "content")?;
-            let old = ctx
-                .db
-                .query("SELECT scope, category, fact_key FROM memories WHERE id=?1", [&old_id])?
-                .into_iter()
-                .next()
-                .ok_or_else(|| "memory to supersede not found".to_string())?;
-            let scope = old["scope"].as_str().unwrap_or("global").to_string();
-            let category = args["category"]
-                .as_str()
-                .or_else(|| old["category"].as_str())
-                .unwrap_or("fact")
-                .to_string();
-            let fk = args["fact_key"].as_str().or_else(|| old["fact_key"].as_str()).map(str::to_string);
-            let source_event_id = args["source_event_id"].as_str().map(str::to_string);
-            let provenance = args["provenance"].as_str().unwrap_or("operator:superseded").to_string();
-            let (c, content_for_embed) = (ctx.clone(), content.clone());
-            let res = tokio::task::spawn_blocking(move || {
-                save_structured(&c, SaveOpts {
-                    content: &content,
-                    category: &category,
-                    scope: &scope,
-                    source: "user",
-                    trust_tier: "user_direct",
-                    fact_key: fk.as_deref(),
-                    supersedes_id: Some(&old_id),
-                    source_event_id: source_event_id.as_deref(),
-                    provenance: Some(&provenance),
-                })
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if res["status"].as_str() == Some("active") {
-                if let Some(mid) = res["id"].as_str() {
-                    let _ = embed_memory_async(ctx, mid, &content_for_embed).await;
-                }
-            }
-            Ok(res)
-        }
+        "save" => save_rpc(ctx, &args).await,
+        "supersede" => supersede_rpc(ctx, &args).await,
         "promote" => promote_memory_async(ctx, &crate::ctx::arg_str(&args, "id")?).await,
         "quarantine" => quarantine_memory(ctx, &crate::ctx::arg_str(&args, "id")?, args["reason"].as_str()),
         "forget" => {
@@ -3473,21 +3452,11 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             Ok(json!({ "rules": rules(ctx) }))
         }
         "working_note_get" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             working_note_get(ctx, &scope)
         }
         "working_note_set" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             working_note_patch(
                 ctx,
                 &scope,
@@ -3541,12 +3510,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "as_of" => {
             let at = crate::ctx::arg_str(&args, "at")?;
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             let include_global = args["include_global"].as_bool().unwrap_or(scope == "global");
             crate::memory_ledger::query_as_of(
                 ctx,
@@ -3558,11 +3522,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             )
         }
         "rollback_source" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             let dry_run = args["dry_run"].as_bool().unwrap_or(true);
             let res = crate::memory_ledger::rollback_source(
                 ctx,
@@ -3577,21 +3537,13 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             Ok(res)
         }
         "rebuild_views" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             let res = crate::memory_ledger::rebuild_views(ctx, scope.as_deref())?;
             invalidate_vector_cache(ctx);
             Ok(res)
         }
         "procedures" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             crate::memory_skills::list_procedures(
                 ctx,
                 scope.as_deref(),
@@ -3629,48 +3581,26 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         "procedure_promote" => crate::memory_skills::promote_procedure(ctx, &crate::ctx::arg_str(&args, "id")?),
         "procedure_rollback" => crate::memory_skills::rollback_procedure(ctx, &crate::ctx::arg_str(&args, "id")?),
         "consolidate_versions" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             crate::memory_consolidation::list_versions(ctx, scope.as_deref(), args["limit"].as_i64().unwrap_or(20))
         }
         "consolidate_rollback" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             let res = crate::memory_consolidation::rollback_to_version(ctx, &scope, args["version_id"].as_str())?;
             invalidate_vector_cache(ctx);
             Ok(res)
         }
         "poison_audit" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             crate::memory_consolidation::audit_poisoning(ctx, scope.as_deref())
         }
         "ranker_status" => Ok(crate::memory_consolidation::active_ranker(ctx)),
         "ranker_train" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             crate::memory_consolidation::train_ranker(ctx, scope.as_deref())
         }
         "ranker_feedback" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             let f = crate::memory_consolidation::RankFeatures {
                 bm25_rrf: args["features"]["bm25_rrf"].as_f64().unwrap_or(0.0),
                 dense_rrf: args["features"]["dense_rrf"].as_f64().unwrap_or(0.0),
@@ -3690,20 +3620,11 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             Ok(json!({ "recorded": true }))
         }
         "intentions" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")));
+            let scope = scope_arg(&args);
             intention_list(ctx, scope.as_deref())
         }
         "intention_add" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             intention_add(
                 ctx,
                 &scope,
@@ -3718,12 +3639,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             Ok(Value::Null)
         }
         "consolidate_preview" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
+            let scope = scope_or_global(&args);
             let _ = sync_vectors_async(ctx).await;
             let c = ctx.clone();
             tokio::task::spawn_blocking(move || consolidate_preview(&c, &scope))

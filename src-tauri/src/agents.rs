@@ -265,28 +265,6 @@ pub(crate) fn prompt_rules(ctx: &Ctx, strict: bool) -> String {
 const MAX_PROJECT_DOCS_BYTES: usize = 16384;
 const PROJECT_DOC_CANDIDATES: &[&str] = &["CLAUDE.md", "AGENTS.md", "README.md"];
 
-fn truncate_utf8_capped(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    const SUFFIX: &str = "\n... [truncated]";
-    if max_bytes <= SUFFIX.len() {
-        let mut end = max_bytes;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        return s[..end].to_string();
-    }
-    let mut end = max_bytes - SUFFIX.len();
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = String::with_capacity(end + SUFFIX.len());
-    out.push_str(&s[..end]);
-    out.push_str(SUFFIX);
-    out
-}
-
 /// Load up to 2 root-level project documentation files (`CLAUDE.md`, `AGENTS.md`, `README.md` in
 /// priority order), strictly contained within `repo_path` (rejecting symlink escapes and `.env*`
 /// targets), deduplicated by canonical path and content, and bounded to 12 KiB total so all agents
@@ -368,7 +346,7 @@ fn project_docs_prompt(repo_path: &Path) -> Option<String> {
     out.push_str(header);
     for (((_, body), heading), budget) in docs.into_iter().zip(headings).zip(budgets) {
         out.push_str(&heading);
-        out.push_str(&truncate_utf8_capped(&body, budget));
+        out.push_str(&crate::util::truncate_utf8(&body, budget));
         out.push('\n');
     }
     Some(out)
@@ -2018,16 +1996,223 @@ pub(crate) fn hal_unsupported(err: &str) -> bool {
     err.starts_with("HAL 404") || err.starts_with("HAL 405")
 }
 
+/// The `id` arg resolved to a canonical agent id (accepts id or name).
+fn agent_id(ctx: &Arc<Ctx>, args: &Value) -> Result<String, String> {
+    let raw = ctx::arg_str(args, "id")?;
+    get_row(ctx, &raw)
+        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .ok_or_else(|| format!("no agent {raw}"))
+}
+
+async fn kind_create_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let aid = agent_id(ctx, args)?;
+    let row = get_row(ctx, &aid).ok_or("gone")?;
+    let aname = row["name"].as_str().ok_or("missing agent name")?.to_string();
+    let port_base = row["port_base"].as_i64().unwrap_or(42000);
+    let raw_suffix = ctx::arg_opt_str(&args, "suffix").unwrap_or_else(|| "test".into());
+    let suffix: String = raw_suffix
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(16)
+        .collect();
+    let suffix = if suffix.is_empty() { "test".to_string() } else { suffix };
+    let cluster_name = format!("philium-{aname}-{suffix}");
+    let kubeconfig = ctx.agent_dir(&aname).join("kubeconfig");
+    let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
+    let inventory = tokio::task::spawn_blocking(|| std::process::Command::new("kind").args(["get", "clusters"]).output())
+        .await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot inspect local kind capacity: {e}"))?;
+    if !inventory.status.success() { return Err(format!("Cannot inspect local kind capacity: {}", String::from_utf8_lossy(&inventory.stderr).trim())); }
+    check_kind_inventory(&String::from_utf8_lossy(&inventory.stdout), local_kind_limit(ctx))?;
+    std::fs::create_dir_all(ctx.agent_dir(&aname)).map_err(|e| e.to_string())?;
+    let rid = reserve_local_kind(
+        ctx,
+        &aid,
+        &cluster_name,
+        json!({
+            "agent_name": aname,
+            "kubeconfig": kubeconfig.to_string_lossy(),
+            "http_port": port_base + 10,
+            "https_port": port_base + 11,
+        }),
+    )?;
+    let cfg_path = ctx.agent_dir(&aname).join(format!("kind-{suffix}.yaml"));
+    let kind_cfg = format!(
+        "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n  extraPortMappings:\n  - containerPort: 30080\n    hostPort: {}\n    protocol: TCP\n  - containerPort: 30443\n    hostPort: {}\n    protocol: TCP\n",
+        port_base + 10,
+        port_base + 11
+    );
+    if let Err(e) = std::fs::write(&cfg_path, kind_cfg) {
+        crate::reaper::release(ctx, &rid);
+        return Err(format!("Could not prepare local kind config: {e}"));
+    }
+    let cname = cluster_name.clone();
+    let kc = kubeconfig.clone();
+    let cp = cfg_path.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("kind")
+            .args([
+                "create",
+                "cluster",
+                "--name",
+                &cname,
+                "--config",
+                &cp.to_string_lossy(),
+                "--kubeconfig",
+                &kc.to_string_lossy(),
+                "--wait",
+                "60s",
+            ])
+            .output()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match out {
+        Ok(o) if o.status.success() => {
+            ctx.emit("agents:changed", json!({ "id": aid }));
+            Ok(json!({
+                "resource_id": rid,
+                "cluster": cluster_name,
+                "kubeconfig": kubeconfig.to_string_lossy(),
+                "http_port": port_base + 10,
+                "https_port": port_base + 11,
+            }))
+        }
+        Ok(o) => {
+            crate::reaper::release(ctx, &rid);
+            Err(format!("kind create failed: {}", String::from_utf8_lossy(&o.stderr).trim()))
+        }
+        Err(e) => {
+            crate::reaper::release(ctx, &rid);
+            Err(format!("kind binary not available or failed to start: {e}"))
+        }
+    }
+}
+
+async fn remove_many_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let force = args["force"].as_bool().unwrap_or(false);
+    let rows = ctx.db.query("SELECT id,name,state,parent_id FROM agents", [])?;
+    let busy = |st: &str| matches!(st, "running" | "provisioning" | "tearing_down" | "waiting");
+    let mut picked: Vec<String> = match args["scope"].as_str() {
+        Some("finished") => rows.iter().filter(|r| matches!(r["state"].as_str(), Some("stopped" | "failed"))).filter_map(|r| r["id"].as_str().map(str::to_string)).collect(),
+        // Every agent, working or not (narrowed by `ids` to one workspace). An Improve
+        // Philium run in progress is still kept below.
+        Some("all") => rows.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect(),
+        Some("tree") => {
+            let root = ctx::arg_str(&args, "root")?;
+            let mut tree = vec![root.clone()];
+            let mut i = 0;
+            while i < tree.len() {
+                let parent = tree[i].clone();
+                tree.extend(rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())).filter_map(|r| r["id"].as_str().map(str::to_string)));
+                i += 1;
+            }
+            tree.retain(|id| rows.iter().any(|r| r["id"].as_str() == Some(id.as_str()) && !busy(r["state"].as_str().unwrap_or(""))));
+            tree
+        }
+        // What a person picked in the list, with each one's helpers: a lead goes
+        // with the agents it started. Picked agents go even if they are working.
+        Some("selected") => {
+            let mut picked: Vec<String> = args["ids"].as_array().ok_or("ids lists the agents to remove")?.iter().filter_map(Value::as_str).filter(|id| rows.iter().any(|r| r["id"].as_str() == Some(*id))).map(str::to_string).collect();
+            let mut i = 0;
+            while i < picked.len() {
+                let parent = picked[i].clone();
+                for r in rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())) {
+                    if let Some(id) = r["id"].as_str().filter(|id| !picked.iter().any(|p| p == id)) {
+                        picked.push(id.to_string());
+                    }
+                }
+                i += 1;
+            }
+            picked
+        }
+        _ => return Err("scope is finished, all, tree or selected".into()),
+    };
+    // An Improve Philium run still in progress is not swept up by a bulk clean-up: its
+    // worktree is the user's pending change. Discard it from Improve, or pick it explicitly.
+    if args["scope"] != "selected" {
+        picked.retain(|id| ctx.db.query("SELECT id FROM selfdev WHERE agent_id=?1 AND state IN ('building','preview')", [id.as_str()]).map(|r| r.is_empty()).unwrap_or(true));
+    }
+    if let (Some(only), false) = (args["ids"].as_array(), args["scope"] == "selected") {
+        let only: Vec<&str> = only.iter().filter_map(Value::as_str).collect();
+        picked.retain(|id| only.contains(&id.as_str()));
+    }
+    let name = |id: &str| rows.iter().find(|r| r["id"].as_str() == Some(id)).and_then(|r| r["name"].as_str()).unwrap_or(id).to_string();
+    let (mut removed, mut unsaved, mut kept, mut left) = (vec![], vec![], vec![], vec![]);
+    // Leaves first: an agent goes once none of its helpers remain.
+    loop {
+        let remaining: Vec<String> = picked.iter().filter(|id| !removed.contains(*id) && !unsaved.iter().any(|u: &Value| u["id"].as_str() == Some(id.as_str())) && !kept.contains(*id)).cloned().collect();
+        let ready: Vec<String> = remaining.iter().filter(|id| ctx.db.query("SELECT id FROM agents WHERE parent_id=?1 LIMIT 1", [id.as_str()]).map(|r| r.is_empty()).unwrap_or(false)).cloned().collect();
+        if ready.is_empty() {
+            kept.extend(remaining);
+            break;
+        }
+        for id in ready {
+            match remove_one(ctx, &id, force).await {
+                Ok(r) if r["needs_confirmation"].as_bool() == Some(true) => unsaved.push(json!({ "id": id, "name": name(&id), "reason": r["reason"] })),
+                Ok(r) => {
+                    for l in r["left"].as_array().into_iter().flatten() {
+                        left.push(json!({ "agent": name(&id), "handle": l["handle"], "note": l["note"] }));
+                    }
+                    removed.push(id)
+                }
+                Err(_) => kept.push(id),
+            }
+        }
+    }
+    Ok(json!({
+        "removed": removed.iter().map(|i| name(i)).collect::<Vec<_>>(),
+        "unsaved": unsaved,
+        "kept": kept.iter().map(|i| name(i)).collect::<Vec<_>>(),
+        "left": left,
+    }))
+}
+
+async fn kind_delete_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let aid = agent_id(ctx, args)?;
+    let owner = get_row(ctx, &aid).ok_or("gone")?;
+    let aname = owner["name"].as_str().ok_or("missing owner")?;
+    let cluster = ctx::arg_str(&args, "cluster")?;
+    if !cluster.starts_with(&format!("philium-{aname}-")) {
+        return Err("Cluster does not belong to this agent".into());
+    }
+    let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
+    let rows = ctx.db.query(
+        "SELECT id, agent_id FROM resources WHERE kind='kind_cluster' AND handle=?1 AND state!='released'",
+        [&cluster],
+    )?;
+    if rows.len() != 1 || rows[0]["agent_id"].as_str() != Some(aid.as_str()) {
+        return Err("No uniquely owned active cluster for this agent".into());
+    }
+    let kc = ctx.agent_dir(aname).join("kubeconfig");
+    let cname = cluster.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("kind")
+            .env("KUBECONFIG", kc)
+            .args(["delete", "cluster", "--name", &cname])
+            .output()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let o = out.map_err(|e| format!("Could not run kind: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("kind delete failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    for r in rows {
+        if let Some(rid) = r["id"].as_str() {
+            crate::reaper::release(ctx, rid);
+        }
+        if let Some(aid) = r["agent_id"].as_str() {
+            ctx.emit("agents:changed", json!({ "id": aid }));
+        }
+    }
+    Ok(json!({ "deleted": cluster }))
+}
+
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     if crate::pilot::active() && matches!(method,"kind_create" | "kind_delete") {
         return Err("Host cluster changes are disabled in the side-by-side pilot".into());
     }
-    let id = || -> Result<String, String> {
-        let raw = ctx::arg_str(&args, "id")?;
-        get_row(ctx, &raw)
-            .and_then(|r| r["id"].as_str().map(str::to_string))
-            .ok_or_else(|| format!("no agent {raw}"))
-    };
+    let id = || agent_id(ctx, &args);
     match method {
         "list" => list(ctx),
         "names" => Ok(json!(free_names(ctx, 8))),
@@ -2153,84 +2338,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         // Several at once, helpers before their lead. `scope: "finished"` is every stopped or
         // failed agent; `scope: "tree"` is `root` and its helpers, unless one is still working or
         // waiting for the person. Agents with unsaved files are listed, not deleted, unless `force`.
-        "remove_many" => {
-            let force = args["force"].as_bool().unwrap_or(false);
-            let rows = ctx.db.query("SELECT id,name,state,parent_id FROM agents", [])?;
-            let busy = |st: &str| matches!(st, "running" | "provisioning" | "tearing_down" | "waiting");
-            let mut picked: Vec<String> = match args["scope"].as_str() {
-                Some("finished") => rows.iter().filter(|r| matches!(r["state"].as_str(), Some("stopped" | "failed"))).filter_map(|r| r["id"].as_str().map(str::to_string)).collect(),
-                // Every agent, working or not (narrowed by `ids` to one workspace). An Improve
-                // Philium run in progress is still kept below.
-                Some("all") => rows.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect(),
-                Some("tree") => {
-                    let root = ctx::arg_str(&args, "root")?;
-                    let mut tree = vec![root.clone()];
-                    let mut i = 0;
-                    while i < tree.len() {
-                        let parent = tree[i].clone();
-                        tree.extend(rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())).filter_map(|r| r["id"].as_str().map(str::to_string)));
-                        i += 1;
-                    }
-                    tree.retain(|id| rows.iter().any(|r| r["id"].as_str() == Some(id.as_str()) && !busy(r["state"].as_str().unwrap_or(""))));
-                    tree
-                }
-                // What a person picked in the list, with each one's helpers: a lead goes
-                // with the agents it started. Picked agents go even if they are working.
-                Some("selected") => {
-                    let mut picked: Vec<String> = args["ids"].as_array().ok_or("ids lists the agents to remove")?.iter().filter_map(Value::as_str).filter(|id| rows.iter().any(|r| r["id"].as_str() == Some(*id))).map(str::to_string).collect();
-                    let mut i = 0;
-                    while i < picked.len() {
-                        let parent = picked[i].clone();
-                        for r in rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())) {
-                            if let Some(id) = r["id"].as_str().filter(|id| !picked.iter().any(|p| p == id)) {
-                                picked.push(id.to_string());
-                            }
-                        }
-                        i += 1;
-                    }
-                    picked
-                }
-                _ => return Err("scope is finished, all, tree or selected".into()),
-            };
-            // An Improve Philium run still in progress is not swept up by a bulk clean-up: its
-            // worktree is the user's pending change. Discard it from Improve, or pick it explicitly.
-            if args["scope"] != "selected" {
-                picked.retain(|id| ctx.db.query("SELECT id FROM selfdev WHERE agent_id=?1 AND state IN ('building','preview')", [id.as_str()]).map(|r| r.is_empty()).unwrap_or(true));
-            }
-            if let (Some(only), false) = (args["ids"].as_array(), args["scope"] == "selected") {
-                let only: Vec<&str> = only.iter().filter_map(Value::as_str).collect();
-                picked.retain(|id| only.contains(&id.as_str()));
-            }
-            let name = |id: &str| rows.iter().find(|r| r["id"].as_str() == Some(id)).and_then(|r| r["name"].as_str()).unwrap_or(id).to_string();
-            let (mut removed, mut unsaved, mut kept, mut left) = (vec![], vec![], vec![], vec![]);
-            // Leaves first: an agent goes once none of its helpers remain.
-            loop {
-                let remaining: Vec<String> = picked.iter().filter(|id| !removed.contains(*id) && !unsaved.iter().any(|u: &Value| u["id"].as_str() == Some(id.as_str())) && !kept.contains(*id)).cloned().collect();
-                let ready: Vec<String> = remaining.iter().filter(|id| ctx.db.query("SELECT id FROM agents WHERE parent_id=?1 LIMIT 1", [id.as_str()]).map(|r| r.is_empty()).unwrap_or(false)).cloned().collect();
-                if ready.is_empty() {
-                    kept.extend(remaining);
-                    break;
-                }
-                for id in ready {
-                    match remove_one(ctx, &id, force).await {
-                        Ok(r) if r["needs_confirmation"].as_bool() == Some(true) => unsaved.push(json!({ "id": id, "name": name(&id), "reason": r["reason"] })),
-                        Ok(r) => {
-                            for l in r["left"].as_array().into_iter().flatten() {
-                                left.push(json!({ "agent": name(&id), "handle": l["handle"], "note": l["note"] }));
-                            }
-                            removed.push(id)
-                        }
-                        Err(_) => kept.push(id),
-                    }
-                }
-            }
-            Ok(json!({
-                "removed": removed.iter().map(|i| name(i)).collect::<Vec<_>>(),
-                "unsaved": unsaved,
-                "kept": kept.iter().map(|i| name(i)).collect::<Vec<_>>(),
-                "left": left,
-            }))
-        }
+        "remove_many" => remove_many_rpc(ctx, &args).await,
         "events" => {
             let after = args["after"].as_i64().unwrap_or(0).max(0);
             let limit = args["limit"].as_i64().unwrap_or(2000).clamp(1, 10000);
@@ -2323,129 +2431,8 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             )?;
             Ok(json!(rows))
         }
-        "kind_create" => {
-            let aid = id()?;
-            let row = get_row(ctx, &aid).ok_or("gone")?;
-            let aname = row["name"].as_str().ok_or("missing agent name")?.to_string();
-            let port_base = row["port_base"].as_i64().unwrap_or(42000);
-            let raw_suffix = ctx::arg_opt_str(&args, "suffix").unwrap_or_else(|| "test".into());
-            let suffix: String = raw_suffix
-                .chars()
-                .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-                .take(16)
-                .collect();
-            let suffix = if suffix.is_empty() { "test".to_string() } else { suffix };
-            let cluster_name = format!("philium-{aname}-{suffix}");
-            let kubeconfig = ctx.agent_dir(&aname).join("kubeconfig");
-            let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
-            let inventory = tokio::task::spawn_blocking(|| std::process::Command::new("kind").args(["get", "clusters"]).output())
-                .await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot inspect local kind capacity: {e}"))?;
-            if !inventory.status.success() { return Err(format!("Cannot inspect local kind capacity: {}", String::from_utf8_lossy(&inventory.stderr).trim())); }
-            check_kind_inventory(&String::from_utf8_lossy(&inventory.stdout), local_kind_limit(ctx))?;
-            std::fs::create_dir_all(ctx.agent_dir(&aname)).map_err(|e| e.to_string())?;
-            let rid = reserve_local_kind(
-                ctx,
-                &aid,
-                &cluster_name,
-                json!({
-                    "agent_name": aname,
-                    "kubeconfig": kubeconfig.to_string_lossy(),
-                    "http_port": port_base + 10,
-                    "https_port": port_base + 11,
-                }),
-            )?;
-            let cfg_path = ctx.agent_dir(&aname).join(format!("kind-{suffix}.yaml"));
-            let kind_cfg = format!(
-                "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n  extraPortMappings:\n  - containerPort: 30080\n    hostPort: {}\n    protocol: TCP\n  - containerPort: 30443\n    hostPort: {}\n    protocol: TCP\n",
-                port_base + 10,
-                port_base + 11
-            );
-            if let Err(e) = std::fs::write(&cfg_path, kind_cfg) {
-                crate::reaper::release(ctx, &rid);
-                return Err(format!("Could not prepare local kind config: {e}"));
-            }
-            let cname = cluster_name.clone();
-            let kc = kubeconfig.clone();
-            let cp = cfg_path.clone();
-            let out = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("kind")
-                    .args([
-                        "create",
-                        "cluster",
-                        "--name",
-                        &cname,
-                        "--config",
-                        &cp.to_string_lossy(),
-                        "--kubeconfig",
-                        &kc.to_string_lossy(),
-                        "--wait",
-                        "60s",
-                    ])
-                    .output()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            match out {
-                Ok(o) if o.status.success() => {
-                    ctx.emit("agents:changed", json!({ "id": aid }));
-                    Ok(json!({
-                        "resource_id": rid,
-                        "cluster": cluster_name,
-                        "kubeconfig": kubeconfig.to_string_lossy(),
-                        "http_port": port_base + 10,
-                        "https_port": port_base + 11,
-                    }))
-                }
-                Ok(o) => {
-                    crate::reaper::release(ctx, &rid);
-                    Err(format!("kind create failed: {}", String::from_utf8_lossy(&o.stderr).trim()))
-                }
-                Err(e) => {
-                    crate::reaper::release(ctx, &rid);
-                    Err(format!("kind binary not available or failed to start: {e}"))
-                }
-            }
-        }
-        "kind_delete" => {
-            let aid = id()?;
-            let owner = get_row(ctx, &aid).ok_or("gone")?;
-            let aname = owner["name"].as_str().ok_or("missing owner")?;
-            let cluster = ctx::arg_str(&args, "cluster")?;
-            if !cluster.starts_with(&format!("philium-{aname}-")) {
-                return Err("Cluster does not belong to this agent".into());
-            }
-            let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
-            let rows = ctx.db.query(
-                "SELECT id, agent_id FROM resources WHERE kind='kind_cluster' AND handle=?1 AND state!='released'",
-                [&cluster],
-            )?;
-            if rows.len() != 1 || rows[0]["agent_id"].as_str() != Some(aid.as_str()) {
-                return Err("No uniquely owned active cluster for this agent".into());
-            }
-            let kc = ctx.agent_dir(aname).join("kubeconfig");
-            let cname = cluster.clone();
-            let out = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("kind")
-                    .env("KUBECONFIG", kc)
-                    .args(["delete", "cluster", "--name", &cname])
-                    .output()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            let o = out.map_err(|e| format!("Could not run kind: {e}"))?;
-            if !o.status.success() {
-                return Err(format!("kind delete failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-            }
-            for r in rows {
-                if let Some(rid) = r["id"].as_str() {
-                    crate::reaper::release(ctx, rid);
-                }
-                if let Some(aid) = r["agent_id"].as_str() {
-                    ctx.emit("agents:changed", json!({ "id": aid }));
-                }
-            }
-            Ok(json!({ "deleted": cluster }))
-        }
+        "kind_create" => kind_create_rpc(ctx, &args).await,
+        "kind_delete" => kind_delete_rpc(ctx, &args).await,
         "set_model" => {
             let id = id()?;
             let model = ctx::arg_str(&args, "model")?;

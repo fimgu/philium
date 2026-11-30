@@ -71,6 +71,7 @@ mod capture;
 mod selfdev;
 mod setup;
 mod pins;
+mod util;
 mod publish;
 mod pilot;
 mod stats;

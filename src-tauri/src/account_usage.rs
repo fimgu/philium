@@ -77,9 +77,7 @@ pub struct Account {
     pub enabled: bool,
 }
 
-fn now_ms() -> i64 {
-    crate::db::now()
-}
+use crate::db::now as now_ms;
 
 pub fn mask_email(e: &str) -> String {
     match e.split_once('@') {

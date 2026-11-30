@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, RawQuery, State};
@@ -159,10 +159,6 @@ impl TokenSource {
         let f = self.0.rd().clone();
         f(id.to_string(), kind).await
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn cap(s: &str, n: usize) -> String {
@@ -624,7 +620,7 @@ async fn proxy(
     let agent_name = agent.clone();
     let summary = Activity {
         id,
-        started_ms: now_ms(),
+        started_ms: crate::db::now() as u64,
         provider: p.id.clone(),
         model,
         method: method.to_string(),

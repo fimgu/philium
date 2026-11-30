@@ -392,6 +392,167 @@ pub fn delete_pod_by_handle(ctx: &Ctx, handle: &str, namespace: Option<&str>) ->
     Ok(())
 }
 
+async fn eks_connect_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let region = arg_str(&args, "region")?;
+    let cluster = arg_str(&args, "cluster")?;
+    safe_arg(&region, "region")?;
+    safe_arg(&cluster, "cluster")?;
+    let mut cfg = load(ctx);
+    let kc = cfg.kubeconfig.clone();
+    let (ok, output) = tokio::task::spawn_blocking(move || -> Result<(bool, String), String> {
+        let mut cmd = Command::new("aws");
+        cmd.args(["eks", "update-kubeconfig", "--region", region.trim(), "--name", cluster.trim()]);
+        if !kc.trim().is_empty() {
+            cmd.args(["--kubeconfig", kc.trim()]);
+        }
+        let out = cmd.output().map_err(|e| format!("aws CLI unavailable: {e}"))?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+        .trim()
+        .to_string();
+        Ok((out.status.success(), combined))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !ok {
+        return Err(output);
+    }
+    cfg.provider = "eks".into();
+    cfg.eks_region = arg_str(&args, "region")?;
+    cfg.eks_cluster = arg_str(&args, "cluster")?;
+    // Capture the newly selected current-context.
+    let kc2 = cfg.kubeconfig.clone();
+    let cur_ctx = tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new("kubectl");
+        if !kc2.trim().is_empty() { cmd.env("KUBECONFIG", kc2.trim()); }
+        cmd.args(["config", "current-context"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    if !cur_ctx.is_empty() {
+        cfg.context = cur_ctx.clone();
+    }
+    let _ = save(ctx, &cfg);
+    Ok(json!({ "ok": true, "context": cur_ctx, "output": output }))
+}
+
+async fn contexts_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
+    let mut cfg = load(ctx);
+    if let Some(kc) = arg_opt_str(&args, "kubeconfig") {
+        safe_arg(&kc, "kubeconfig")?;
+        cfg.kubeconfig = kc;
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut list_cmd = Command::new("kubectl");
+        if !cfg.kubeconfig.trim().is_empty() {
+            list_cmd.env("KUBECONFIG", cfg.kubeconfig.trim());
+        }
+        let Ok(out) = list_cmd.args(["config", "get-contexts", "-o", "name"]).output() else {
+            return Ok(json!({ "available": false, "current": "", "contexts": [] }));
+        };
+        let contexts: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut cur_cmd = Command::new("kubectl");
+        if !cfg.kubeconfig.trim().is_empty() {
+            cur_cmd.env("KUBECONFIG", cfg.kubeconfig.trim());
+        }
+        let current = cur_cmd
+            .args(["config", "current-context"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        Ok(json!({ "available": true, "current": current, "contexts": contexts }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn pods_rpc(ctx: &Arc<Ctx>) -> Result<Value, String> {
+    let cfg = load(ctx);
+    validate(&cfg)?;
+    tokio::task::spawn_blocking(move || {
+        let (ok, _, stdout, stderr) = run_kubectl(
+            &cfg,
+            &["get", "pods", "-n", &cfg.namespace, "-l", "app.kubernetes.io/managed-by=philium", "-o", "json"],
+            None,
+        )?;
+        if !ok {
+            if stderr.contains("NotFound") {
+                return Ok(json!({ "namespace": cfg.namespace, "pods": [] }));
+            }
+            return Err(stderr.trim().to_string());
+        }
+        let v: Value = serde_json::from_str(&stdout).unwrap_or(json!({}));
+        let pods: Vec<Value> = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                json!({
+                    "name": p["metadata"]["name"].as_str().unwrap_or(""),
+                    "namespace": p["metadata"]["namespace"].as_str().unwrap_or(&cfg.namespace),
+                    "agent": p["metadata"]["labels"]["philium.dev/agent"].as_str().unwrap_or(""),
+                    "phase": p["status"]["phase"].as_str().unwrap_or("Unknown"),
+                    "node": p["spec"]["nodeName"].as_str().unwrap_or(""),
+                    "created_at": p["metadata"]["creationTimestamp"].as_str().unwrap_or(""),
+                })
+            })
+            .collect();
+        Ok(json!({ "namespace": cfg.namespace, "pods": pods }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn test_rpc(ctx: &Arc<Ctx>) -> Result<Value, String> {
+    let cfg = load(ctx);
+    validate(&cfg)?;
+    tokio::task::spawn_blocking(move || {
+        let (ok, _, ver_out, ver_err) = match run_kubectl(&cfg, &["version", "--output=json"], None) {
+            Ok(v) => v,
+            Err(e) => return Ok(json!({ "ok": false, "namespace_exists": false, "can_create_pods": false, "error": e })),
+        };
+        if !ok {
+            return Ok(json!({
+                "ok": false,
+                "namespace_exists": false,
+                "can_create_pods": false,
+                "error": ver_err.trim(),
+            }));
+        }
+        let ver_json: Value = serde_json::from_str(&ver_out).unwrap_or(json!({}));
+        let server_version = ver_json["serverVersion"]["gitVersion"].as_str().unwrap_or("").to_string();
+        let (ns_ok, _, _, _) = run_kubectl(&cfg, &["get", "namespace", &cfg.namespace, "-o", "name"], None)
+            .unwrap_or((false, 1, String::new(), String::new()));
+        let (can_ok, _, can_out, _) = run_kubectl(&cfg, &["auth", "can-i", "create", "pods", "-n", &cfg.namespace], None)
+            .unwrap_or((false, 1, String::new(), String::new()));
+        let can_create_pods = can_ok && can_out.trim().eq_ignore_ascii_case("yes");
+        Ok(json!({
+            "ok": true,
+            "server_version": server_version,
+            "namespace": cfg.namespace,
+            "namespace_exists": ns_ok,
+            "can_create_pods": can_create_pods,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     match method {
         "get" => Ok(serde_json::to_value(load(ctx)).map_err(|e| e.to_string())?),
@@ -411,42 +572,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             let saved = save(ctx, &cfg)?;
             Ok(serde_json::to_value(saved).map_err(|e| e.to_string())?)
         }
-        "contexts" => {
-            let mut cfg = load(ctx);
-            if let Some(kc) = arg_opt_str(&args, "kubeconfig") {
-                safe_arg(&kc, "kubeconfig")?;
-                cfg.kubeconfig = kc;
-            }
-            tokio::task::spawn_blocking(move || {
-                let mut list_cmd = Command::new("kubectl");
-                if !cfg.kubeconfig.trim().is_empty() {
-                    list_cmd.env("KUBECONFIG", cfg.kubeconfig.trim());
-                }
-                let Ok(out) = list_cmd.args(["config", "get-contexts", "-o", "name"]).output() else {
-                    return Ok(json!({ "available": false, "current": "", "contexts": [] }));
-                };
-                let contexts: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                let mut cur_cmd = Command::new("kubectl");
-                if !cfg.kubeconfig.trim().is_empty() {
-                    cur_cmd.env("KUBECONFIG", cfg.kubeconfig.trim());
-                }
-                let current = cur_cmd
-                    .args(["config", "current-context"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                Ok(json!({ "available": true, "current": current, "contexts": contexts }))
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        }
+        "contexts" => contexts_rpc(ctx, &args).await,
         "eks_clusters" => {
             let cfg = load(ctx);
             let region = arg_opt_str(&args, "region").unwrap_or(cfg.eks_region);
@@ -471,127 +597,9 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             .await
             .map_err(|e| e.to_string())?
         }
-        "eks_connect" => {
-            let region = arg_str(&args, "region")?;
-            let cluster = arg_str(&args, "cluster")?;
-            safe_arg(&region, "region")?;
-            safe_arg(&cluster, "cluster")?;
-            let mut cfg = load(ctx);
-            let kc = cfg.kubeconfig.clone();
-            let (ok, output) = tokio::task::spawn_blocking(move || -> Result<(bool, String), String> {
-                let mut cmd = Command::new("aws");
-                cmd.args(["eks", "update-kubeconfig", "--region", region.trim(), "--name", cluster.trim()]);
-                if !kc.trim().is_empty() {
-                    cmd.args(["--kubeconfig", kc.trim()]);
-                }
-                let out = cmd.output().map_err(|e| format!("aws CLI unavailable: {e}"))?;
-                let combined = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&out.stdout).trim(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )
-                .trim()
-                .to_string();
-                Ok((out.status.success(), combined))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if !ok {
-                return Err(output);
-            }
-            cfg.provider = "eks".into();
-            cfg.eks_region = arg_str(&args, "region")?;
-            cfg.eks_cluster = arg_str(&args, "cluster")?;
-            // Capture the newly selected current-context.
-            let kc2 = cfg.kubeconfig.clone();
-            let cur_ctx = tokio::task::spawn_blocking(move || {
-                let mut cmd = Command::new("kubectl");
-                if !kc2.trim().is_empty() { cmd.env("KUBECONFIG", kc2.trim()); }
-                cmd.args(["config", "current-context"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
-            if !cur_ctx.is_empty() {
-                cfg.context = cur_ctx.clone();
-            }
-            let _ = save(ctx, &cfg);
-            Ok(json!({ "ok": true, "context": cur_ctx, "output": output }))
-        }
-        "test" => {
-            let cfg = load(ctx);
-            validate(&cfg)?;
-            tokio::task::spawn_blocking(move || {
-                let (ok, _, ver_out, ver_err) = match run_kubectl(&cfg, &["version", "--output=json"], None) {
-                    Ok(v) => v,
-                    Err(e) => return Ok(json!({ "ok": false, "namespace_exists": false, "can_create_pods": false, "error": e })),
-                };
-                if !ok {
-                    return Ok(json!({
-                        "ok": false,
-                        "namespace_exists": false,
-                        "can_create_pods": false,
-                        "error": ver_err.trim(),
-                    }));
-                }
-                let ver_json: Value = serde_json::from_str(&ver_out).unwrap_or(json!({}));
-                let server_version = ver_json["serverVersion"]["gitVersion"].as_str().unwrap_or("").to_string();
-                let (ns_ok, _, _, _) = run_kubectl(&cfg, &["get", "namespace", &cfg.namespace, "-o", "name"], None)
-                    .unwrap_or((false, 1, String::new(), String::new()));
-                let (can_ok, _, can_out, _) = run_kubectl(&cfg, &["auth", "can-i", "create", "pods", "-n", &cfg.namespace], None)
-                    .unwrap_or((false, 1, String::new(), String::new()));
-                let can_create_pods = can_ok && can_out.trim().eq_ignore_ascii_case("yes");
-                Ok(json!({
-                    "ok": true,
-                    "server_version": server_version,
-                    "namespace": cfg.namespace,
-                    "namespace_exists": ns_ok,
-                    "can_create_pods": can_create_pods,
-                }))
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        }
-        "pods" => {
-            let cfg = load(ctx);
-            validate(&cfg)?;
-            tokio::task::spawn_blocking(move || {
-                let (ok, _, stdout, stderr) = run_kubectl(
-                    &cfg,
-                    &["get", "pods", "-n", &cfg.namespace, "-l", "app.kubernetes.io/managed-by=philium", "-o", "json"],
-                    None,
-                )?;
-                if !ok {
-                    if stderr.contains("NotFound") {
-                        return Ok(json!({ "namespace": cfg.namespace, "pods": [] }));
-                    }
-                    return Err(stderr.trim().to_string());
-                }
-                let v: Value = serde_json::from_str(&stdout).unwrap_or(json!({}));
-                let pods: Vec<Value> = v["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|p| {
-                        json!({
-                            "name": p["metadata"]["name"].as_str().unwrap_or(""),
-                            "namespace": p["metadata"]["namespace"].as_str().unwrap_or(&cfg.namespace),
-                            "agent": p["metadata"]["labels"]["philium.dev/agent"].as_str().unwrap_or(""),
-                            "phase": p["status"]["phase"].as_str().unwrap_or("Unknown"),
-                            "node": p["spec"]["nodeName"].as_str().unwrap_or(""),
-                            "created_at": p["metadata"]["creationTimestamp"].as_str().unwrap_or(""),
-                        })
-                    })
-                    .collect();
-                Ok(json!({ "namespace": cfg.namespace, "pods": pods }))
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        }
+        "eks_connect" => eks_connect_rpc(ctx, &args).await,
+        "test" => test_rpc(ctx).await,
+        "pods" => pods_rpc(ctx).await,
         "namespace_manifest" => namespace_manifest(&arg_str(&args, "workspace_id")?),
         "workspace_target" => {
             let cfg = workspace_target_config(load(ctx), &arg_str(&args, "workspace_id")?)?;
