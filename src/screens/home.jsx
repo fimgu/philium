@@ -9,6 +9,7 @@ import { costLabel } from "../lib/cost.js";
 import { go } from "../lib/nav.js";
 import { useStore, activeRepoId } from "../lib/store.js";
 import { useVisibleEvent } from "../lib/visibility.js";
+import { currentStep, turnElapsed, agentProgress } from "../lib/agent-progress.js";
 import CheckoutHome from "./checkout-home.jsx";
 import { setupSteps, setupVisible } from "../lib/setup-steps.js";
 import "../styles/home.css";
@@ -122,33 +123,59 @@ function GlobalHome() {
     repos: repos.state === "ready" ? repos() ?? [] : undefined,
   }));
   const showSetup = () => !hideSetup() && setupRaw.state === "ready" && setupVisible(setupRows());
+  const working = createMemo(() => live().filter((a) => a.state === "running"));
+  const plural = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
 
   return (
     <Page title="Home" headerClass="home-head">
       <div class="home">
-      <h2 class="home-greeting">What should we work on?</h2>
-      <form class="home-launch" onSubmit={quickLaunch}>
-        <input
-          type="text"
-          value={quickBrief()}
-          disabled={quickBusy()}
-          onInput={(e) => setQuickBrief(e.currentTarget.value)}
-          placeholder="Start an agent… describe a task, bug, or goal"
-          aria-label="Quick launch agent brief"
-        />
-        <Show when={(repos() ?? []).length > 0}>
-          <select class="select" aria-label="Workspace for quick launch" value={quickRepo()} onChange={(e) => setQuickRepo(e.currentTarget.value)}>
-            <option value="">Scratch (no repo)</option>
-            <For each={repos() ?? []}>{(r) => <option value={r.id}>{r.name}</option>}</For>
-          </select>
-        </Show>
-        <span class="grow" />
-        <button type="submit" class="home-launch-send" disabled={quickBusy() || !quickBrief().trim()} title="Start agent" aria-label="Start agent">
-          <Icon name="send" size={14} />
-        </button>
-      </form>
+      <header class="home-status">
+        <div class="home-status-line">
+          <span class={`home-pulse ${working().length ? "on" : ""}`} aria-hidden="true" />
+          <span><b>{plural(working().length, "agent")}</b> working</span>
+          <span class="home-sep" aria-hidden="true">/</span>
+          <span class={attention() ? "home-warn" : ""}><b>{attention()}</b> {attention() === 1 ? "needs" : "need"} you</span>
+          <Show when={costLabel(totals()) !== "–"}>
+            <span class="home-sep" aria-hidden="true">/</span>
+            <span class="dim">{costLabel(totals())} today</span>
+          </Show>
+        </div>
+        <form class="home-launch" onSubmit={quickLaunch}>
+          <Icon name="plus" size={13} />
+          <input
+            type="text"
+            value={quickBrief()}
+            disabled={quickBusy()}
+            onInput={(e) => setQuickBrief(e.currentTarget.value)}
+            placeholder="Brief a new agent"
+            aria-label="Quick launch agent brief"
+          />
+          <Show when={(repos() ?? []).length > 0}>
+            <select class="select" aria-label="Workspace for quick launch" value={quickRepo()} onChange={(e) => setQuickRepo(e.currentTarget.value)}>
+              <option value="">Scratch</option>
+              <For each={repos() ?? []}>{(r) => <option value={r.id}>{r.name}</option>}</For>
+            </select>
+          </Show>
+          <button type="submit" class="home-launch-send" disabled={quickBusy() || !quickBrief().trim()} title="Start agent" aria-label="Start agent">
+            <Icon name="send" size={13} />
+          </button>
+        </form>
+      </header>
 
-      <Show when={showSetup()}>
+      <Show when={showSetup() && (live().length > 0 || attention() > 0)}>
+        <div class="home-setup-strip">
+          <span class="xs faint">Setup</span>
+          <For each={setupRows().filter((r) => !r.done)}>{(r) => (
+            <button type="button" class="home-setup-chip" onClick={() => go(r.screen)} title={r.detail}>
+              <span aria-hidden="true">○</span> {r.label}{r.optional ? "" : " · required"}
+            </button>
+          )}</For>
+          <span class="grow" />
+          <Button size="sm" variant="ghost" onClick={() => setHideSetup(true)}>Later</Button>
+        </div>
+      </Show>
+
+      <Show when={showSetup() && live().length === 0 && attention() === 0}>
         <Card class="home-hero home-setup">
           <div class="row" style={{ "margin-bottom": "6px" }}>
             <h2 class="grow" style={{ margin: 0 }}>Get set up</h2>
@@ -174,19 +201,10 @@ function GlobalHome() {
         </Card>
       </Show>
 
-      <div class="home-stats">
-        <Stat label="Agents running" value={live().length} sub={`${(agents() ?? []).length} total`} />
-        <Stat label="Needs you" value={attention()} sub={attention() ? "see below" : "all clear"} />
-        <Stat label="Requests (24h)" value={n(totals().requests)} sub={totals().error_rate ? `${(totals().error_rate * 100).toFixed(1)}% errors` : "no errors"} />
-        <Stat label="Tokens (24h)" value={n((totals().tokens_in ?? 0) + (totals().tokens_out ?? 0))} sub={totals().avg_tps ? `${totals().avg_tps.toFixed(0)} tok/s avg` : ""} />
-        <Stat label="Cost (24h)" value={costLabel(totals())} sub={totals().unpriced_requests ? `${totals().unpriced_requests} unpriced` : ""} />
-        <Stat label="Secrets removed" value={n(guardCount(totals().guard_actions))} sub="24h · gateway" />
-      </div>
-
       <Show when={attention()}>
         <Section title="Needs you">
           <div class="list card home-list" style={{ padding: 0 }}>
-            <For each={waiting()}>
+            <For each={waiting().slice(0, 6)}>
               {(a) => (
                 <div class="list-item" onClick={() => go("agents", { id: a.id })}>
                   <Dot state="warn" /><AgentChip name={a.name} />
@@ -195,7 +213,10 @@ function GlobalHome() {
                 </div>
               )}
             </For>
-            <For each={failed()}>
+            <Show when={waiting().length > 6}>
+              <div class="list-item small faint" onClick={() => go("agents")}>and {waiting().length - 6} more waiting for approval</div>
+            </Show>
+            <For each={failed().slice(0, 6)}>
               {(a) => (
                 <div class="list-item" onClick={() => go("agents", { id: a.id })}>
                   <Dot state="bad" /><AgentChip name={a.name} />
@@ -243,27 +264,36 @@ function GlobalHome() {
         </Section>
       </Show>
 
-      <div class="home-grid">
-        <Section title="Running agents" action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
-          <Show when={live().length} fallback={
-            <Empty title="No running agents" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
-            <div class="list card home-list" style={{ padding: 0 }}>
-              <For each={live().slice(0, 12)}>
-                {(a) => (
-                  <div class="list-item" onClick={() => go("agents", { id: a.id })}>
-                    <Dot state={a.state === "running" ? "busy" : a.state === "waiting" ? "warn" : "live"} />
-                    <AgentChip name={a.name} />
-                    <Show when={a.strict}><Badge tone="strict">Strict</Badge></Show>
-                    <span class="grow small dim ellipsis">{a.task_title || a.repo_name || ""}</span>
-                    <span class="xs faint mono">{(a.model_ref ?? "").split("/").pop()}</span>
-                  </div>
-                )}
-              </For>
-              <Show when={live().length > 12}><div class="list-item small faint" onClick={() => go("agents")}>and {live().length - 12} more</div></Show>
-            </div>
-          </Show>
-        </Section>
+      <Section title={`Working now · ${live().length}`} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
+        <Show when={live().length} fallback={
+          <Empty title="No agents running" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
+          <div class="home-live">
+            <For each={live().slice(0, 24)}>
+              {(a) => (
+                <button type="button" class={`home-live-row ${a.state}`} onClick={() => go("agents", { id: a.id })}>
+                  <Dot state={a.state === "running" ? "busy" : a.state === "waiting" ? "warn" : a.state === "failed" ? "bad" : "live"} />
+                  <span class="home-live-name">{a.name}</span>
+                  <span class="home-live-step ellipsis">{currentStep(a) || a.task_title || "Idle"}</span>
+                  <span class="home-live-meta xs faint">{a.repo_name ?? ""}</span>
+                  <span class="home-live-meta xs faint mono">{turnElapsed(agentProgress(a))}</span>
+                  <Show when={a.strict}><Badge tone="strict">Strict</Badge></Show>
+                </button>
+              )}
+            </For>
+            <Show when={live().length > 24}><button type="button" class="home-live-row small faint" onClick={() => go("agents")}>and {live().length - 24} more</button></Show>
+          </div>
+        </Show>
+      </Section>
 
+      <div class="home-stats">
+        <Stat label="Live agents" value={live().length} sub={`${(agents() ?? []).length} total`} />
+        <Stat label="Requests (24h)" value={n(totals().requests)} sub={totals().error_rate ? `${(totals().error_rate * 100).toFixed(1)}% errors` : "no errors"} />
+        <Stat label="Tokens (24h)" value={n((totals().tokens_in ?? 0) + (totals().tokens_out ?? 0))} sub={totals().avg_tps ? `${totals().avg_tps.toFixed(0)} tok/s avg` : ""} />
+        <Stat label="Cost (24h)" value={costLabel(totals())} sub={totals().unpriced_requests ? `${totals().unpriced_requests} unpriced` : ""} />
+        <Stat label="Secrets removed" value={n(guardCount(totals().guard_actions))} sub="24h · gateway" />
+      </div>
+
+      <div class="home-grid">
         <Section title="Board" action={<Button size="sm" variant="ghost" onClick={() => go("board")}>Open board</Button>}>
           <Card>
             <div class="home-board">
