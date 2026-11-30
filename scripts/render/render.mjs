@@ -7,13 +7,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EMPTY, POPULATED, FAILING, SLOW, HUGE, STALE } from "./fixtures.js";
+import { FULL } from "./full-fixture.js";
 import { checkAgentMessaging, checkChatMessaging } from "./robustness.mjs";
 import { checkStoppedHistory } from "./stopped-history.mjs";
 import { checkEffortProgress, checkLiveTps } from "./effort-progress.mjs";
 import { checkCodeGraph } from "./code-review.mjs";
 import { checkReviewPreview } from "./review-preview.mjs";
 import { checkMemoryLive, checkMcpLive, checkSkillsLive, checkSurfacesLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
-const SETS = { empty: EMPTY, populated: POPULATED, failing: FAILING, slow: SLOW, huge: HUGE, stale: STALE };
+const SETS = { empty: EMPTY, populated: POPULATED, failing: FAILING, slow: SLOW, huge: HUGE, stale: STALE, full: FULL };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -35,8 +36,8 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (serveOnly && ["/", "/index.html", "/fixture.js"].includes(url.pathname)) {
-    const state = url.searchParams.get("set") || "populated";
-    const route = url.searchParams.get("screen") || "stats";
+    const state = url.searchParams.get("set") || "full";
+    const route = url.searchParams.get("screen") || "home";
     if (!Object.hasOwn(SETS, state) || !SCREENS.includes(route)) {
       res.writeHead(400).end("Unknown fixture or screen");
       return;
@@ -101,6 +102,196 @@ const stub = (fx, setName, serveOnly = false) => {
   };
   let permissionSeq = 2000;
   let cb = 1;
+  // Interactive preview (--serve): writes change the in-memory fixtures so
+  // the user can click around. Returns undefined to fall through to the
+  // read-only fixture handling below.
+  const NONE = Symbol("none");
+  if (serveOnly) window.__test.mode = "accept";
+  const get = (k, d) => (fixtures[k] ??= d);
+  const uid = (p) => `${p}${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+  const slug = (s) => String(s || "item").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "item";
+  const later = (ms, f) => setTimeout(f, ms);
+  const agentEvents = (id) => (fixtures[`agents.events:${id}`] ??= id === "a1" ? (fixtures["agents.events"] ?? []) : []);
+  const pushAgentEvents = (id, evs) => {
+    const list = agentEvents(id);
+    let seq = (list.at(-1)?.seq ?? 0) + 1;
+    const stamped = evs.map((e) => ({ ...e, seq: seq++ }));
+    list.push(...stamped);
+    window.__emit("agents:events", { id, events: stamped });
+  };
+  const setAgent = (id, patch) => {
+    const list = get("agents.list", []);
+    const a = list.find((x) => x.id === id);
+    if (a) Object.assign(a, patch);
+    if (fixtures[`agents.get:${id}`]) Object.assign(fixtures[`agents.get:${id}`], patch);
+    window.__emit("agents:changed", { id });
+    return a;
+  };
+  const fakeReply = (id, text) => {
+    later(400, () => { setAgent(id, { state: "running", live: true }); pushAgentEvents(id, [{ type: "turn.started" }, { type: "model.delta", delta: "On it. " }]); });
+    later(1400, () => pushAgentEvents(id, [{ type: "model.delta", delta: `This is the fixture preview, so nothing really ran. You said: "${String(text).slice(0, 200)}"` }, { type: "model.finished", usage: {} }, { type: "assistant.completed", text: "" }]));
+    later(1600, () => setAgent(id, { state: "idle" }));
+  };
+  const live = async (m, x) => {
+    // Per-id lookups for sets that ship one record per agent.
+    if (m === "agents.get" && x.id) return fixtures[`agents.get:${x.id}`] ?? get("agents.list", []).find((a) => a.id === x.id) ?? fixtures["agents.get"];
+    if (m === "agents.events" && x.id) {
+      const evs = agentEvents(x.id).filter((e) => e.seq > (x.after ?? 0));
+      return x.page ? { events: evs, has_more: false } : evs;
+    }
+    if (m === "agents.pending_permissions") {
+      const resolved = new Set(window.__permissionCalls.map(({ request_id }) => request_id));
+      const out = {};
+      for (const a of get("agents.list", [])) {
+        const p = agentEvents(a.id).filter((e) => e.type === "permission.requested" && !resolved.has(e.request_id));
+        if (p.length) out[a.id] = p;
+      }
+      return out;
+    }
+    if (m === "agents.permission") {
+      window.__permissionCalls.push(x);
+      pushAgentEvents(x.id, [{ type: "permission.resolved", request_id: x.request_id, decision: x.decision }]);
+      setAgent(x.id, { state: "running", warnings: [] });
+      fakeReply(x.id, x.decision === "deny" ? "(denied)" : "(approved)");
+      return {};
+    }
+    if (m === "access.pending") return get("access.pending", []).filter((r) => !x.agent_id || r.agent_id === x.agent_id);
+    if (m === "access.catalog") return get("workspace.repos_list", []).filter((r) => r.id !== x.exclude_repo_id);
+    if (m === "access.decide") {
+      fixtures["access.pending"] = get("access.pending", []).filter((r) => r.id !== x.request_id);
+      window.__emit("access:changed", {});
+      return {};
+    }
+    // Providers
+    if (m === "providers.save") {
+      const list = get("providers.list", []);
+      const id = slug(x.id || x.name);
+      const existing = list.find((p) => p.id === id);
+      if (x.create && existing) throw `A provider with id '${id}' already exists`;
+      if (!x.name?.trim()) throw "Name is required";
+      const rec = { ...(existing ?? {}), id, name: x.name, kind: x.kind, base_url: x.base_url || existing?.base_url, has_key: !!x.api_key || !!existing?.has_key,
+        trusted: !!x.trusted, guard: x.guard, enabled: x.enabled !== false, model_count: existing?.model_count ?? 3, models_cached_at: Date.now() };
+      if (existing) Object.assign(existing, rec); else list.push(rec);
+      if (!existing) {
+        const ms = get("providers.models", []);
+        for (const [mid, disp] of [["model-large", "Large"], ["model-medium", "Medium"], ["model-small", "Small"]]) ms.push({ provider_id: id, provider_name: x.name, model_id: mid, ref: `${id}/${mid}`, display: `${x.name} ${disp}`, enabled: 1, trust: x.trusted ? undefined : "untrusted", context_window: 128000 });
+      }
+      window.__emit("providers:changed", { id });
+      return rec;
+    }
+    if (m === "providers.remove") {
+      fixtures["providers.list"] = get("providers.list", []).filter((p) => p.id !== x.id);
+      fixtures["providers.models"] = get("providers.models", []).filter((p) => p.provider_id !== x.id);
+      window.__emit("providers:changed", { id: x.id });
+      return {};
+    }
+    if (m === "providers.set_default") { fixtures["providers.default"] = x.ref; window.__emit("providers:changed", {}); return x.ref; }
+    if (m === "providers.set_model") {
+      const mm = get("providers.models", []).find((r) => r.provider_id === x.provider && r.model_id === x.model);
+      if (mm) Object.assign(mm, "enabled" in x ? { enabled: x.enabled ? 1 : 0 } : {}, x.alias !== undefined ? { alias: x.alias } : {});
+      return {};
+    }
+    if (m === "providers.refresh_models") return get("providers.models", []).filter((r) => r.provider_id === x.id);
+    if (m === "providers.oauth_start") {
+      const sub = { claude_oauth: ["claude", "Claude"], chatgpt_oauth: ["chatgpt", "ChatGPT"], antigravity_oauth: ["google", "Google Antigravity"] }[x.kind] ?? [slug(x.kind), x.kind];
+      const flow = { id: uid("oauth"), user_code: "PHIL-1234", verify_url: "https://example.com/verify", manual_url: "https://example.com/verify", listening: true };
+      later(2500, () => {
+        const list = get("providers.list", []);
+        const p = list.find((r) => r.id === sub[0]);
+        const rec = { id: sub[0], name: sub[1], kind: x.kind, signed_in: true, trusted: true, enabled: true, guard: "redact", model_count: 3, account: { email: "you@example.com", plan: "Pro" }, models_cached_at: Date.now() };
+        if (p) Object.assign(p, rec); else list.push(rec);
+        window.__emit("oauth:done", { id: flow.id, ok: true });
+        window.__emit("providers:changed", { id: sub[0] });
+      });
+      return flow;
+    }
+    if (m === "providers.oauth_paste" || m === "providers.oauth_cancel") return {};
+    if (m === "providers.oauth_signout") {
+      const p = get("providers.list", []).find((r) => r.id === x.id);
+      if (p) { p.signed_in = false; p.account = null; }
+      window.__emit("providers:changed", { id: x.id });
+      return {};
+    }
+    // Agents
+    if (m === "agents.spawn") {
+      const names = get("agents.names", []);
+      const list = get("agents.list", []);
+      const name = x.name || names.shift() || `agent-${list.length + 1}`;
+      const repo = get("workspace.repos_list", []).find((r) => r.id === x.repo_id);
+      const parent = list.find((p) => p.id === x.parent_id);
+      const a = { id: uid("a"), name, state: "running", live: true, role: x.role || "worker", strict: !!x.strict, model_ref: x.model || fixtures["providers.default"] || "",
+        repo_id: x.repo_id || null, repo_name: repo?.name, branch: `agent/${name}`, title: (x.brief || "New agent").split("\n")[0].slice(0, 80), parent_id: parent?.id ?? null, parent_name: parent?.name ?? null,
+        created_at: Date.now(), last_active_at: Date.now(), warnings: [], children: [], children_count: 0 };
+      list.unshift(a);
+      fixtures[`agents.get:${a.id}`] = a;
+      fixtures[`agents.events:${a.id}`] = [];
+      window.__emit("agents:changed", { id: a.id });
+      if (x.brief) { pushAgentEvents(a.id, [{ type: "message.created", role: "user", content: x.brief }]); fakeReply(a.id, x.brief); }
+      return a;
+    }
+    if (m === "agents.send") {
+      pushAgentEvents(x.id, [{ type: "message.created", role: "user", content: x.text, images: x.images?.length || 0 }]);
+      fakeReply(x.id, x.text);
+      return {};
+    }
+    if (m === "agents.stop") { setAgent(x.id, { state: "stopped", live: false }); return {}; }
+    if (m === "agents.cancel") { setAgent(x.id, { state: "idle" }); return {}; }
+    if (m === "agents.resume") { setAgent(x.id, { state: "idle", live: true }); return {}; }
+    if (m === "agents.remove" || m === "agents.remove_many") {
+      const ids = new Set(x.ids ?? [x.id]);
+      fixtures["agents.list"] = get("agents.list", []).filter((a) => !ids.has(a.id));
+      for (const id of ids) window.__emit("agents:changed", { id, removed: true });
+      return { removed: [...ids] };
+    }
+    // Board
+    if (m === "board.create") {
+      const t = { id: uid("t"), title: x.title, status: "open", priority: Number(x.priority) || 2, owner: null, depends_on: [], repo_id: x.repo_id, detail: "", created_at: Date.now() };
+      get("board.list", []).unshift(t);
+      window.__emit("board:changed", {});
+      return t;
+    }
+    if (m === "board.update") {
+      const t = get("board.list", []).find((r) => r.id === x.task_id);
+      if (t) Object.assign(t, x.patch ?? {});
+      window.__emit("board:changed", {});
+      return t ?? {};
+    }
+    if (m === "board.get") {
+      const t = get("board.list", []).find((r) => r.id === x.task_id);
+      return t ? { check_results: [], playbook_progress: null, ...t } : undefined;
+    }
+    if (m === "board.reset") { fixtures["board.list"] = []; window.__emit("board:changed", {}); return {}; }
+    if (m === "board.mail_send") {
+      get("board.mail_inbox", []).unshift({ id: Date.now(), from_agent: "you", to_target: x.to, body: x.body, created_at: Date.now() });
+      return {};
+    }
+    // Memory, MCP, skills, settings
+    if (m === "library.save") { get("library.list", []).unshift({ id: uid("m"), title: String(x.content).slice(0, 48), status: "active", created_at: Date.now() / 1000, updated_at: Date.now() / 1000, files: [], ...x }); window.__emit("library", {}); return {}; }
+    if (m === "library.forget") { fixtures["library.list"] = get("library.list", []).filter((r) => r.id !== x.id); window.__emit("library", {}); return {}; }
+    if (m === "mcp.servers_save") {
+      const list = get("mcp.servers_list", []);
+      const i = list.findIndex((s) => s.name === (x.original ?? x.server.name));
+      if (i >= 0) list[i] = x.server; else list.push(x.server);
+      return {};
+    }
+    if (m === "mcp.servers_delete") { fixtures["mcp.servers_list"] = get("mcp.servers_list", []).filter((s) => s.name !== x.name); return {}; }
+    if (m === "skills.set_enabled") {
+      const s = get("skills.list", { skills: [] }).skills.find((r) => r.name === x.name);
+      if (s) s.enabled = !!x.enabled;
+      return {};
+    }
+    if (m === "app.settings_set") {
+      const s = get("app.settings_get", {});
+      if (x.key !== undefined) s[x.key] = x.value; else Object.assign(s, x.values ?? x);
+      return {};
+    }
+    if (m === "app.update_check") return { available: false };
+    if (m === "workspace.repo_remove") { fixtures["workspace.repos_list"] = get("workspace.repos_list", []).filter((r) => r.id !== x.id); return {}; }
+    if (m === "terminals.kill") { const t = get("terminals.list", []).find((r) => r.id === x.id); if (t) { t.state = "exited"; t.exit_code = 130; } return {}; }
+    if (m === "terminals.clear_exited") { fixtures["terminals.list"] = get("terminals.list", []).filter((r) => r.state !== "exited"); return {}; }
+    if (m === "terminals.write" || m === "terminals.resize") return {};
+    return undefined;
+  };
   const bridge = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback(f) { const id = cb++; window[`_${id}`] = f; return id; },
@@ -136,6 +327,10 @@ const stub = (fx, setName, serveOnly = false) => {
       if (fixtures.__fail && (cmd === "rpc" || cmd === "hal")) {
         window.__n = (window.__n ?? 0) + 1;
         throw fixtures.__fail[window.__n % fixtures.__fail.length];
+      }
+      if (cmd === "rpc" && serveOnly) {
+        const r = await live(a.method, a.args ?? {});
+        if (r !== undefined) return r === NONE ? null : JSON.parse(JSON.stringify(r));
       }
       if (cmd === "rpc") {
         if (a.method === "providers.oauth_start" && a.args.kind === "chatgpt_oauth") {
@@ -321,7 +516,7 @@ if (!fs.existsSync(path.join(dist, "index.html"))) throw new Error(`Run npm run 
 await new Promise((resolve, reject) => server.once("error", reject).listen(serveOnly ? Number(opt("port", 0)) : 0, "127.0.0.1", resolve));
 const port = server.address().port;
 if (serveOnly) {
-  console.log(`Fixture preview (no browser launched): http://127.0.0.1:${port}/?screen=stats&set=populated`);
+  console.log(`Fixture preview (no browser launched): http://127.0.0.1:${port}/?screen=home&set=full`);
 } else {
   await renderScreens();
 }
