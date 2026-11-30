@@ -2,11 +2,12 @@
 .composer.composer-card {
   position: relative; flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   width: calc(100% - 32px); max-width: 840px; margin: 8px auto 14px;
-  padding: 10px 12px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-l);
-  background: var(--surface); box-shadow: var(--shadow);
+  padding: 12px 14px 9px; border: 1px solid var(--line-strong); border-radius: var(--radius-xl);
+  background: var(--fluted-glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge), 0 14px 40px rgba(0, 0, 0, 0.32);
   transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
 }
-.composer.composer-card:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim), var(--shadow); }
+.composer.composer-card:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong)); box-shadow: 0 0 0 3px var(--accent-dim), var(--glass-edge), 0 14px 40px rgba(0, 0, 0, 0.32); }
 .composer.composer-card.dragging { border-color: var(--accent); border-style: dashed; }
 .composer-drop { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: inherit; background: color-mix(in srgb, var(--bg) 82%, transparent); color: var(--accent); font-size: var(--fs-s); pointer-events: none; }
 .composer-input.textarea { border: 0; background: transparent; box-shadow: none; padding: 4px 2px; min-height: 24px; max-height: 200px; resize: none; line-height: 1.45; outline: none; }
@@ -23,9 +24,10 @@
 .composer-icon, .composer-send { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-dim); cursor: pointer; flex: none; }
 .composer-icon:hover:not(:disabled) { background: var(--surface-active); color: var(--text); }
 .composer-icon:disabled, .composer-send:disabled { opacity: .4; cursor: default; }
-.composer-send { background: var(--accent); color: var(--bg); }
+.composer-send { background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 60%), var(--accent); color: var(--accent-ink); border-radius: 10px; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.30) inset, 0 2px 10px var(--accent-dim); }
+.composer-send:hover:not(:disabled) { background: linear-gradient(180deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0) 60%), var(--accent-hover); }
 .composer-send.stop { background: var(--surface-active); color: var(--text); border-color: var(--line-strong); }
-.composer-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; min-width: 220px; padding: 4px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--bg-raised); box-shadow: 0 8px 24px rgba(0,0,0,.35); display: grid; }
+.composer-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; min-width: 220px; padding: 4px; border-radius: var(--radius); border: 1px solid var(--line-strong); background: var(--fluted-glass-float); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--shadow-elevated); display: grid; }
 .composer-menu button { all: unset; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: var(--fs-s); }
 .composer-menu button:hover, .composer-menu button:focus-visible { background: var(--surface-active); }
 .composer-menu-hint { padding: 6px 10px 4px; font-size: var(--fs-xs); color: var(--text-faint); border-top: 1px solid var(--line); margin-top: 4px; }

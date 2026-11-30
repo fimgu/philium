@@ -39,8 +39,8 @@
 .sheet button:not(.btn):active:not(:disabled) { transform: translateY(0.5px); }
 .sheet button:not(.btn):disabled { opacity: 0.45; cursor: default; }
 .sheet button[aria-pressed="true"]:not(.btn) { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
-.sheet form button:not(.btn), .sheet form .btn { background: var(--accent); border-color: var(--accent); color: #0b0c0e; font-weight: 600; }
-.sheet form button:not(.btn):hover:not(:disabled) { background: #a1afff; border-color: #a1afff; }
+.sheet form button:not(.btn), .sheet form .btn { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.sheet form button:not(.btn):hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .sheet input:not([type="file"]), .sheet select { height: 28px; padding: 0 8px; border-radius: var(--radius-s); border: 1px solid var(--line-strong); background: var(--bg-sunken); color: var(--text); font-size: var(--fs-s); min-width: 0; }
 .sheet input[type="url"] { width: min(520px, 100%); }
 .sheet input[type="number"] { width: 96px; }
@@ -112,13 +112,13 @@
 .sheet .tier { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; text-align: center; color: var(--text-dim); background: var(--surface-active); vertical-align: 1px; }
 .sheet table.plan th { white-space: normal; width: 34%; }
 .sheet table.plan td { white-space: pre-wrap; overflow-wrap: anywhere; }
-.sheet form button[type="button"] { background: var(--accent); border-color: var(--accent); color: #0b0c0e; font-weight: 600; }
+.sheet form button[type="button"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .sheet form button:not([type]):not(.btn) { background: var(--surface-hover); border-color: var(--line-strong); color: var(--text); font-weight: 400; }
 
 .sheet .report { background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 6px 14px; user-select: text; }
 .sheet .report p, .sheet .report li, .sheet .report td { max-width: none; }
 
-.sheet button.primary:not(.btn) { background: var(--accent); border-color: var(--accent); color: #0b0c0e; font-weight: 600; }
+.sheet button.primary:not(.btn) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 /* Inline actions inside a sentence read as links, not boxed buttons. */
 .sheet button.link:not(.btn) { height: auto; padding: 0; margin-left: 0; border: 0; background: none; color: var(--accent); font-weight: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .sheet button.link:not(.btn):hover:not(:disabled) { background: none; color: var(--text); }
