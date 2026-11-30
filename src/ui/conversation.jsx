@@ -67,10 +67,10 @@ export function fold(events) {
         if (p) { p.open = false; p.decision = e.decision; }
         break;
       }
-      case "turn.failed": endPendingTools(); items.push({ kind: "error", text: e.error, seq: e.seq }); streaming = null; break;
+      case "turn.failed": endPendingTools(); if (!/loop detected/i.test(String(e.error ?? ""))) items.push({ kind: "error", text: e.error, seq: e.seq }); streaming = null; break;
       case "turn.cancelled": endPendingTools(); items.push({ kind: "note", text: "Stopped.", seq: e.seq }); streaming = null; break;
       case "context.compacted": items.push({ kind: "note", text: "Context compacted to save tokens.", seq: e.seq }); break;
-      case "loop.detected": items.push({ kind: "error", text: `Loop detected: the agent repeated ${e.tool ?? "a tool"} ${e.repeats ?? ""} times.`, seq: e.seq }); break;
+      case "loop.detected": items.push({ kind: "note", loop: true, text: `Paused: the agent called ${String(e.tool ?? "a tool").replace(/^mcp_(philium_)?/, "")} ${e.repeats ?? "several"} times in a row with the same result. Send a message to continue.`, seq: e.seq }); break;
       case "subagent.started": items.push({ kind: "note", text: `Session helper started: ${e.description ?? e.agent ?? ""}`, seq: e.seq }); break;
     }
   }
@@ -79,6 +79,10 @@ export function fold(events) {
 
 // MCP tool names are mcp_philium_shell_run etc.; show the short form.
 const short = (t) => (t ?? "").replace(/^mcp_philium_/, "").replace(/^mcp_/, "");
+// The runtime reports a loop twice: loop.detected, then turn.failed saying the same.
+// Show one plain note and drop the echo.
+const loopNote = (e) => ({ kind: "note", loop: true, text: `Paused: the agent called ${short(e.tool) || "a tool"} ${e.repeats ?? "several"} times in a row with the same result. Send a message to continue.`, seq: e.seq });
+const isLoopEcho = (e) => /loop detected/i.test(String(e.error ?? ""));
 
 import { toolOutput, cleanTerminalText, summarizeTool } from "../lib/tool-presentation.js";
 
@@ -380,7 +384,7 @@ export function Conversation(props) {
       }
       case "turn.failed":
         endPendingTools();
-        setStore("items", store.items.length, { kind: "error", text: e.error, seq: e.seq });
+        if (!isLoopEcho(e)) setStore("items", store.items.length, { kind: "error", text: e.error, seq: e.seq });
         streamingIdx = -1;
         break;
       case "turn.cancelled":
@@ -392,7 +396,7 @@ export function Conversation(props) {
         setStore("items", store.items.length, { kind: "note", text: "Context compacted to save tokens.", seq: e.seq });
         break;
       case "loop.detected":
-        setStore("items", store.items.length, { kind: "error", text: `Loop detected: the agent repeated ${e.tool ?? "a tool"} ${e.repeats ?? ""} times.`, seq: e.seq });
+        setStore("items", store.items.length, loopNote(e));
         break;
       case "subagent.started":
         setStore("items", store.items.length, { kind: "note", text: `Session helper started: ${e.description ?? e.agent ?? ""}`, seq: e.seq });
@@ -481,7 +485,7 @@ export function Conversation(props) {
           }
           case "turn.failed":
             endPendingNext();
-            nextItems.push({ kind: "error", text: e.error, seq: e.seq });
+            if (!isLoopEcho(e)) nextItems.push({ kind: "error", text: e.error, seq: e.seq });
             streamingIdx = -1;
             break;
           case "turn.cancelled":
@@ -493,7 +497,7 @@ export function Conversation(props) {
             nextItems.push({ kind: "note", text: "Context compacted to save tokens.", seq: e.seq });
             break;
           case "loop.detected":
-            nextItems.push({ kind: "error", text: `Loop detected: the agent repeated ${e.tool ?? "a tool"} ${e.repeats ?? ""} times.`, seq: e.seq });
+            nextItems.push(loopNote(e));
             break;
           case "subagent.started":
             nextItems.push({ kind: "note", text: `Session helper started: ${e.description ?? e.agent ?? ""}`, seq: e.seq });

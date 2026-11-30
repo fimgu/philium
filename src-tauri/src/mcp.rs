@@ -225,12 +225,12 @@ pub fn tool_list() -> Vec<Value> {
                   "job": { "type": "string", "enum": ["explore", "code", "verify"], "description": "explore: search, read, run tests. code: write code (default). verify: confirm another agent's finding (default for reviewer/verifier roles). Philium may pick the helper's model from it." } }), &["brief"]),
         t("agent_status", "Status of workspace agents, or agents in a granted external repo (`repo`, requires `communicate` scope), or one by name.", json!({ "name": s, "repo": s }), &[]),
         t("agent_stop", "Stop a helper agent you spawned.", json!({ "name": s }), &["name"]),
-        t("shell_run", "Run a command in your persistent interactive shell (bash), visible live to the human. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
+        t("shell_run", "Run a command in your persistent interactive shell (bash), visible live to the human. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id and wait_s: 60 until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
           json!({ "command": s, "cwd": s, "timeout_secs": i, "background": b, "title": s, "shell": s }), &["command"]),
         t("shell_open", "Open another persistent shell by name (for example \"dev\" or \"tests\") when your main shell is busy or you want a separate session. Use the name with shell_run's shell argument. Returns the terminal id.",
           json!({ "name": s }), &["name"]),
         t("shell_list", "Your terminals: shells and background commands, with state.", json!({}), &[]),
-        t("shell_read", "Recent terminal output plus running, finished and exit_code. For persistent shells, these describe the command, not the shell process. finished=null means no pending command result. Poll a running command instead of launching it again. A finished command with nonzero exit_code failed.", json!({ "id": s, "max_bytes": i }), &["id"]),
+        t("shell_read", "Recent terminal output plus running, finished and exit_code. For persistent shells, these describe the command, not the shell process. finished=null means no pending command result. Poll a running command instead of launching it again, and pass wait_s (max 120) so the call waits for new output or the command to finish instead of returning the same thing. A finished command with nonzero exit_code failed.", json!({ "id": s, "max_bytes": i, "wait_s": i }), &["id"]),
         t("shell_write", "Send input to one of your terminals (include \\n to press Enter).", json!({ "id": s, "data": s }), &["id", "data"]),
         t("shell_kill", "Stop one of your terminals.", json!({ "id": s }), &["id"]),
         t("playbook_get", "The standard steps and checks for a job: commit, open_pr, test_pr, review_pr, docs, release, teardown.",
@@ -529,6 +529,18 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             let id = arg(&a, "id")?;
             own_terminal(ctx, agent, id)?;
             let max = a["max_bytes"].as_u64().unwrap_or(8192).min(65536) as usize;
+            // wait_s: block until the output changes or the command stops running, so
+            // polling a slow command never repeats an identical call.
+            let wait = a["wait_s"].as_u64().unwrap_or(0).min(120);
+            let before = crate::terminals::snapshot(ctx, id, max).unwrap_or_default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+            while std::time::Instant::now() < deadline {
+                let running = crate::agentshell::command_status(ctx, agent, id)
+                    .map(|s| s["running"].as_bool() == Some(true))
+                    .unwrap_or_else(|| crate::terminals::alive(ctx, id));
+                if !running || crate::terminals::snapshot(ctx, id, max).unwrap_or_default() != before { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
             let output = crate::terminals::snapshot(ctx, id, max).unwrap_or_default();
             let mut status = crate::agentshell::command_status(ctx, agent, id).unwrap_or_else(|| {
                 let row = ctx.db.query("SELECT state,exit_code FROM terminals WHERE id=?1", [id])
