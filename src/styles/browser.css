@@ -1,11 +1,12 @@
 .br { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
 
 /* Tab strip */
-.br-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 8px 12px 0; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
-.br-tabs::-webkit-scrollbar { display: none; }
+.br-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 8px 12px 0; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.br-tabs::-webkit-scrollbar { height: 4px; }
+.br-tabs::-webkit-scrollbar-thumb { background: var(--line-strong, var(--line)); border-radius: 2px; }
 .br-tabs.none { display: none; }
 .br-tab {
-  position: relative; display: flex; align-items: center; gap: 8px; flex: 0 1 210px; min-width: 96px; height: 32px;
+  position: relative; display: flex; align-items: center; gap: 8px; flex: 0 1 210px; min-width: 72px; height: 32px;
   padding: 0 6px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: var(--radius-s) var(--radius-s) 0 0;
   cursor: pointer; font-size: var(--fs-s); color: var(--text-dim); white-space: nowrap; user-select: none;
   transition: background 120ms, color 120ms;

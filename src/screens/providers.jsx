@@ -501,7 +501,8 @@ export default function Providers() {
         <For each={list()}>
           {(p) => (
             <Card>
-              <div class="card-head">
+              <div class="card-head prov-head">
+                <div class="prov-badges">
                 <span class={`dot ${!p.enabled ? "" : p.models_error ? "bad" : "live"}`} />
                 <h2>{p.name}</h2>
                 <span class="mono faint small">{p.id}</span>
@@ -513,7 +514,8 @@ export default function Providers() {
                 <Show when={isSub(p.kind)}><Badge tone={p.signed_in ? "secure" : "danger"}>{p.signed_in ? [p.account?.email, p.account?.plan].filter(Boolean).join(" · ") || "Signed in" : "Sign in again"}</Badge></Show>
                 <Show when={!isSub(p.kind) && !p.has_key}><Badge tone="danger">No API key</Badge></Show>
                 <AccountUsagePill account={usageFor(p.id)} />
-                <div style={{ "margin-left": "auto" }} class="row">
+                </div>
+                <div class="row prov-actions">
                   <Button size="sm" busy={busy() === p.id} onClick={() => refresh(p)}><Icon name="refresh" size={13} /> Refresh models</Button>
                   <Button size="sm" onClick={() => setForm({ provider: p })}>Edit</Button>
                   <Menu

@@ -137,7 +137,7 @@ export default function Screen() {
       <div class="br">
         <div class="br-tabs" classList={{ none: !tabs().length }} role="tablist">
           <For each={tabs()}>{(t) => (
-            <div class="br-tab" role="tab" aria-selected={t.id === active()} classList={{ on: t.id === active(), agent: !!t.agent }}
+            <div class="br-tab" role="tab" aria-selected={t.id === active()} ref={(el) => createEffect(() => { if (t.id === active()) queueMicrotask(() => el.scrollIntoView?.({ block: "nearest", inline: "nearest" })); })} classList={{ on: t.id === active(), agent: !!t.agent }}
               title={t.url} onClick={() => select(t.id)}
               onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
               onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id); } }}>
@@ -165,7 +165,7 @@ export default function Screen() {
               </span>
             </Show>
             <input ref={input} value={addr()} spellcheck={false} autocomplete="off" placeholder="Search or enter address"
-              onFocus={(e) => { setEditing(true); const t = cur(); if (t && !blank(t.url)) setAddr(t.url); queueMicrotask(() => e.currentTarget.select()); }}
+              onFocus={(e) => { setEditing(true); const t = cur(); if (t && !blank(t.url)) setAddr(t.url); const el = e.currentTarget; queueMicrotask(() => el?.select()); }}
               onBlur={() => setEditing(false)}
               onInput={(e) => setAddr(e.currentTarget.value)}
               onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); const t = cur(); setAddr(t && !blank(t.url) ? t.url : ""); e.currentTarget.blur(); } }} />

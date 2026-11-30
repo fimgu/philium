@@ -1769,7 +1769,7 @@ export default function Agents() {
             onKeyDown={(e) => { if (e.key === "Escape") runHistorySearch(""); }}
           />
           <Show when={viewMode() !== "split"}>
-            <AgentFilter filter={filter()} setFilter={setFilter} telemetry={telemetry()} />
+            <AgentFilter filter={filter()} setFilter={(v) => { setFilter(v); if (v === "all") setFinishedOpen(true); }} telemetry={telemetry()} />
           </Show>
           <div class="view-switch" role="group" aria-label="Layout">
             <For each={[{ value: "split", label: "Focus", icon: "chat" }, { value: "grid", label: "Grid", icon: "grid" }, { value: "fleet", label: "Fleet", icon: "layers" }]}>
@@ -1815,7 +1815,7 @@ export default function Agents() {
                   value={search()}
                   onInput={(e) => setSearch(e.currentTarget.value)}
                 />
-                <AgentFilter filter={filter()} setFilter={setFilter} telemetry={telemetry()} />
+                <AgentFilter filter={filter()} setFilter={(v) => { setFilter(v); if (v === "all") setFinishedOpen(true); }} telemetry={telemetry()} />
               </div>
               <Show when={picked().length}>
                 <div class="picked-bar" role="toolbar" aria-label="Picked agents">

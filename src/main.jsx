@@ -340,7 +340,7 @@ function App() {
           <Icon name="search" /> Search
           <span class="count">{isMac() ? "⌘K" : "Ctrl K"}</span>
         </button>
-        <For each={WORK_SCREENS}>
+        <For each={WORK_SCREENS.filter((s) => s.id !== "settings")}>
           {(s) => (
             <button class={`nav-item ${route() === s.id ? "on" : ""}`} onClick={() => go(s.id)}>
               <Icon name={s.icon} /> {s.label}
@@ -409,7 +409,9 @@ function App() {
                 {(r) => <option value={r.id} title={r.path} selected={activeRepoId() === r.id}>{labels().get(r.id)}</option>}
               </For>
             </select>
+            <Icon name="chevronDown" size={12} />
           </div>
+          <button class={`icon-btn ${route() === "settings" ? "on" : ""}`} onClick={() => go("settings")} title="Settings" aria-label="Settings"><Icon name="settings" size={14} /></button>
           <button class="icon-btn" onClick={() => setTheme(theme() === "dark" ? "light" : "dark")} title={theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"} aria-label="Toggle theme"><Icon name={theme() === "dark" ? "sun" : "moon"} size={14} /></button>
           <Menu
             title="More"

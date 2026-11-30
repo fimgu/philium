@@ -117,6 +117,7 @@ export default function Chat() {
       const s = await rpc("app.chat_create", { model: chosen() || null, title: "Chat" });
       await refetch();
       go("chat", { session: s.id });
+      for (const ms of [0, 150, 500]) setTimeout(() => document.querySelector(".screen-pane:not(.hidden) textarea.composer-input:not(:disabled)")?.focus(), ms);
     } catch (e) { toast(String(e), "danger"); }
   };
 

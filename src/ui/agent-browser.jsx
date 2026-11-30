@@ -201,7 +201,7 @@ export function AgentBrowser(props) {
               <span class="ab-lock" classList={{ insecure: cur().url.startsWith("http:") }}><Icon name={cur().url.startsWith("https:") ? "lock" : "shield"} size={12} /></span>
             </Show>
             <input ref={input} value={addr()} spellcheck={false} autocomplete="off" placeholder={`Address for ${name()}'s browser`}
-              onFocus={(e) => { setEditing(true); const t = cur(); if (t && !blank(t.url)) setAddr(t.url); queueMicrotask(() => e.currentTarget.select()); }}
+              onFocus={(e) => { setEditing(true); const t = cur(); if (t && !blank(t.url)) setAddr(t.url); const el = e.currentTarget; queueMicrotask(() => el?.select()); }}
               onBlur={() => setEditing(false)} onInput={(e) => setAddr(e.currentTarget.value)}
               onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); const t = cur(); setAddr(t && !blank(t.url) ? t.url : ""); e.currentTarget.blur(); } }} />
             <Show when={loading()}><div class="ab-progress" /></Show>
