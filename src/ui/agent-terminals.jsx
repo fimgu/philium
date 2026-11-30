@@ -5,19 +5,6 @@ import { Button, Empty, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { TermView } from "./termview.jsx";
 import { rpc, useEvent } from "../lib/rpc.js";
-
-const LOCAL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})(\/[^\s"'<>\x1b]*)?/g;
-
-/** Local dev-server URLs printed in terminal output, newest last. */
-export function localUrls(text) {
-  const out = [];
-  for (const m of text.matchAll(LOCAL)) {
-    const url = m[0].replace("0.0.0.0", "localhost").replace(/[.,;:)\]]+$/, "");
-    if (!out.includes(url)) out.push(url);
-  }
-  return out;
-}
-
 import { cleanShellCommand } from "../lib/tool-presentation.js";
 
 function termLabel(t, agentName) {

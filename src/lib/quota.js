@@ -2,7 +2,7 @@
 // No limits live here: labels, percent and resets all come from the server.
 
 /** Percent used at which the meter turns to a calm "near limit" note. */
-export const NEAR = 80;
+const NEAR = 80;
 
 export function untilText(resetsAt, nowSec = Date.now() / 1000) {
   if (!resetsAt) return "";

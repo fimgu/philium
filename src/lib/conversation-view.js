@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 export const CONVERSATION_VIEW_KEY = "philium.conversation.view";
-export const isConversationView = (value) => value === "conversation" || value === "terminal";
+const isConversationView = (value) => value === "conversation" || value === "terminal";
 
 /** Storage is optional: private browsing, SSR and quota failures retain an in-memory preference. */
 export function createConversationView(storage = () => globalThis.window?.localStorage) {

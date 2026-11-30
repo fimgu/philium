@@ -27,7 +27,7 @@ export function memoryTitle(m) {
   return first.trim().length > 90 ? `${first.trim().slice(0, 89)}…` : first.trim();
 }
 
-export function parseFiles(files) {
+function parseFiles(files) {
   if (Array.isArray(files)) return files.filter((f) => typeof f === "string" && f);
   if (typeof files !== "string" || !files.trim()) return [];
   try {

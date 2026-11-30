@@ -1,19 +1,19 @@
 // Pure helpers for the PR reviewer UI: tallying, grouping, sorting and labelling checklist items.
 // Nothing here calls rpc or touches the DOM; the screen composes these around live data.
 
-export const VERDICT_LABEL = { pending: 'Pending', needs_you: 'Needs you', approve: 'Approve', request_changes: 'Request changes', posted: 'Posted' };
-export const VERDICT_TONE = { pending: 'unknown', needs_you: 'warn', approve: 'ok', request_changes: 'bad', posted: 'ok' };
+const VERDICT_LABEL = { pending: 'Pending', needs_you: 'Needs you', approve: 'Approve', request_changes: 'Request changes', posted: 'Posted' };
+const VERDICT_TONE = { pending: 'unknown', needs_you: 'warn', approve: 'ok', request_changes: 'bad', posted: 'ok' };
 
-export const KIND_LABEL = { risk: 'Changes & risks', comment: 'Comments & threads', review: 'Comments & threads', thread: 'Comments & threads', claim: 'Description claims', ci: 'CI', note: 'Your notes' };
-export const KIND_ORDER = ['Changes & risks', 'Comments & threads', 'Description claims', 'CI', 'Your notes'];
+const KIND_LABEL = { risk: 'Changes & risks', comment: 'Comments & threads', review: 'Comments & threads', thread: 'Comments & threads', claim: 'Description claims', ci: 'CI', note: 'Your notes' };
+const KIND_ORDER = ['Changes & risks', 'Comments & threads', 'Description claims', 'CI', 'Your notes'];
 
-export const ORIGIN_LABEL = { introduced: 'introduced', pre_existing: 'pre-existing', unverified: 'origin unverified' };
-export const STATUS_LABEL = {
+const ORIGIN_LABEL = { introduced: 'introduced', pre_existing: 'pre-existing', unverified: 'origin unverified' };
+const STATUS_LABEL = {
   open: 'To do', doing: 'In progress', pass: 'Pass', fail: 'Fail', blocked: 'Blocked',
   addressed: 'Addressed', not_addressed: 'Not addressed', outdated: 'Outdated',
   not_applicable: 'Not applicable',
 };
-export const VERIFY_LABEL = { none: '', needed: 'Needs verification', confirmed: 'Confirmed', refuted: 'Refuted' };
+const VERIFY_LABEL = { none: '', needed: 'Needs verification', confirmed: 'Confirmed', refuted: 'Refuted' };
 
 /** The verdict as a short line for the badge/header area. */
 export function verdictLabel(review) {
@@ -113,7 +113,7 @@ export function severityLabel(it) {
   return it?.status === 'fail' && it.severity != null ? `P${it.severity}` : '';
 }
 
-export const BASIS_LABEL = { runtime: 'ran it', source_trace: 'read code', runtime_and_source: 'ran + read' };
+const BASIS_LABEL = { runtime: 'ran it', source_trace: 'read code', runtime_and_source: 'ran + read' };
 
 /** Chip text for how an item's result was established, or '' when not set. */
 export function basisLabel(it) {
@@ -134,9 +134,9 @@ export function coverageLine(coverage, errors) {
 // ---- Review policy (docs/pr-review-policy.md) ----
 
 export const MODES = ['observe', 'comment', 'enforce'];
-export const MODE_LABEL = { observe: 'Observe', comment: 'Comment', enforce: 'Enforce' };
-export const LEVEL_LABEL = { quick: 'Quick', standard: 'Standard', deep: 'Deep' };
-export const WOULD_POST_LABEL = { APPROVE: 'Approve', REQUEST_CHANGES: 'Request changes', COMMENT: 'Comment' };
+const MODE_LABEL = { observe: 'Observe', comment: 'Comment', enforce: 'Enforce' };
+const LEVEL_LABEL = { quick: 'Quick', standard: 'Standard', deep: 'Deep' };
+const WOULD_POST_LABEL = { APPROVE: 'Approve', REQUEST_CHANGES: 'Request changes', COMMENT: 'Comment' };
 
 export function modeLabel(m) { return MODE_LABEL[m] || ''; }
 export function levelLabel(l) { return LEVEL_LABEL[l] || ''; }

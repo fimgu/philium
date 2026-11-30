@@ -39,7 +39,7 @@ function CopyButton(props) {
   );
 }
 
-export function codeContents(token, source = "") {
+function codeContents(token, source = "") {
   if (token.codeBlockStyle === "indented") return token.text || "";
   const hasCr = source.includes("\r");
   const normalized = hasCr ? source.replace(/\r\n|\r/g, "\n") : source;

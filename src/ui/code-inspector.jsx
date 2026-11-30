@@ -1,6 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { rpc } from "../lib/rpc.js";
-import { openCodeDraft } from "../lib/code-context.js";
+import { formatCodeContext } from "../lib/code-context-format.js";
+import { appendAgentDraft } from "../lib/drafts.js";
+import { go } from "../lib/nav.js";
 import { VirtualList } from "./kit.jsx";
 import { AnsiDiff } from "./ansi-diff.jsx";
 
@@ -8,6 +10,13 @@ import { AnsiDiff } from "./ansi-diff.jsx";
 const tokens = (text) => text.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/.*$|#.*$|\b(?:def|class|import|from|as|return|if|else|elif|for|while|in|is|not|and|or|None|True|False|async|await|try|except|finally|with|yield|raise|pass|const|let|var|function|export|default|new|throw|catch|public|private|fn|pub|use|struct|impl|match)\b|\b\d+(?:\.\d+)?\b)/g).map((s) => ({ text: s, kind: /^["']/.test(s) ? "string" : /^(#|\/\/)/.test(s) ? "comment" : /^\d/.test(s) ? "number" : /^(def|class|import|from|as|return|if|else|elif|for|while|in|is|not|and|or|None|True|False|async|await|try|except|finally|with|yield|raise|pass|const|let|var|function|export|default|new|throw|catch|public|private|fn|pub|use|struct|impl|match)$/.test(s) ? "keyword" : "" }));
 
 const LINE_HEIGHT = 20;
+
+// Deliberately does not call HAL or agents.send. The human reviews and sends.
+function openCodeDraft(agentId, context) {
+  if (!agentId || !context?.path) throw new Error("Choose an agent and a file first.");
+  appendAgentDraft(agentId, formatCodeContext(context));
+  go("agents", { id: agentId });
+}
 
 // Emphasize the modified part of a paired line while preserving the syntax colors.
 function changedSpans(before, after) {

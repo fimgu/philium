@@ -5,7 +5,7 @@
 import { createEffect, createRoot, getOwner, onCleanup } from "solid-js";
 import { rpc } from "./rpc.js";
 
-export const OVERLAYS =
+const OVERLAYS =
   ".overlay, .palette, .board-drawer-backdrop, [role=dialog], [role=menu], [role=listbox], .menu, .popover, .toast";
 
 /**

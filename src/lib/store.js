@@ -32,7 +32,7 @@ export function setActiveRepoId(id) {
   rpc("app.settings_set", { key: "active_repo", value: next }, { local: true }).catch(() => {});
 }
 
-export function createLruMap(max = 10) {
+function createLruMap(max = 10) {
   const map = new Map();
   return {
     get(key) {

@@ -1153,7 +1153,7 @@ function AgentView(props) {
   );
 }
 
-export function AgentGridCard(props) {
+function AgentGridCard(props) {
   const a = () => props.agent;
   const [events, setEvents] = createSignal([]);
   const [text, setText] = createSignal("");

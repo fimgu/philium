@@ -664,7 +664,7 @@ const formatSize = (n) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB
 const [lightbox, setLightbox] = createSignal(null);
 const [lightboxHosts, setLightboxHosts] = createSignal([]);
 let lightboxNextId = 0;
-export function Lightbox() {
+function Lightbox() {
   const id = ++lightboxNextId;
   setLightboxHosts((list) => [...list, id]);
   onCleanup(() => setLightboxHosts((list) => list.filter((x) => x !== id)));

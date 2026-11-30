@@ -8,7 +8,7 @@ export const JOBS = [
 
 export const OFF_LINE = "Helpers use the same model as the agent that starts them.";
 export const PRIVACY_LINE = "Helpers may send this workspace's code to the providers you tick.";
-export const GLOBAL_LINE = "Uses the global setting";
+const GLOBAL_LINE = "Uses the global setting";
 
 export function defaultConfig() {
   return { enabled: false, allowed: [], jobs: { explore: null, code: null, verify: null }, avoid_above_pct: 85, verify_elsewhere: true };

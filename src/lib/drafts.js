@@ -258,8 +258,8 @@ const store = createDraftStore(
 
 export const draftFor = store.draftFor;
 export const attachImage = store.attach;
-export const flushDraft = store.flushDraft;
-export const evictDraft = store.evictDraft;
+const flushDraft = store.flushDraft;
+const evictDraft = store.evictDraft;
 
 export function clearSentDraft(targetOrKey, text, images) {
   const target = typeof targetOrKey === "string" ? store.draftFor(targetOrKey) : targetOrKey;

@@ -1,7 +1,7 @@
 // Pure helpers and scope rules for Philium's generalized Access Grant system.
 // Kept framework-free so unit tests run directly with `node --test`.
 
-export const ACCESS_SCOPES = [
+const ACCESS_SCOPES = [
   {
     id: "read",
     label: "Read",
@@ -46,13 +46,13 @@ export const ACCESS_SCOPES = [
 
 const SCOPE_BY_ID = Object.fromEntries(ACCESS_SCOPES.map((s) => [s.id, s]));
 
-export const TARGET_KIND_LABELS = {
+const TARGET_KIND_LABELS = {
   repo: "Repo",
   folder: "Folder",
   file: "File",
 };
 
-export const ACCESS_LIFETIMES = [
+const ACCESS_LIFETIMES = [
   { value: "once", label: "Once" },
   { value: "session", label: "This agent" },
   { value: "persistent", label: "Always for repo" },
@@ -165,7 +165,7 @@ export function lifetimeLabel(lifetime, usesRemaining = null) {
   return "This agent";
 }
 
-export function pathBasename(path) {
+function pathBasename(path) {
   const clean = String(path ?? "").trim().replace(/[\\/]+$/, "");
   if (!clean) return "";
   const parts = clean.split(/[\\/]/).filter(Boolean);
@@ -191,7 +191,7 @@ export function targetDisplay(item) {
   );
 }
 
-export function hasResolvedTarget({ targetKind, targetRepoId, targetPath }) {
+function hasResolvedTarget({ targetKind, targetRepoId, targetPath }) {
   const kind = normalizeTargetKind(targetKind);
   if (kind === "repo") {
     return Boolean(String(targetRepoId ?? "").trim() || String(targetPath ?? "").trim());

@@ -7,7 +7,7 @@ import { onCleanup, createSignal } from "solid-js";
 // Only genuine, persistent load failures of core data reach the global banner: a core
 // call must fail with kind "failed" twice in a row. Not-found records, screen-local
 // calls and actions never do. A later success of the same call clears it.
-export const CORE = new Set(["app.status", "agents.list", "workspace.repos_list", "providers.list"]);
+const CORE = new Set(["app.status", "agents.list", "workspace.repos_list", "providers.list"]);
 const STRIKES = 2;
 const [failures, setFailures] = createSignal({});
 export { failures };
@@ -70,10 +70,7 @@ export const rpc = (method, args, options = {}) => {
   return tracked;
 };
 
-export const hal = (method, path, body) => {
-  const request = invoke("hal", { method, path, body });
-  return request;
-};
+export const hal = (method, path, body) => invoke("hal", { method, path, body });
 
 export const sendError = (error) => /session is busy|"type"\s*:\s*"busy"/i.test(String(error))
   ? "This agent is still working or waiting for approval. Your draft was kept. Wait, approve the request, or press Stop before sending."
@@ -144,7 +141,7 @@ export const fmt = {
     const a = Math.abs(n);
     if (a >= 1e9) return (n / 1e9).toFixed(1) + "B";
     if (a >= 1e6) return (n / 1e6).toFixed(1) + "M";
-    if (a >= 1e3) return (n / 1e3) + "k" === `${(n / 1e3).toFixed(1)}k` ? (n / 1e3).toFixed(1) + "k" : (n / 1e3).toFixed(1) + "k";
+    if (a >= 1e3) return (n / 1e3).toFixed(1) + "k";
     return String(Math.round(n));
   },
   money: (n) => (n == null ? "–" : "$" + n.toFixed(n < 1 ? 3 : 2)),

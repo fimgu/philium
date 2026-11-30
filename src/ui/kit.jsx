@@ -240,7 +240,7 @@ export function ConfirmHost() {
 const [toasts, setToasts] = createSignal([]);
 const toastTimers = new Map();
 let toastId = 0;
-export function dismissToast(id) {
+function dismissToast(id) {
   const tm = toastTimers.get(id);
   if (tm) { clearTimeout(tm); toastTimers.delete(id); }
   setToasts((t) => t.filter((x) => x.id !== id));
@@ -363,16 +363,6 @@ export function VirtualList(props) {
 
 export function Meter(props) {
   return <div class={`meter ${props.tone ?? ""}`}><div style={{ width: `${Math.min(100, Math.max(0, props.value * 100))}%` }} /></div>;
-}
-
-export function Bars(props) {
-  // props.values: [{label, value}]
-  const max = createMemo(() => Math.max(1, ...props.values.map((v) => v.value)));
-  return (
-    <div class="bars">
-      <For each={props.values}>{(v) => <div title={`${v.label}: ${props.format ? props.format(v.value) : v.value}`} style={{ height: `${(v.value / max()) * 100}%` }} />}</For>
-    </div>
-  );
 }
 
 /** Per-screen error boundary: one broken screen never blanks the app. */

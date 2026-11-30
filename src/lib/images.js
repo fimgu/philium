@@ -1,9 +1,9 @@
 // Image intake shared by paste, drop, file picker and screenshot capture.
-export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGES = 8;
 /** Models downsample beyond roughly this edge, so larger images only cost memory and tokens. */
-export const MAX_EDGE = 2048;
+const MAX_EDGE = 2048;
 
 /** Downscale oversized still images. GIFs keep animation and are only size-checked.
  * Never throws for decode problems: falls back to the original bytes. */

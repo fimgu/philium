@@ -5,7 +5,7 @@ export const STALL_MS = 90_000;
 
 const toolName = name => String(name || "tool").replace(/^mcp_philium_/, "").replace(/^mcp_/, "");
 
-export function fmtBytes(n) {
+function fmtBytes(n) {
   if (!n) return "0 B";
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;

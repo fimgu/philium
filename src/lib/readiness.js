@@ -104,8 +104,8 @@ export function readiness(d, m, cov) {
 
 /** A summary to paste where the team reads it. Plain Markdown, no approval implied. */
 /** The agents' review in words for a pasted summary. */
-export const AGENT_SUMMARY = { none: "plan not written yet", do_not_ship: "do not ship", not_ready: "not ready yet", passed: "passed, waiting for sign-off" };
-export const ORIGIN_WORDS = { introduced: "introduced", pre_existing: "pre-existing", unverified: "origin unverified" };
+const AGENT_SUMMARY = { none: "plan not written yet", do_not_ship: "do not ship", not_ready: "not ready yet", passed: "passed, waiting for sign-off" };
+const ORIGIN_WORDS = { introduced: "introduced", pre_existing: "pre-existing", unverified: "origin unverified" };
 
 function agentSection(review, cell) {
   const items = review?.items || [];

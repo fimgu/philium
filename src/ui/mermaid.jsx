@@ -58,7 +58,7 @@ function splitChainedEdges(line) {
   return segments;
 }
 
-export function parseMermaid(code) {
+function parseMermaid(code) {
   const lines = String(code || "")
     .replace(/\r\n/g, "\n")
     .split("\n")

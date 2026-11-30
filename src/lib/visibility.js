@@ -30,7 +30,7 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
 
 const defaultVisible = () => !docHidden() && !isDocHidden();
 
-export const ScreenVisibilityContext = createContext(defaultVisible);
+const ScreenVisibilityContext = createContext(defaultVisible);
 
 export function ScreenVisibilityProvider(props) {
   const parent = useContext(ScreenVisibilityContext) || defaultVisible;
