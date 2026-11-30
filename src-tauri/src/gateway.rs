@@ -144,7 +144,7 @@ pub struct Gateway {
 type TokenFn = dyn Fn(String, Kind) -> futures_util::future::BoxFuture<'static, Result<crate::oauth::Creds, String>> + Send + Sync;
 
 /// Where the gateway gets a fresh subscription token. Production reads the
-/// Keychain and refreshes; tests inject a fake.
+/// secrets vault and refreshes; tests inject a fake.
 pub struct TokenSource(RwLock<Arc<TokenFn>>);
 
 impl TokenSource {

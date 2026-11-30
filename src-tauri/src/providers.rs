@@ -2,10 +2,10 @@
 //!
 //! Two families:
 //! - API-key providers (`openai_chat`, `openai_responses`, `anthropic`): the key
-//!   lives only in the OS keychain and is injected by the gateway. HAL only
+//!   lives only in the secrets vault and is injected by the gateway. HAL only
 //!   ever sees `http://127.0.0.1:<gw>/p/<id>` plus a gateway token.
 //! - Subscriptions (`claude_oauth`, `chatgpt_oauth`): trusted sign-ins owned
-//!   by Philium (`oauth.rs`). Tokens live in the Keychain; HAL is configured
+//!   by Philium (`oauth.rs`). Tokens live in the secrets vault; HAL is configured
 //!   as a normal provider pointing at the gateway, which swaps in the OAuth
 //!   bearer token and the required headers. Strict agents never get them.
 //!
@@ -127,7 +127,7 @@ pub fn valid_model_id(m: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---------- keychain ----------
+// ---------- stored keys ----------
 
 pub fn get_key(id: &str) -> Option<String> {
     crate::secrets::get(&format!("provider:{id}"))
@@ -250,7 +250,7 @@ fn first_model(ctx: &Ctx, pid: &str) -> Option<String> {
     pick_default(&ids).cloned()
 }
 
-/// Push enabled API-key providers (with keys from the keychain) to the gateway.
+/// Push enabled API-key providers (with keys from the vault) to the gateway.
 pub fn sync_routes(ctx: &Ctx) {
     let routes = all(ctx)
         .into_iter()
@@ -1046,7 +1046,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
 fn public_from(p: &Provider, count: i64, cached: Value, error: Option<String>) -> Value {
     let mut v = serde_json::to_value(p).unwrap();
     if p.kind.is_subscription() {
-        let c = crate::oauth::Store::load(&crate::oauth::Keychain, &p.id);
+        let c = crate::oauth::load(&p.id);
         v["signed_in"] = json!(c.is_some());
         v["account"] = json!(c.as_ref().map(|c| json!({ "email": c.email, "plan": c.plan, "account_id": c.account_id })));
         v["has_key"] = json!(c.is_some());
@@ -1161,7 +1161,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             ctx.db.exec("DELETE FROM providers WHERE id=?1", [&id])?;
             ctx.db.exec("DELETE FROM models WHERE provider_id=?1", [&id])?;
             delete_key(&id);
-            crate::oauth::Store::delete(&crate::oauth::Keychain, &id);
+            crate::oauth::delete(&id);
             if split_ref(&ctx.setting("default_model", "")).map(|x| x.0).unwrap_or(&ctx.setting("default_model", "")) == id {
                 let next = all(ctx).first().map(|p| p.id.clone()).unwrap_or_default();
                 ctx.db.kv_set("setting.default_model", &next)?;
@@ -1224,10 +1224,10 @@ mod tests {
         }
     }
 
-    /// Touches the real OS keychain; run with `--ignored`.
+    /// Touches the real secrets vault; run with `--ignored`.
     #[test]
     #[ignore]
-    fn keychain_roundtrip() {
+    fn vault_roundtrip() {
         let id = "philium-selftest";
         set_key(id, "k-123").unwrap();
         assert_eq!(get_key(id).as_deref(), Some("k-123"));

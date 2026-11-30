@@ -1,5 +1,5 @@
 //! Subscription sign-in owned by Philium (Claude, ChatGPT and Google Antigravity), modeled on
-//! HAL. Tokens live only in the OS keychain entry `oauth:<id>`;
+//! HAL. Tokens live only in the private secrets vault (`secrets.rs`) under `oauth:<id>`;
 //! the gateway asks for a fresh access token per request and swaps it in, so
 //! HAL, its config and its environment never see them.
 //!
@@ -169,42 +169,20 @@ fn now_ms() -> i64 {
 
 // ---------- storage ----------
 
-pub trait Store: Send + Sync {
-    fn load(&self, id: &str) -> Option<Creds>;
-    fn save(&self, id: &str, c: &Creds) -> Result<(), String>;
-    fn delete(&self, id: &str);
+fn vault_key(id: &str) -> String {
+    format!("oauth:{id}")
 }
 
-pub struct Keychain;
-
-impl Store for Keychain {
-    fn load(&self, id: &str) -> Option<Creds> {
-        serde_json::from_str(&crate::secrets::get(&format!("oauth:{id}"))?).ok()
-    }
-    fn save(&self, id: &str, c: &Creds) -> Result<(), String> {
-        crate::secrets::set(&format!("oauth:{id}"), &serde_json::to_string(c).unwrap_or_default())
-    }
-    fn delete(&self, id: &str) {
-        crate::secrets::delete(&format!("oauth:{id}"))
-    }
+pub fn load(id: &str) -> Option<Creds> {
+    serde_json::from_str(&crate::secrets::get(&vault_key(id))?).ok()
 }
 
-/// In-memory store for tests of `fresh`.
-#[cfg(test)]
-#[derive(Default)]
-pub struct MemStore(pub Mutex<HashMap<String, Creds>>);
-#[cfg(test)]
-impl Store for MemStore {
-    fn load(&self, id: &str) -> Option<Creds> {
-        self.0.lk().get(id).cloned()
-    }
-    fn save(&self, id: &str, c: &Creds) -> Result<(), String> {
-        self.0.lk().insert(id.into(), c.clone());
-        Ok(())
-    }
-    fn delete(&self, id: &str) {
-        self.0.lk().remove(id);
-    }
+pub fn save(id: &str, c: &Creds) -> Result<(), String> {
+    crate::secrets::set(&vault_key(id), &serde_json::to_string(c).unwrap_or_default())
+}
+
+pub fn delete(id: &str) {
+    crate::secrets::delete(&vault_key(id))
 }
 
 // ---------- PKCE and URLs ----------
@@ -470,14 +448,14 @@ fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
 /// A usable credential, refreshed first when near expiry. Serialized by one
 /// lock; the stored copy is re-read after acquiring it so a concurrent
 /// refresh (rotating refresh tokens) is never repeated.
-pub async fn fresh(store: &dyn Store, id: &str, kind: Kind, claude_token_url: &str, openai_issuer: &str) -> Result<Creds, String> {
+pub async fn fresh(id: &str, kind: Kind, claude_token_url: &str, openai_issuer: &str) -> Result<Creds, String> {
     let need = || "Signed out. Sign in again on the Providers screen".to_string();
-    let c = store.load(id).ok_or_else(need)?;
+    let c = load(id).ok_or_else(need)?;
     if c.expires_at - now_ms() > SKEW_MS {
         return Ok(c);
     }
     let _g = refresh_lock().lock().await;
-    let c = store.load(id).ok_or_else(need)?;
+    let c = load(id).ok_or_else(need)?;
     if c.expires_at - now_ms() > SKEW_MS {
         return Ok(c);
     }
@@ -488,12 +466,12 @@ pub async fn fresh(store: &dyn Store, id: &str, kind: Kind, claude_token_url: &s
         _ => return Err("not a subscription provider".into()),
     }
     .map_err(|e| format!("{e}. Sign in again on the Providers screen"))?;
-    store.save(id, &n)?;
+    save(id, &n)?;
     Ok(n)
 }
 
 pub async fn access(id: &str, kind: Kind) -> Result<Creds, String> {
-    fresh(&Keychain, id, kind, CLAUDE_TOKEN_URL, OPENAI_ISSUER).await
+    fresh(id, kind, CLAUDE_TOKEN_URL, OPENAI_ISSUER).await
 }
 
 // ---------- request shaping (used by the gateway) ----------
@@ -592,7 +570,7 @@ async fn finish(ctx: &Arc<Ctx>, id: &str, kind: Kind, mut creds: Creds) -> Resul
         creds.email = e;
         creds.plan = p.or(creds.plan);
     }
-    Keychain.save(id, &creds)?;
+    save(id, &creds)?;
     crate::providers::ensure_oauth_provider(ctx, id, kind)?;
     crate::providers::sync_routes(ctx);
     ctx.log_event("provider_signin", None, &json!({ "id": id, "kind": kind }));
@@ -819,7 +797,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "oauth_signout" => {
             let id = arg_str(&args, "id")?;
-            Keychain.delete(&id);
+            delete(&id);
             crate::providers::sync_routes(ctx);
             ctx.log_event("provider_signout", None, &json!({ "id": id }));
             ctx.notify("providers");
@@ -941,24 +919,25 @@ mod tests {
     async fn refresh_only_when_needed_and_keeps_account() {
         let seen = Arc::new(Mutex::new(vec![]));
         let url = fake_token(seen.clone()).await;
-        let store = MemStore::default();
+        crate::secrets::init(&std::env::temp_dir().join(format!("philium-oauth-{}", std::process::id())));
         let fresh_c = Creds { access: "OLD".into(), refresh: "R".into(), expires_at: now_ms() + 3_600_000, scopes: vec!["user:inference".into()], ..Default::default() };
-        store.save("claude", &fresh_c).unwrap();
-        assert_eq!(fresh(&store, "claude", Kind::ClaudeOauth, &url, "").await.unwrap().access, "OLD");
+        save("philium-test-claude", &fresh_c).unwrap();
+        assert_eq!(fresh("philium-test-claude", Kind::ClaudeOauth, &url, "").await.unwrap().access, "OLD");
         assert!(seen.lk().is_empty());
         let stale = Creds { expires_at: now_ms() + 1000, email: Some("a@b.c".into()), ..fresh_c };
-        store.save("claude", &stale).unwrap();
-        let n = fresh(&store, "claude", Kind::ClaudeOauth, &url, "").await.unwrap();
+        save("philium-test-claude", &stale).unwrap();
+        let n = fresh("philium-test-claude", Kind::ClaudeOauth, &url, "").await.unwrap();
         assert_eq!((n.access.as_str(), n.refresh.as_str(), n.email.as_deref()), ("NEW-ACCESS", "NEW-REFRESH", Some("a@b.c")));
-        assert_eq!(store.load("claude").unwrap().access, "NEW-ACCESS", "persisted");
+        assert_eq!(load("philium-test-claude").unwrap().access, "NEW-ACCESS", "persisted");
         let body = seen.lk()[0].clone();
         assert_eq!((body["grant_type"].as_str(), body["refresh_token"].as_str()), (Some("refresh_token"), Some("R")));
         // Concurrent callers refresh once.
-        store.save("claude", &Creds { expires_at: 0, ..n }).unwrap();
-        let (a, b) = tokio::join!(fresh(&store, "claude", Kind::ClaudeOauth, &url, ""), fresh(&store, "claude", Kind::ClaudeOauth, &url, ""));
+        save("philium-test-claude", &Creds { expires_at: 0, ..n }).unwrap();
+        let (a, b) = tokio::join!(fresh("philium-test-claude", Kind::ClaudeOauth, &url, ""), fresh("philium-test-claude", Kind::ClaudeOauth, &url, ""));
         assert!(a.is_ok() && b.is_ok());
         assert_eq!(seen.lk().len(), 2, "one extra refresh, not two");
-        assert!(fresh(&store, "none", Kind::ClaudeOauth, &url, "").await.is_err());
+        assert!(fresh("philium-test-none", Kind::ClaudeOauth, &url, "").await.is_err());
+        delete("philium-test-claude");
     }
 
     #[test]

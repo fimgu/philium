@@ -598,8 +598,7 @@ mod tests {
     #[test]
     fn expired_creds_report_per_account() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let store = crate::oauth::MemStore(Default::default());
-        let r = rt.block_on(crate::oauth::fresh(&store, "nobody", Kind::ClaudeOauth, "http://127.0.0.1:9", "http://127.0.0.1:9"));
+        let r = rt.block_on(crate::oauth::fresh("philium-test-nobody", Kind::ClaudeOauth, "http://127.0.0.1:9", "http://127.0.0.1:9"));
         assert!(r.unwrap_err().contains("Sign in again"));
     }
 
