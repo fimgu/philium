@@ -169,7 +169,7 @@ function ProviderForm(props) {
           </button>
         </div>
       </Field>
-      <Field label="Status">
+      <Field inline label="Status">
         <Toggle on={enabled()} onChange={setEnabled} label="Provider enabled" />
       </Field>
       <Show when={err()}><Shield tone="danger">{err()}</Shield></Show>

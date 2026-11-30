@@ -12,6 +12,8 @@ const fromPairs = (t) => Object.fromEntries(t.split("\n").map((l) => l.trim()).f
 
 const blank = () => ({ name: "", transport: "stdio", command: "", args: [], url: "", env: {}, secret_env: [], headers: {}, secret_headers: [], enabled: true, all_repos: true, repos: [], approval: "ask", timeout_secs: 300 });
 
+const taRows = (t) => Math.min(12, Math.max(3, String(t ?? "").split("\n").length + 1));
+
 function Editor(props) {
   const s = props.server;
   const [f, setF] = createSignal({ ...s, argsText: (s.args ?? []).join("\n"), envText: toPairs(s.env), headersText: toPairs(s.headers) });
@@ -47,11 +49,11 @@ function Editor(props) {
       <Field label="Transport"><Select value={f().transport} onValue={(v) => set("transport", v)} options={[{ value: "stdio", label: "stdio (local command)" }, { value: "http", label: "HTTP (streamable)" }]} /></Field>
       <Show when={!http()} fallback={<>
         <Field label="URL"><Input value={f().url} onValue={(v) => set("url", v)} placeholder="https://example.com/mcp" mono /></Field>
-        <Field label="Headers (KEY=value per line, not secret)"><textarea class="textarea" value={f().headersText} onInput={(e) => set("headersText", e.currentTarget.value)} /></Field>
+        <Field label="Headers (KEY=value per line, not secret)"><textarea class="textarea mono" rows={taRows(f().headersText)} value={f().headersText} onInput={(e) => set("headersText", e.currentTarget.value)} /></Field>
       </>}>
         <Field label="Command"><Input value={f().command} onValue={(v) => set("command", v)} placeholder="npx" mono /></Field>
-        <Field label="Arguments (one per line)"><textarea class="textarea" value={f().argsText} onInput={(e) => set("argsText", e.currentTarget.value)} /></Field>
-        <Field label="Environment (KEY=value per line, not secret)"><textarea class="textarea" value={f().envText} onInput={(e) => set("envText", e.currentTarget.value)} /></Field>
+        <Field label="Arguments (one per line)"><textarea class="textarea mono" rows={taRows(f().argsText)} value={f().argsText} onInput={(e) => set("argsText", e.currentTarget.value)} /></Field>
+        <Field label="Environment (KEY=value per line, not secret)"><textarea class="textarea mono" rows={taRows(f().envText)} value={f().envText} onInput={(e) => set("envText", e.currentTarget.value)} /></Field>
       </Show>
       <Field label={http() ? "Secret headers (stored in Philium's vault, never shown)" : "Secret environment variables (stored in Philium's vault, never shown)"}>
         <For each={Object.keys(secrets())}>{(k) => (
@@ -66,21 +68,21 @@ function Editor(props) {
           <Button size="sm" onClick={() => { const k = newSecret().trim(); if (k) { setSecrets({ ...secrets(), [k]: "" }); setNewSecret(""); } }}>Add secret</Button>
         </div>
       </Field>
-      <Field label="Tool calls">
+      <Field inline label="Tool calls">
         <Select value={f().approval} onValue={(v) => set("approval", v)} options={[{ value: "ask", label: "Ask me each time" }, { value: "allow", label: "Allow without asking" }, { value: "deny", label: "Deny" }]} />
       </Field>
-      <div class="ws-row"><span>Enabled</span><Toggle on={f().enabled} onChange={(v) => set("enabled", v)} /></div>
-      <div class="ws-row"><span>All workspaces</span><Toggle on={f().all_repos} onChange={(v) => set("all_repos", v)} /></div>
+      <Field inline label="Enabled"><Toggle on={f().enabled} label="Enabled" onChange={(v) => set("enabled", v)} /></Field>
+      <Field inline label="All workspaces"><Toggle on={f().all_repos} label="All workspaces" onChange={(v) => set("all_repos", v)} /></Field>
       <Show when={!f().all_repos}>
         <Field label="Enabled for repositories">
           <For each={props.repos}>{(r) => (
             <div class="ws-row"><span>{r.name || r.path || r.id}</span>
-              <Toggle on={(f().repos ?? []).includes(r.id)} onChange={(on) => set("repos", on ? [...(f().repos ?? []), r.id] : (f().repos ?? []).filter((x) => x !== r.id))} />
+              <Toggle on={(f().repos ?? []).includes(r.id)} label="" onChange={(on) => set("repos", on ? [...(f().repos ?? []), r.id] : (f().repos ?? []).filter((x) => x !== r.id))} />
             </div>
           )}</For>
         </Field>
       </Show>
-      <Field label="Timeout (seconds)"><Input value={String(f().timeout_secs ?? 300)} onValue={(v) => set("timeout_secs", v)} /></Field>
+      <Field inline label="Timeout (seconds)"><Input class="num" type="number" min="1" value={String(f().timeout_secs ?? 300)} onValue={(v) => set("timeout_secs", v)} /></Field>
       <p class="muted">Custom servers run with your user's access, so Strict agents never receive them.</p>
       <Show when={err()}><p class="ws-alert">{err()}</p></Show>
       <div class="ws-actions">

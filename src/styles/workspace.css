@@ -52,7 +52,7 @@
 .rp-sec-head { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .rp-sec-head h3 { font-size: var(--fs); font-weight: 600; }
 .rp-search { width: 220px; } .rp-search .input { height: 28px; }
-.rp-create { display: flex; gap: 8px; } .rp-create .input { width: 220px; height: 30px; }
+.rp-create { display: flex; gap: 8px; } .rp-create .input { width: 220px; height: 30px; } .rp-create .btn { height: 30px; }
 .rp-settings { align-items: start; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .rp-pad { padding: 14px 0; margin: 0; max-width: 60ch; line-height: 1.5; }
 .wt { position: relative; display: flex; align-items: center; gap: 12px; height: 96px; margin-bottom: 8px; padding: 12px 14px 12px 18px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; }
@@ -122,5 +122,6 @@
 .storage-table tr:last-child th, .storage-table tr:last-child td { border-bottom: 0; font-weight: 600; }
 .storage-budget { display: flex; gap: 8px; align-items: center; }
 .storage-budget .input { width: 120px; }
+.storage-budget .btn { height: 34px; }
 .ws-kv > :last-child { justify-self: start; max-width: 100%; }
 .ws-kv .update-row { justify-self: stretch; }

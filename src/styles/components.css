@@ -152,8 +152,24 @@
 /* ---------- inputs ---------- */
 .field { display: grid; gap: 6px; }
 .field > label { font-size: var(--fs-s); color: var(--text-dim); }
-.field .hint { font-size: var(--fs-xs); color: var(--text-faint); }
+.field .hint { font-size: var(--fs-xs); color: var(--text-faint); overflow-wrap: anywhere; }
 .field .err { font-size: var(--fs-xs); color: var(--danger); }
+.field.inline { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 24px; padding: 2px 0; }
+.field.inline .field-text { display: grid; gap: 4px; min-width: 0; }
+.field.inline .field-text > label { font-size: var(--fs-s); color: var(--text); }
+.field.inline .field-text .hint { max-width: 62ch; line-height: 1.45; }
+.field.inline .field-control { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.field.inline .field-control > .select, .field.inline .field-control > select { width: 180px; }
+.field.inline .field-control > .toggle > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.field.inline .field-control > .input.num { width: 96px; }
+/* Buttons next to a full-height input or select share its 34px height. */
+.field .row > .input ~ .btn, .field .ws-row > .input ~ .btn, .field .row > .select ~ .btn, .field.inline .field-control > .btn { height: 34px; padding: 0 12px; flex-shrink: 0; }
+.field.inline .field-control > select:not([class]) { width: 180px; height: 34px; padding: 0 10px; border-radius: var(--radius-s); background: var(--well); border: 1px solid var(--line); }
+.ws-section > .field.inline + .field.inline { border-top: 1px solid var(--line); padding-top: 18px; }
+.ws-section > h3.ws-sub { margin: 6px 0 -6px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); font-weight: 600; }
+.pb-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }
+.pb-toolbar > .btn { margin-top: calc(var(--fs-s) * 1.4 + 6px); height: 34px; }
+.pb-toolbar .field { min-width: 0; }
 .input, .textarea, .select, .field > select:not([class]), .field > input:not([class]):not([type=checkbox]):not([type=radio]) {
   width: 100%; height: 34px; padding: 0 10px; border-radius: var(--radius-s);
   background: var(--well); border: 1px solid var(--line); outline: none;

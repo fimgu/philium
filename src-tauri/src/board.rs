@@ -189,7 +189,7 @@ fn decorate(ctx: &Arc<Ctx>, mut t: Value, history: bool) -> Result<Value, String
         serde_json::from_str(t["check_results"].as_str().unwrap_or("[]")).unwrap_or(json!([]));
     if let Some(job) = t["playbook"].as_str() {
         let path = repo_path(ctx, t["repo_id"].as_str())?;
-        t["playbook_progress"] = playbook(ctx, job, path.as_deref())?;
+        t["playbook_progress"] = playbook(ctx, job, path.as_deref()).unwrap_or(Value::Null);
     }
     if let Some(agent) = t["assigned_agent_id"].as_str() {
         let state = ctx.db.query("SELECT state FROM agents WHERE id=?1", [agent])?.pop();
@@ -305,7 +305,7 @@ pub fn list(ctx: &Arc<Ctx>, filter: &Value) -> Result<Value, String> {
             let pb = if let Some(cached) = pb_local_cache.get(&key) {
                 cached.clone()
             } else {
-                let loaded = playbook(ctx, job, rpath.as_deref())?;
+                let loaded = playbook(ctx, job, rpath.as_deref()).unwrap_or(Value::Null);
                 pb_local_cache.insert(key, loaded.clone());
                 loaded
             };
@@ -755,7 +755,10 @@ pub(crate) fn review_policy_digest() -> String {
         .clone()
 }
 fn builtin(job: &str) -> Result<&'static str, String> {
-    Ok(match job {
+    builtin_opt(job).ok_or_else(|| "Unknown playbook job".into())
+}
+fn builtin_opt(job: &str) -> Option<&'static str> {
+    Some(match job {
         "commit" => include_str!("../playbooks/commit.md"),
         "open_pr" => include_str!("../playbooks/open_pr.md"),
         "test_pr" => include_str!("../playbooks/test_pr.md"),
@@ -763,8 +766,24 @@ fn builtin(job: &str) -> Result<&'static str, String> {
         "docs" => include_str!("../playbooks/docs.md"),
         "release" => include_str!("../playbooks/release.md"),
         "teardown" => include_str!("../playbooks/teardown.md"),
-        _ => return Err("Unknown playbook job".into()),
+        _ => return None,
     })
+}
+/// Custom playbook names: lowercase letters, digits and underscores, starting with a letter.
+fn valid_custom_job(job: &str) -> Result<(), String> {
+    let ok = (2..=40).contains(&job.len())
+        && job.starts_with(|c: char| c.is_ascii_lowercase())
+        && job.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if ok { Ok(()) } else { Err("Playbook names use 2-40 lowercase letters, digits or underscores and start with a letter".into()) }
+}
+fn custom_jobs(ctx: &Arc<Ctx>) -> Vec<String> {
+    ctx.db
+        .query("SELECT substr(k,10) AS job FROM kv WHERE k LIKE 'playbook.%' ORDER BY k", [])
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| r["job"].as_str().map(str::to_string))
+        .filter(|j| builtin_opt(j).is_none() && valid_custom_job(j).is_ok())
+        .collect()
 }
 fn parse(job: &str, body: &str, source: &str) -> Result<Value, String> {
     let mut lines = body.lines();
@@ -831,7 +850,19 @@ fn cached_builtin_playbook(job: &str, default: &str) -> Result<Value, String> {
 }
 
 pub fn playbook(ctx: &Arc<Ctx>, job: &str, repo_path: Option<&Path>) -> Result<Value, String> {
-    let default = builtin(job)?;
+    let Some(default) = builtin_opt(job) else {
+        valid_custom_job(job)?;
+        if let Some(repo) = repo_path {
+            let p = repo.join(".philium/playbooks").join(format!("{job}.md"));
+            if let Ok(body) = std::fs::read_to_string(&p) {
+                return parse(job, &body, "repo");
+            }
+        }
+        return match ctx.db.kv_get(&format!("playbook.{job}")) {
+            Some(body) => parse(job, &body, "user"),
+            None => Err("Unknown playbook job".into()),
+        };
+    };
     if job == "review_pr" {
         return cached_builtin_playbook(job, default);
     }
@@ -1043,15 +1074,16 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             s(&args, "b")?,
             args["limit"].as_i64().unwrap_or(200),
         ),
-        "playbooks" => Ok(json!(JOBS
-            .iter()
-            .map(|j| playbook(ctx, j, None))
-            .collect::<Result<Vec<_>, _>>()?)),
+        "playbooks" => {
+            let mut all = JOBS.iter().map(|j| playbook(ctx, j, None)).collect::<Result<Vec<_>, _>>()?;
+            all.extend(custom_jobs(ctx).iter().filter_map(|j| playbook(ctx, j, None).ok()));
+            Ok(json!(all))
+        }
         "playbook_get" => playbook(ctx, s(&args, "job")?, None),
         "playbook_set" => {
             let job = s(&args, "job")?;
             if job == "review_pr" { return Err("The bundled review policy cannot be replaced by a playbook override".into()); }
-            builtin(job)?;
+            if builtin_opt(job).is_none() { valid_custom_job(job)?; }
             let body = s(&args, "body")?;
             let v = parse(job, body, "user")?;
             ctx.db.kv_set(&format!("playbook.{job}"), body)?;
@@ -1060,6 +1092,12 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "playbook_reset" => {
             let job = s(&args, "job")?;
+            if builtin_opt(job).is_none() {
+                valid_custom_job(job)?;
+                ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("playbook.{job}")])?;
+                changed(ctx);
+                return Ok(json!({"job": job, "deleted": true}));
+            }
             builtin(job)?;
             ctx.db
                 .exec("DELETE FROM kv WHERE k=?1", [format!("playbook.{job}")])?;
@@ -1331,6 +1369,21 @@ mod tests {
         assert_eq!(thread[0]["body"], "hello");
         assert_eq!(thread[1]["body"], "reply");
         assert!(send(&c, "you", "all", "").is_err());
+    }
+    #[test]
+    fn custom_playbooks_create_list_delete() {
+        let c = ctx();
+        let handle = |c: &Arc<Ctx>, m: &str, a: Value| tauri::async_runtime::block_on(call(c, m, a));
+        let body = "---\njob: deploy_staging\nchecks: [no_secrets]\n---\n# Deploy\n1. Ship it.\n";
+        assert!(handle(&c, "playbook_set", json!({"job": "Bad Name", "body": body})).is_err());
+        assert!(handle(&c, "playbook_get", json!({"job": "deploy_staging"})).is_err());
+        assert_eq!(handle(&c, "playbook_set", json!({"job": "deploy_staging", "body": body})).unwrap()["source"], "user");
+        let list = handle(&c, "playbooks", json!({})).unwrap();
+        assert!(list.as_array().unwrap().iter().any(|p| p["job"] == "deploy_staging"));
+        assert_eq!(list.as_array().unwrap().len(), JOBS.len() + 1);
+        handle(&c, "playbook_reset", json!({"job": "deploy_staging"})).unwrap();
+        assert!(handle(&c, "playbook_get", json!({"job": "deploy_staging"})).is_err());
+        assert!(handle(&c, "playbook_set", json!({"job": "review_pr", "body": body})).is_err());
     }
     #[test]
     fn playbook_resolution_and_validation() {

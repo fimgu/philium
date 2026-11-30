@@ -82,11 +82,13 @@ export function HelperModelsSection(props) {
     <h2>Helper models</h2>
     <p class="ws-muted small">Pick which models helpers use, based on the job and how busy each provider is. Strict agents always keep their own model.</p>
     <Show when={err()}><div class="ws-alert" role="alert">{err()}</div></Show>
-    <Field label="Applies to" hint={scopeLabel(data()?.source, rid())}>
+    <Field inline label="Applies to" hint={scopeLabel(data()?.source, rid())}>
       <Select value={repoId()} options={[{ value: "", label: "All workspaces" }, ...(props.repos ?? []).map((r) => ({ value: r.id, label: r.name || r.path || r.id }))]} onValue={(v) => setRepoId(v ?? "")} />
       <Show when={rid() && data()?.source === "workspace"}><Button disabled={off()} onClick={reset}>Reset to global</Button></Show>
     </Field>
-    <Toggle on={cfg().enabled} disabled={off()} label="Route helpers to other models" onChange={(v) => patch({ enabled: v })} />
+    <Field inline label="Route helpers to other models">
+      <Toggle on={cfg().enabled} disabled={off()} label="Route helpers to other models" onChange={(v) => patch({ enabled: v })} />
+    </Field>
     <Show when={cfg().enabled} fallback={<p class="ws-muted">{OFF_LINE}</p>}>
       <Field label="Allowed providers" hint={PRIVACY_LINE}>
         <div class="col gap-4">
@@ -102,10 +104,12 @@ export function HelperModelsSection(props) {
           </Field>
         }</For>
       </div>
-      <Field label="Avoid a provider above this usage (%)" hint="Skip a provider once its busiest usage window reaches this.">
-        <Input type="number" min="1" max="100" value={cfg().avoid_above_pct} disabled={off()} onChange={(e) => patch({ avoid_above_pct: Number(e.currentTarget.value) })} />
+      <Field inline label="Avoid a provider above this usage (%)" hint="Skip a provider once its busiest usage window reaches this.">
+        <Input class="num" type="number" min="1" max="100" value={cfg().avoid_above_pct} disabled={off()} onChange={(e) => patch({ avoid_above_pct: Number(e.currentTarget.value) })} />
       </Field>
-      <Toggle on={cfg().verify_elsewhere} disabled={off()} label="Verify on a different provider" onChange={(v) => patch({ verify_elsewhere: v })} />
+      <Field inline label="Verify on a different provider">
+        <Toggle on={cfg().verify_elsewhere} disabled={off()} label="Verify on a different provider" onChange={(v) => patch({ verify_elsewhere: v })} />
+      </Field>
       <div class="ws-muted small" data-testid="routing-preview">
         <div>Right now, a helper of {props.parentModel || "the default model"} would use:</div>
         <For each={JOBS}>{(j) => <div class="mono xs">{previewLine(j.id, previews()[j.id])}</div>}</For>

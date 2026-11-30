@@ -44,6 +44,18 @@ export function Button(props) {
 }
 
 export function Field(props) {
+  if (props.inline) {
+    return (
+      <div class="field inline">
+        <div class="field-text">
+          <Show when={props.label}><label>{props.label}</label></Show>
+          <Show when={props.error}><span class="err">{props.error}</span></Show>
+          <Show when={props.hint && !props.error}><span class="hint">{props.hint}</span></Show>
+        </div>
+        <div class="field-control">{props.children}</div>
+      </div>
+    );
+  }
   return (
     <div class="field">
       <Show when={props.label}><label>{props.label}</label></Show>

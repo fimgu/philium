@@ -1,6 +1,7 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from "solid-js";
 import { Page, Button, Field, Input, TextArea, Select, Toggle, Segmented, Badge, VirtualList, ModelPicker, confirm, toast } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
+import { Icon } from "../ui/icons.jsx";
 import { useStore } from "../lib/store.js";
 import { go } from "../lib/nav.js";
 import { useVisibleEvent } from "../lib/visibility.js";
@@ -306,11 +307,18 @@ function PlaybooksSection(props) {
   async function resetPlaybook() {
     const job = selectedJob();
     if (!job || job === "review_pr") return;
-    if (!(await confirm(`Reset playbook '${job}'?`, "Restores the built-in default steps and checks for this job.", { ok: "Reset to default" }))) return;
+    const custom = !["commit", "open_pr", "test_pr", "docs", "release", "teardown"].includes(job);
+    if (!(await confirm(custom ? `Delete playbook '${job}'?` : `Reset playbook '${job}'?`, custom ? "Tasks that use it will lose their checklist." : "Restores the built-in default steps and checks for this job.", { ok: custom ? "Delete" : "Reset to default", danger: custom }))) return;
     setPbBusy(true);
     setPbErr("");
     try {
       const reset = await rpc("board.playbook_reset", { job }, { local: true });
+      if (custom) {
+        setSelectedJob("commit");
+        await loadPlaybooks();
+        toast(`Playbook '${job}' deleted`, "good");
+        return;
+      }
       setCurrentPb(reset);
       setDraftBody(reset?.body ?? "");
       await loadPlaybooks();
@@ -323,62 +331,103 @@ function PlaybooksSection(props) {
     }
   }
 
+  const [creating, setCreating] = createSignal(false);
+  const [newName, setNewName] = createSignal("");
+  const BUILTIN = ["commit", "open_pr", "test_pr", "review_pr", "docs", "release", "teardown"];
+  const template = (job) => `---\njob: ${job}\nchecks: [no_coauthor, no_secrets]\n---\n# ${job.replace(/_/g, " ")}\n1. First step.\n2. Second step.\n`;
+  const slug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^[^a-z]+/, "");
+  function startNew() {
+    setCreating(true);
+    setNewName("");
+    setPbErr("");
+    setCurrentPb({ job: "", source: "user", checks: [] });
+    setDraftBody(template("my_playbook"));
+  }
+  function cancelNew() {
+    setCreating(false);
+    setPbErr("");
+    pickJob(selectedJob());
+  }
+  async function createPlaybook() {
+    const job = slug(newName());
+    if (!job) { setPbErr("Give the playbook a name."); return; }
+    if (items().some((p) => p.job === job)) { setPbErr(`A playbook named '${job}' already exists.`); return; }
+    const body = draftBody().replace(/^job:.*$/m, `job: ${job}`);
+    setPbBusy(true);
+    setPbErr("");
+    try {
+      await rpc("board.playbook_set", { job, body }, { local: true });
+      setCreating(false);
+      setSelectedJob(job);
+      await loadPlaybooks();
+      toast(`Playbook '${job}' created`, "good");
+    } catch (e) {
+      setPbErr(String(e));
+    } finally {
+      setPbBusy(false);
+    }
+  }
+  const isCustom = () => !BUILTIN.includes(selectedJob());
+  const lines = () => Math.min(28, Math.max(10, draftBody().split("\n").length + 1));
+
   return (
     <section class="ws-section">
       <details onToggle={(e) => e.currentTarget.open && !items().length && loadPlaybooks()}>
         <summary class="ws-row" style={{ cursor: "pointer" }}>
           <strong>Job Playbooks</strong>
-          <span class="xs faint">Standard steps and checks for commit, PR, review, release &amp; teardown</span>
+          <span class="xs faint">Checklists agents follow for commits, PRs, releases and your own jobs</span>
         </summary>
-        <div class="col" style={{ gap: "14px", "margin-top": "14px" }}>
+        <div class="col" style={{ gap: "16px", "margin-top": "16px" }}>
           <Show when={pbErr()}>
             <div class="ws-alert" role="alert">{pbErr()}</div>
           </Show>
-          <div class="ws-row">
-            <Field label="Playbook job">
-              <Select
-                value={selectedJob()}
-                options={
-                  items().length
-                    ? items().map((p) => ({
-                        value: p.job,
-                        label: `${p.job} (${p.source || "builtin"})`,
-                      }))
-                    : ["commit", "open_pr", "test_pr", "review_pr", "docs", "release", "teardown"].map((j) => ({
-                        value: j,
-                        label: j,
-                      }))
-                }
-                onValue={pickJob}
-              />
-            </Field>
-            <Show when={currentPb()}>
-              {(pb) => (
-                <div class="ws-actions">
-                  <Badge tone={pb().source === "user" ? "strict" : "secure"}>
-                    Source: {pb().source || "builtin"}
-                  </Badge>
-                  <Show when={(pb().checks ?? []).length}>
-                    <Badge>Checks: {pb().checks.join(", ")}</Badge>
-                  </Show>
-                </div>
-              )}
+          <div class="pb-toolbar">
+            <Show
+              when={creating()}
+              fallback={
+                <Field label="Playbook">
+                  <Select
+                    value={selectedJob()}
+                    options={
+                      items().length
+                        ? items().map((p) => ({ value: p.job, label: `${p.job.replace(/_/g, " ")}${p.source === "builtin" ? "" : p.source === "repo" ? " · from repo" : BUILTIN.includes(p.job) ? " · edited" : " · custom"}` }))
+                        : BUILTIN.map((j) => ({ value: j, label: j.replace(/_/g, " ") }))
+                    }
+                    onValue={pickJob}
+                  />
+                </Field>
+              }
+            >
+              <Field label="New playbook name" hint={newName().trim() ? `Saved as '${slug(newName()) || "?"}'` : "Lowercase letters, digits and underscores."}>
+                <Input value={newName()} onValue={setNewName} placeholder="e.g. deploy_staging" autofocus />
+              </Field>
+            </Show>
+            <Show when={!creating()} fallback={<Button onClick={cancelNew}>Cancel</Button>}>
+              <Button onClick={startNew}><Icon name="plus" size={12} /> New playbook</Button>
             </Show>
           </div>
           <Show when={currentPb()}>
             {(pb) => (
               <>
+                <Show when={!creating()}>
+                  <div class="ws-actions">
+                    <Badge tone={pb().source === "user" ? "strict" : "secure"}>{pb().source === "user" ? (isCustom() ? "Custom" : "Edited by you") : pb().source === "repo" ? "From repository" : "Built in"}</Badge>
+                    <Show when={(pb().checks ?? []).length}>
+                      <Badge>Checks: {pb().checks.join(", ")}</Badge>
+                    </Show>
+                  </div>
+                </Show>
                 <Show when={pb().job === "review_pr"}>
                   <p class="ws-muted">
                     The bundled review policy is locked (SHA-256: <code>{(pb().policy_sha256 ?? "").slice(0, 16)}…</code>) and cannot be overridden.
                   </p>
                 </Show>
                 <Field
-                  label="Playbook markdown (YAML front matter + numbered steps)"
-                  hint="Agents load this via playbook_get and verify each step and check before completing a task."
+                  label="Steps"
+                  hint="The header names the job and its checks, then one numbered line per step. Agents follow the steps and run the checks before finishing a task."
                 >
                   <TextArea
-                    rows={8}
+                    rows={lines()}
                     value={draftBody()}
                     onValue={setDraftBody}
                     disabled={pb().job === "review_pr" || pbBusy() || props.busy}
@@ -387,19 +436,15 @@ function PlaybooksSection(props) {
                 </Field>
                 <Show when={pb().job !== "review_pr"}>
                   <div class="ws-actions">
-                    <Button
-                      variant="primary"
-                      busy={pbBusy() || props.busy}
-                      onClick={savePlaybook}
+                    <Show
+                      when={creating()}
+                      fallback={<Button variant="primary" busy={pbBusy() || props.busy} onClick={savePlaybook}>Save playbook</Button>}
                     >
-                      Save playbook
-                    </Button>
-                    <Show when={pb().source === "user"}>
-                      <Button
-                        busy={pbBusy() || props.busy}
-                        onClick={resetPlaybook}
-                      >
-                        Reset to built-in
+                      <Button variant="primary" busy={pbBusy() || props.busy} disabled={!slug(newName())} onClick={createPlaybook}>Create playbook</Button>
+                    </Show>
+                    <Show when={!creating() && pb().source === "user"}>
+                      <Button busy={pbBusy() || props.busy} onClick={resetPlaybook}>
+                        {isCustom() ? "Delete playbook" : "Reset to built-in"}
                       </Button>
                     </Show>
                   </div>
@@ -716,11 +761,10 @@ export default function Settings() {
           <Show when={showSec("general")}>
             <section class="ws-section">
               <h2>General</h2>
-              <Field label="Philium folder" hint="Managed repos and agent worktrees." title="Managed clones live in repos/. Agent worktrees live in worktrees/. Existing repositories stay where you added them.">
-                <code class="ws-path">{status().root ?? "Unavailable"}</code>
+              <Field inline label="Philium folder" hint={<>Managed repos and agent worktrees live in <code class="ws-path" style={{ display: "inline" }}>{status().root ?? "Unavailable"}</code></>}>
                 <Button disabled={!status().root} onClick={() => act(() => rpc("workspace.open_in", { path: status().root, app: "finder" }))}>Open folder</Button>
               </Field>
-              <Field label="Default model" hint="Fallback model for new agents.">
+              <Field inline label="Default model" hint="Used for new agents when you don't pick one.">
                 <ModelPicker
                   value={model()}
                   models={models()}
@@ -732,24 +776,16 @@ export default function Settings() {
                 />
               </Field>
               <Show when={!models().length}><p class="ws-muted">No models available. Add a provider first.</p></Show>
-              <Field label="Release engineering tools" hint="Show SQL contract checks, local Makefile checks, and offline packet tools in Review.">
+              <h3 class="ws-sub">Interface</h3>
+              <Field inline label="Notifications" hint="Get a system notification when an agent finishes, hits a problem or needs your approval while Philium is in the background. Shows only the agent name.">
                 <Toggle
-                  on={value("release_engineering_tools", "false") === "true"}
+                  on={value("notifications", "false") === "true"}
                   disabled={busy()}
-                  label="Enable release engineering tools"
-                  onChange={(v) => save("release_engineering_tools", v ? "true" : "false")}
+                  label="Notify me in the background"
+                  onChange={(v) => save("notifications", v ? "true" : "false")}
                 />
               </Field>
-              <Field label="Concurrent local Go builds" hint="Applies to new Standard agent sessions on macOS. Auto reserves capacity for the desktop.">
-                <select aria-label="Concurrent local Go builds" value={value("build.slots", "")} disabled={busy()} onChange={(e) => save("build.slots", e.currentTarget.value)}>
-                  <option value="">Auto</option>
-                  <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(n) => <option value={n}>{n}</option>}</For>
-                </select>
-              </Field>
-              <Field label="Reuse Go builds across worktrees" hint="Opt in for new agent sessions. Removes absolute source paths from Go builds. Tests keep their existing defaults.">
-                <Toggle on={value("build.go_trimpath", "false") === "true"} disabled={busy()} label="Enable Go trimpath" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
-              </Field>
-              <Field label="Workday sidebar item" hint="Pin the personal Workday activity log under System (always accessible via ⌘K).">
+              <Field inline label="Show Workday in the sidebar" hint="Pins your Workday activity log under System. It is always reachable with ⌘K.">
                 <Toggle
                   on={value("show_workday", "false") === "true"}
                   disabled={busy()}
@@ -757,13 +793,23 @@ export default function Settings() {
                   onChange={(v) => save("show_workday", v ? "true" : "false")}
                 />
               </Field>
-              <Field label="Notifications" hint="A system notification when an agent finishes, stops with a problem or waits for approval while Philium is in the background. It shows only the agent name, never its output. The first one may ask for permission.">
+              <Field inline label="Release engineering tools" hint="Adds SQL contract checks, Makefile checks and offline packet tools to Review.">
                 <Toggle
-                  on={value("notifications", "false") === "true"}
+                  on={value("release_engineering_tools", "false") === "true"}
                   disabled={busy()}
-                  label="Notify me in the background"
-                  onChange={(v) => save("notifications", v ? "true" : "false")}
+                  label="Enable release engineering tools"
+                  onChange={(v) => save("release_engineering_tools", v ? "true" : "false")}
                 />
+              </Field>
+              <h3 class="ws-sub">Agent builds (Go projects)</h3>
+              <Field inline label="Parallel Go builds" hint="Only matters for repos written in Go. Limits how many agents can compile at once so your Mac stays responsive. Auto picks a safe number for this machine.">
+                <select aria-label="Parallel Go builds" value={value("build.slots", "")} disabled={busy()} onChange={(e) => save("build.slots", e.currentTarget.value)}>
+                  <option value="">Auto</option>
+                  <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(n) => <option value={n}>{n} at a time</option>}</For>
+                </select>
+              </Field>
+              <Field inline label="Share Go build cache between agents" hint="Only matters for Go repos. Each agent works in its own copy of the repo, so builds normally start cold. This lets agents reuse each other's compiled output. Applies to newly started agents.">
+                <Toggle on={value("build.go_trimpath", "false") === "true"} disabled={busy()} label="Share Go build cache" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
               </Field>
             </section>
           </Show>
