@@ -219,7 +219,7 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "id": s, "summary": s, "pr_url": s }), &["id", "summary"]),
         t("mail_send", "Message a named agent in your workspace (same model and trust level, or your own Standard helper family: lead, helpers and their siblings), a Standard agent in another repo you hold a `communicate` grant for, or \"you\" for the human. No broadcasts.",
           json!({ "to": s, "body": s }), &["to", "body"]),
-        t("mail_read", "Read your inbox (marks messages read).", json!({ "unread_only": b }), &[]),
+        t("mail_read", "Read your inbox (marks messages read). To wait for helpers, pass `wait_s` (max 300): it returns as soon as unread mail arrives or the time passes. Use it instead of sleeping with other tools.", json!({ "unread_only": b, "wait_s": i }), &[]),
         t("agent_spawn", "Start a helper agent. It gets its own worktree of the same repo and its own session.",
           json!({ "name": s, "brief": s, "model": s, "role": s, "task_id": s,
                   "job": { "type": "string", "enum": ["explore", "code", "verify"], "description": "explore: search, read, run tests. code: write code (default). verify: confirm another agent's finding (default for reviewer/verifier roles). Philium may pick the helper's model from it." } }), &["brief"]),
@@ -428,7 +428,19 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             }
             crate::board::send(ctx, &me, to, arg(&a, "body")?)
         }
-        "mail_read" => crate::board::agent_inbox(ctx,agent,&me,a["unread_only"].as_bool().unwrap_or(true)),
+        "mail_read" => {
+            let unread = a["unread_only"].as_bool().unwrap_or(true);
+            let wait = a["wait_s"].as_u64().unwrap_or(0).min(300);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+            loop {
+                let rows = crate::board::agent_inbox(ctx, agent, &me, unread)?;
+                let empty = rows.as_array().is_none_or(|r| r.is_empty());
+                if !empty || std::time::Instant::now() >= deadline {
+                    break Ok(rows);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
         "agent_spawn" => {
             let strict = row["strict"].as_i64() == Some(1);
             let role = a["role"].as_str().map(str::to_string).or(Some("helper".into()));
@@ -1000,6 +1012,14 @@ mod tests {
         crate::board::send(&ctx,"you","owl","direct-marker").unwrap();
         let mail = text(&call("t1","mail_read",json!({})).await);
         assert!(mail.contains("direct-marker") && !mail.contains("legacy-broadcast"));
+        // wait_s long-polls: with nothing unread it waits, then returns as soon as mail lands.
+        let started = std::time::Instant::now();
+        let waiter = tokio::spawn(call("t1","mail_read",json!({"wait_s":30})));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::board::send(&ctx,"you","owl","late-marker").unwrap();
+        let late = text(&waiter.await.unwrap());
+        assert!(late.contains("late-marker"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         ctx.db.exec("UPDATE agents SET model_ref='q/m' WHERE id='t1'",[]).unwrap();
         assert!(!text(&call("t1","mail_read",json!({"unread_only":false})).await).contains("direct-marker"));
         ctx.db.exec("UPDATE agents SET model_ref='p/m' WHERE id='t1'",[]).unwrap();

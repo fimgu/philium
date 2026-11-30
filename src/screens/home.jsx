@@ -266,7 +266,7 @@ function GlobalHome() {
         </Section>
       </Show>
 
-      <Section title={working().length ? `Live · ${working().length} working, ${live().length - working().length} idle` : `Live · ${live().length} idle`} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
+      <Section title={working().length ? `Live · ${working().length} working, ${live().length - working().length} idle` : live().length ? `Live · ${live().length} idle` : "Live"} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
         <Show when={live().length} fallback={
           <Empty title="No agents running" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
           <div class="home-live">

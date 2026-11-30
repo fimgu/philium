@@ -459,7 +459,7 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
                 "- You coordinate:\n\
                  1. Read `## Codebase map` and `## Worktrees and branches` above. Use `repo_context` and `session_search` when you need more.\n\
                  2. Delegate only when independent work or a second check is worth another session. Handle small or sequential work yourself. Spawn one or two focused helpers first, and add more only when they can work independently. Set `job` to `explore`, `code`, or `verify` and omit `model` so workspace routing can choose according to configured models and available quota. Do not duplicate builds or tests across helpers.\n\
-                 3. Follow them with `agent_status` and `mail_read`. Before finishing, check each worker's branch with `repo_context {branch}`. `repo_context` also lists clashes between worktrees.\n\
+                 3. Follow them with `agent_status` and `mail_read`. To wait for helpers, call `mail_read {wait_s: 120}`; never sleep with browser or shell tools. Before finishing, check each worker's branch with `repo_context {branch}`. `repo_context` also lists clashes between worktrees.\n\
                  4. Send the person one summary.\n",
             );
         }
