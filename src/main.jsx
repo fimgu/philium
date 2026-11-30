@@ -150,7 +150,7 @@ function Palette(props) {
       <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <div class="palette-head">
           <Icon name="search" size={16} />
-          <input autofocus placeholder="Jump to screen, agent, workspace, or command…" value={q()}
+          <input autofocus ref={(el) => queueMicrotask(() => el.focus())} placeholder="Jump to screen, agent, workspace, or command…" value={q()}
             onInput={(e) => { setQ(e.currentTarget.value); setSel(0); }}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { setSel((s) => Math.min(s + 1, Math.max(0, shown().length - 1))); e.preventDefault(); }

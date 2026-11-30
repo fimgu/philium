@@ -62,8 +62,8 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 
 /* Keep commands in the conversation. The optional terminal is an inspector. */
 .agent-main .conv.conv-conversation .msg.assistant { border: 0; background: transparent; padding: 8px 0; max-width: 100%; font-family: var(--font-reading); font-size: var(--fs-reading); line-height: 1.65; }
-.agent-main .conv.conv-conversation .msg.assistant :is(code, pre, .mono, .markdown-actions, button) { font-family: var(--mono); }
-.agent-main .conv.conv-conversation .msg.assistant .markdown-actions, .agent-main .conv.conv-conversation .msg.assistant button { font-family: var(--font); font-size: var(--fs-s); }
+.agent-main .conv.conv-conversation .msg.assistant :is(code, pre, .mono) { font-family: var(--mono); }
+.agent-main .conv.conv-conversation :is(.markdown-actions, .markdown-actions button, .fork-here) { font-family: var(--font); font-size: var(--fs-xs); }
 .agent-main .conv.conv-conversation .msg.user { border-radius: var(--radius-l); padding: 10px 16px; max-width: 78%; background: var(--surface); }
 .conv .msg.conv-tool { align-self: stretch; max-width: none; border: 0; border-left: 2px solid var(--line); border-radius: 0; background: transparent; padding: 4px 10px; transition: border-color 120ms ease; }
 .conv .msg.conv-tool:hover { border-left-color: var(--text-faint); }

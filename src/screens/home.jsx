@@ -124,6 +124,8 @@ function GlobalHome() {
   }));
   const showSetup = () => !hideSetup() && setupRaw.state === "ready" && setupVisible(setupRows());
   const working = createMemo(() => live().filter((a) => a.state === "running"));
+  const liveRank = (a) => (a.state === "running" ? 0 : a.state === "waiting" ? 1 : 2);
+  const liveSorted = createMemo(() => [...live()].sort((x, y) => liveRank(x) - liveRank(y)));
   const plural = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
 
   return (
@@ -264,18 +266,18 @@ function GlobalHome() {
         </Section>
       </Show>
 
-      <Section title={`Working now · ${live().length}`} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
+      <Section title={working().length ? `Live · ${working().length} working, ${live().length - working().length} idle` : `Live · ${live().length} idle`} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
         <Show when={live().length} fallback={
           <Empty title="No agents running" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
           <div class="home-live">
-            <For each={live().slice(0, 24)}>
+            <For each={liveSorted().slice(0, 24)}>
               {(a) => (
                 <button type="button" class={`home-live-row ${a.state}`} onClick={() => go("agents", { id: a.id })}>
                   <Dot state={a.state === "running" ? "busy" : a.state === "waiting" ? "warn" : a.state === "failed" ? "bad" : "live"} />
                   <span class="home-live-name">{a.name}</span>
                   <span class="home-live-step ellipsis">{currentStep(a) || a.task_title || "Idle"}</span>
                   <span class="home-live-meta xs faint">{a.repo_name ?? ""}</span>
-                  <span class="home-live-meta xs faint mono">{turnElapsed(agentProgress(a))}</span>
+                  <span class="home-live-meta xs faint mono">{a.state === "running" ? turnElapsed(agentProgress(a)) : ""}</span>
                   <Show when={a.strict}><Badge tone="strict">Strict</Badge></Show>
                 </button>
               )}

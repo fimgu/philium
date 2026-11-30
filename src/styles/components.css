@@ -74,7 +74,7 @@
 .nav-group-toggle svg { opacity: 0; transition: opacity 120ms var(--ease); }
 .nav-group-toggle:hover { color: var(--text-dim); }
 .nav-group-toggle:hover svg, .nav-group-toggle[aria-expanded=true] svg { opacity: 1; }
-.sidebar-foot { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 2px; }
+.sidebar-foot { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 2px; position: sticky; bottom: -10px; padding-bottom: 10px; margin-bottom: -10px; background: var(--bg-sunken); z-index: 1; }
 .sidebar-foot .workspace-switch { flex: 1; min-width: 0; padding: 0; }
 .sidebar-foot .icon-btn { width: 28px; height: 28px; border-radius: var(--radius-s); color: var(--text-faint); }
 .sidebar-foot .icon-btn:hover { color: var(--text); background: var(--tint-hover); }
