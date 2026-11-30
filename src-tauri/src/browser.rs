@@ -11,7 +11,7 @@
 //! - `open {url, agent?}` -> tab; `navigate {tab,url}`; `back|forward|reload|stop {tab}`; `close {tab}`
 //! - `tabs {}` -> `[{id,url,title,agent,visible}]`
 //! - `set_bounds {tab,x,y,w,h}` (CSS px, relative to the window content); `hide {tab?|owner?}`, `show {tab?|owner?}` (no tab = all tabs of owner, none = shared)
-//! - `snapshot {tab}` -> page text; `external {url}` opens in the system browser
+//! - `external {url}` opens in the system browser
 //!
 //! Events: `browser:tab` `{id,url,title,agent,loading,error}` on any tab change, `browser:closed` `{id}`,
 //! `browser:opened` `{id,opener}` (target=_blank / window.open became a new tab),
@@ -22,7 +22,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -318,24 +317,6 @@ fn ids(args: &Value) -> Vec<String> {
     }
 }
 
-pub async fn agent_snapshot(ctx: &Arc<Ctx>, tab: &str) -> Result<String, String> {
-    let w = webview(ctx, tab)?;
-    let nonce = crate::db::new_id();
-    let (tx, rx) = oneshot::channel();
-    state().lock().unwrap().snaps.insert(nonce.clone(), tx);
-    let js = format!(
-        "(()=>{{const old=document.title;let t=(document.body&&document.body.innerText)||'';t=t.slice(0,{MAX_TEXT});document.title='{SNAP_PREFIX}{nonce}:'+t;setTimeout(()=>{{document.title=old}},50)}})()"
-    );
-    w.eval(&js).map_err(|e| e.to_string())?;
-    match tokio::time::timeout(Duration::from_secs(10), rx).await {
-        Ok(Ok(t)) => Ok(t),
-        _ => {
-            state().lock().unwrap().snaps.remove(&nonce);
-            Err("snapshot timed out (page still loading?)".into())
-        }
-    }
-}
-
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     match method {
         "open" => {
@@ -432,7 +413,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             }
             Ok(Value::Null)
         }
-        "snapshot" => Ok(json!(agent_snapshot(ctx, &arg_str(&args, "tab")?).await?)),
         "external" => {
             let url = normalize_url(&arg_str(&args, "url")?)?;
             let st = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" })

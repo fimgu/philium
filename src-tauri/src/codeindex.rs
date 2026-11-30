@@ -15,7 +15,6 @@
 //!
 //! rpc `codeindex.*`:
 //! - `status {}` -> `{repo_id, base_commit, files, syms, refs, built_at, worktree?:{id,delta_files,indexed_at}}`
-//! - `map {path?, depth?}` -> `{text}`
 //! - `find {query, kind?}` -> `{text, items:[{path,line,kind,name,sig,parent}]}`
 //! - `refs {symbol}` -> `{text, defs, refs:[{path,line,kind,from,text}]}`
 //! - `impact {}` -> `{text, changed, dependents}` (changed vs merge-base, dependents depth 2)
@@ -2578,7 +2577,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                         });
                         Ok(json!({ "repo_id": l.t.repo_id, "base_commit": l.base, "files": cnt("ci_files"), "syms": cnt("ci_syms"), "refs": cnt("ci_refs"), "built_at": built, "worktree": wt }))
                     }
-                    "map" => Ok(json!({ "text": l.header.clone() + &render_map(&l.view, args["path"].as_str(), args["depth"].as_u64().unwrap_or(2) as usize, cap) })),
                     "find" => {
                         let q = args["query"].as_str().ok_or("missing `query`")?;
                         let items: Vec<Value> = find_items(&l.view, q, args["kind"].as_str()).into_iter().map(sym_json).collect();

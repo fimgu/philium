@@ -16,8 +16,7 @@
 //! - Structured `working_notes` and pipeline-side session observation notes provide cross-session handoffs.
 //!
 //! rpc (`library.*`):
-//!   status {}, import {}, reindex {}, observe_session {agent_id}, skills {},
-//!   memories {q?, repo_id?, limit?},
+//!   status {}, import {}, reindex {}, skills {},
 //!   list {scope?, status?, trust_tier?, q?, limit?},
 //!   save {content, category, scope?, repo_id?, fact_key?, supersedes_id?, trust_tier?, provenance?, source_event_id?},
 //!   promote {id}, quarantine {id, reason?}, supersede {old_id, content, category?, provenance?},
@@ -26,8 +25,7 @@
 //!   working_note_set {scope?, repo_id?, requirements?, decisions?, failed_attempts?, next_steps?, source_event_id?},
 //!   context_slate {repo_id?, q?, budget_tokens?, model_ref?, strict?, include_global?, triggers?},
 //!   intentions {scope?, repo_id?}, intention_add {scope?, repo_id?, trigger_kind, trigger_match?, instruction},
-//!   intention_remove {id}, consolidate_preview {scope?, repo_id?}, consolidate_promote {id},
-//!   sessions {q?, project?, repo_only?, limit?}
+//!   intention_remove {id}, consolidate_preview {scope?, repo_id?}, consolidate_promote {id}
 use crate::{ctx::Ctx, db::now};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -921,21 +919,6 @@ pub fn memory_search(ctx: &Ctx, q: &str, project: Option<&str>, limit: i64) -> R
 pub fn agent_memories(ctx: &Ctx, q: &str, repo_id: &str, limit: i64) -> Result<Value, String> {
     let (items, _, _) = search_scope_core(ctx, q, &format!("repo:{repo_id}"), false, limit, None)?;
     Ok(Value::Array(items))
-}
-
-pub async fn memory_search_async(ctx: &Arc<Ctx>, q: &str, project: Option<&str>, limit: i64) -> Result<Value, String> {
-    let scope = project.map(|p| format!("project:{p}")).unwrap_or_default();
-    let q_embed = embed_query_cached(ctx, q).await;
-    let (c, q_owned) = (ctx.clone(), q.to_string());
-    let pool_limit = limit.clamp(1, 50).max(20);
-    let items = tokio::task::spawn_blocking(move || {
-        let q_ref = q_embed.as_ref().map(|(mv, v)| (mv.as_str(), v.as_slice()));
-        search_scope_core(&c, &q_owned, &scope, true, pool_limit, q_ref).map(|(rows, _, _)| rows)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let (reranked, _) = crate::memory_ledger::rerank_candidates_async(ctx, q, items, limit.clamp(1, 50) as usize).await;
-    Ok(Value::Array(reranked))
 }
 
 pub async fn agent_memories_async(ctx: &Arc<Ctx>, q: &str, repo_id: &str, limit: i64) -> Result<Value, String> {
@@ -2419,19 +2402,6 @@ pub fn list_memories(
 
 // ---------- Same-Repo Raw Evidence Lookup (GrepMem / ReFind) & Session Search ----------
 
-pub fn session_search(
-    ctx: &Ctx,
-    query: &str,
-    project: Option<&str>,
-    repo_only: bool,
-    limit: usize,
-) -> Result<Value, String> {
-    if repo_only && project.filter(|p| !p.is_empty()).is_none() {
-        return Err("A repository is required for scoped history".into());
-    }
-    search_sessions(ctx, query, project, repo_only, None, limit)
-}
-
 fn matches_repo(working_dir: &str, project: Option<&str>) -> bool {
     let Some(proj) = project.filter(|p| !p.is_empty()) else {
         return false;
@@ -3363,16 +3333,11 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             }))
         }
         "reindex" => sync_vectors_async(ctx).await,
-        "observe_session" => observe_session(ctx, &crate::ctx::arg_str(&args, "agent_id")?).await,
         m if m.starts_with("dream_") => match crate::dream::call(ctx, m, &args).await {
             Some(r) => r,
             None => Err(format!("unknown library.{m}")),
         },
         "skills" => skill_list(ctx),
-        "memories" => match args["repo_id"].as_str() {
-            Some(repo) => agent_memories_async(ctx, args["q"].as_str().unwrap_or(""), repo, args["limit"].as_i64().unwrap_or(50)).await,
-            None => memory_search_async(ctx, args["q"].as_str().unwrap_or(""), None, args["limit"].as_i64().unwrap_or(50)).await,
-        },
         "count" => {
             let scope = args["scope"].as_str().filter(|s| !s.is_empty() && *s != "*");
             let status = args["status"].as_str().unwrap_or("active");
@@ -3650,32 +3615,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "procedure_promote" => crate::memory_skills::promote_procedure(ctx, &crate::ctx::arg_str(&args, "id")?),
         "procedure_rollback" => crate::memory_skills::rollback_procedure(ctx, &crate::ctx::arg_str(&args, "id")?),
-        "procedure_record" => {
-            let scope = args["scope"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| args["repo_id"].as_str().filter(|s| !s.is_empty()).map(|r| format!("repo:{r}")))
-                .unwrap_or_else(|| "global".into());
-            crate::memory_skills::record_verified_procedure(
-                ctx,
-                &scope,
-                &crate::ctx::arg_str(&args, "title")?,
-                &crate::ctx::arg_str(&args, "steps")?,
-                args["verify_cmd"].as_str().unwrap_or(""),
-                args["trigger_hint"].as_str().unwrap_or(""),
-                args["run_id"].as_str().unwrap_or("manual"),
-                args["source_event_id"].as_str(),
-            )
-        }
-        "skill_dose_get" => Ok(crate::memory_skills::skill_dose_get(ctx, args["model_ref"].as_str())),
-        "skill_dose_set" => crate::memory_skills::skill_dose_set(
-            ctx,
-            &crate::ctx::arg_str(&args, "model_ref")?,
-            args["max_procedures"].as_i64().ok_or("missing `max_procedures`")?,
-            args["budget_tokens"].as_i64(),
-            args["measured_score"].as_f64(),
-        ),
         "consolidate_versions" => {
             let scope = args["scope"]
                 .as_str()
@@ -3779,16 +3718,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 .map_err(|e| e.to_string())?
         }
         "consolidate_promote" => consolidate_promote(ctx, &crate::ctx::arg_str(&args, "id")?),
-        "sessions" => {
-            let c = ctx.clone();
-            let q = args["q"].as_str().unwrap_or("").to_string();
-            let project = args["project"].as_str().map(str::to_string);
-            let repo_only = args["repo_only"].as_bool().unwrap_or(false);
-            let limit = args["limit"].as_u64().unwrap_or(8) as usize;
-            tokio::task::spawn_blocking(move || session_search(&c, &q, project.as_deref(), repo_only, limit))
-                .await
-                .map_err(|e| e.to_string())?
-        }
         _ => Err(format!("unknown library.{method}")),
     }
 }

@@ -8,12 +8,10 @@
 //!   eks_connect {region, cluster}                    -> {ok, context, output}
 //!   test {}                                          -> {ok, server_version?, namespace_exists, can_create_pods, error?}
 //!   pods {}                                          -> {namespace, pods[]}
-//!   pod_manifest {agent, image?, repo_url?, branch?, gh_user?} -> Value (Pod JSON)
 //!   namespace_manifest {workspace_id}              -> Value (policy bundle, no cluster calls)
 //!   workspace_pod_manifest {workspace_id, agent, image?} -> Value (restricted Pod JSON, no cluster calls)
 //!   workspace_target {workspace_id}                  -> read-only identity probe on explicit target
 //!   workspace_namespace_dry_run {workspace_id, cluster_uid} -> namespace creation admission check
-//!   create_pod {agent, agent_id?, image?, repo_url?, branch?, gh_user?} -> {pod, namespace}
 //!   delete_pod {pod, namespace?}                     -> {ok}
 //!   exec {pod, command, namespace?}                  -> {ok, code, stdout, stderr}
 //!   logs {pod, tail?, namespace?}                    -> {logs}
@@ -295,9 +293,6 @@ pub fn build_pod_manifest(
     cfg: &Config,
     agent: &str,
     image_override: Option<&str>,
-    repo_url: Option<&str>,
-    branch: Option<&str>,
-    gh_user: Option<&str>,
 ) -> Result<Value, String> {
     validate(cfg)?;
     let image = image_override
@@ -307,19 +302,10 @@ pub fn build_pod_manifest(
         .ok_or("Configure a runner container image in Settings -> Remote Execution before creating a pod")?;
     safe_arg(image, "image")?;
     let pod_name = sanitize_pod_name(agent);
-    let mut env = vec![
+    let env = vec![
         json!({ "name": "PHILIUM_AGENT", "value": agent }),
         json!({ "name": "PHILIUM_EXEC_TARGET", "value": cfg.provider }),
     ];
-    if let Some(url) = repo_url.filter(|s| !s.trim().is_empty()) {
-        env.push(json!({ "name": "PHILIUM_REPO_URL", "value": url.trim() }));
-    }
-    if let Some(br) = branch.filter(|s| !s.trim().is_empty()) {
-        env.push(json!({ "name": "PHILIUM_BRANCH", "value": br.trim() }));
-    }
-    if let Some(u) = gh_user.filter(|s| !s.trim().is_empty()) {
-        env.push(json!({ "name": "PHILIUM_GH_USER", "value": u.trim() }));
-    }
     Ok(json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -371,7 +357,7 @@ fn workspace_pod_manifest(
     }
     let mut scoped = cfg.clone();
     scoped.namespace = workspace_namespace(workspace_id)?;
-    let mut pod = build_pod_manifest(&scoped, agent, image, None, None, None)?;
+    let mut pod = build_pod_manifest(&scoped, agent, image)?;
     pod["metadata"]["labels"]["philium.dev/workspace"] = json!(workspace_id);
     let spec = &mut pod["spec"];
     spec["serviceAccountName"] = json!(WORKSPACE_SERVICE_ACCOUNT);
@@ -621,63 +607,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             &load(ctx), &arg_str(&args, "workspace_id")?, &arg_str(&args, "agent")?,
             arg_opt_str(&args, "image").as_deref(),
         ),
-        "pod_manifest" => {
-            let cfg = load(ctx);
-            let agent = arg_str(&args, "agent")?;
-            build_pod_manifest(
-                &cfg,
-                &agent,
-                arg_opt_str(&args, "image").as_deref(),
-                arg_opt_str(&args, "repo_url").as_deref(),
-                arg_opt_str(&args, "branch").as_deref(),
-                arg_opt_str(&args, "gh_user").as_deref(),
-            )
-        }
-        "create_pod" => {
-            let cfg = load(ctx);
-            if !cfg.enabled {
-                return Err("Remote Kubernetes execution is disabled. Enable it in Settings -> Remote Execution.".into());
-            }
-            let agent = arg_str(&args, "agent")?;
-            let agent_id = arg_opt_str(&args, "agent_id");
-            let manifest = build_pod_manifest(
-                &cfg,
-                &agent,
-                arg_opt_str(&args, "image").as_deref(),
-                arg_opt_str(&args, "repo_url").as_deref(),
-                arg_opt_str(&args, "branch").as_deref(),
-                arg_opt_str(&args, "gh_user").as_deref(),
-            )?;
-            let pod_name = manifest["metadata"]["name"].as_str().unwrap_or("").to_string();
-            let ns = cfg.namespace.clone();
-            let body = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
-            let cfg_run = cfg.clone();
-            tokio::task::spawn_blocking(move || -> Result<(), String> {
-                // Ensure namespace exists (idempotent).
-                let ns_manifest = json!({
-                    "apiVersion": "v1",
-                    "kind": "Namespace",
-                    "metadata": { "name": cfg_run.namespace }
-                })
-                .to_string();
-                let _ = run_kubectl(&cfg_run, &["apply", "-f", "-"], Some(&ns_manifest));
-                let (ok, _, _, stderr) = run_kubectl(&cfg_run, &["apply", "-f", "-"], Some(&body))?;
-                if !ok {
-                    return Err(stderr.trim().to_string());
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            crate::reaper::register(
-                ctx,
-                agent_id.as_deref(),
-                "k8s_pod",
-                &pod_name,
-                json!({ "namespace": ns, "agent_name": agent, "context": cfg.context }),
-            );
-            Ok(json!({ "pod": pod_name, "namespace": ns }))
-        }
         "delete_pod" => {
             let pod = arg_str(&args, "pod")?;
             let ns = arg_opt_str(&args, "namespace");
@@ -788,7 +717,7 @@ mod tests {
         let ctx = Ctx::test();
         let cfg = load(&ctx);
         let args = json!({ "workspace_id": "workspace-42", "agent": "agent-1", "image": "example/runner" });
-        let pod = call(&ctx, "workspace_pod_manifest", args.clone()).await.unwrap();
+        let pod = call(&ctx, "workspace_pod_manifest", args).await.unwrap();
         let bundle = namespace_manifest("workspace-42").unwrap();
         let account = &bundle["items"][3]["metadata"];
         assert_eq!(pod["metadata"]["namespace"], account["namespace"]);
@@ -799,7 +728,7 @@ mod tests {
         let security = &pod["spec"]["containers"][0]["securityContext"];
         assert_eq!(security["allowPrivilegeEscalation"], false);
         assert_eq!(security["capabilities"]["drop"], json!(["ALL"]));
-        let legacy = call(&ctx, "pod_manifest", args).await.unwrap();
+        let legacy = build_pod_manifest(&cfg, "agent-1", Some("example/runner")).unwrap();
         assert_eq!(legacy["metadata"]["namespace"], cfg.namespace);
         assert!(legacy["spec"]["serviceAccountName"].is_null());
         assert_eq!(load(&ctx), cfg);
@@ -860,22 +789,14 @@ mod tests {
         cfg.namespace = "philium-agents".into();
         cfg.image = "ghcr.io/example/philium-runner".into();
 
-        let pod = build_pod_manifest(
-            &cfg,
-            "Lion_01",
-            None,
-            Some("https://github.com/adaptive-scale/inventorize.git"),
-            Some("release/v1.1.x"),
-            Some("filipmgunnar"),
-        )
-        .expect("manifest");
+        let pod = build_pod_manifest(&cfg, "Lion_01", None).expect("manifest");
 
         assert_eq!(pod["metadata"]["name"], "philium-lion-01");
         assert_eq!(pod["metadata"]["namespace"], "philium-agents");
         assert_eq!(pod["metadata"]["labels"]["app.kubernetes.io/managed-by"], "philium");
         assert_eq!(pod["spec"]["automountServiceAccountToken"], false);
         let envs = pod["spec"]["containers"][0]["env"].as_array().unwrap();
-        assert!(envs.iter().any(|e| e["name"] == "PHILIUM_GH_USER" && e["value"] == "filipmgunnar"));
+        assert!(envs.iter().any(|e| e["name"] == "PHILIUM_AGENT" && e["value"] == "Lion_01"));
         assert!(!envs.iter().any(|e| e["name"].as_str().unwrap_or("").contains("TOKEN")));
     }
 
@@ -884,5 +805,20 @@ mod tests {
         let ctx = Ctx::test();
         assert!(delete_pod_by_handle(&ctx, "kube-system-coredns", Some("kube-system")).is_err());
         assert!(delete_pod_by_handle(&ctx, "--all", None).is_err());
+    }
+
+    /// The shared-workspace preflight methods are documented in docs/agent-capacity.md for
+    /// operators to call by name; keep them routed even though the UI does not use them.
+    #[tokio::test]
+    async fn documented_preflight_methods_stay_routed() {
+        let ctx = Ctx::test();
+        let bundle = call(&ctx, "namespace_manifest", json!({ "workspace_id": "workspace-42" })).await.unwrap();
+        assert_eq!(bundle, namespace_manifest("workspace-42").unwrap());
+        // workspace_pod_manifest is routed in workspace_pod_rpc_renders_without_modifying_legacy_configuration.
+        // Disabled by default, so both cluster-touching probes fail closed before running kubectl.
+        for m in ["workspace_target", "workspace_namespace_dry_run"] {
+            let err = call(&ctx, m, json!({ "workspace_id": "workspace-42", "cluster_uid": "abc" })).await.unwrap_err();
+            assert!(err.contains("preflight requires Remote Execution"), "{m}: {err}");
+        }
     }
 }

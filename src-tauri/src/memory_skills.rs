@@ -359,6 +359,7 @@ fn record_verified_procedure_inner(
 /// Record a verified procedure losslessly, deduplicating by normalized `(scope, title)` or `(scope, verify_cmd)`.
 /// Appends `run_id` and `source_event_id` losslessly, increments `support_count` on new runs, and never
 /// silently overwrites an operator-promoted `active` procedure.
+#[cfg(test)]
 pub fn record_verified_procedure(
     ctx: &Ctx,
     scope: &str,
@@ -1203,6 +1204,7 @@ pub fn skill_dose_get(ctx: &Ctx, model_ref: Option<&str>) -> Value {
 }
 
 /// Persist a measured per-model skill dose profile.
+#[cfg(test)]
 pub fn skill_dose_set(
     ctx: &Ctx,
     model_ref: &str,
