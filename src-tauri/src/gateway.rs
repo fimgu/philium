@@ -6,6 +6,7 @@
 //! the real key injected, streamed back unchanged, and recorded in the activity
 //! log that the UI renders live.
 
+use crate::ctx::{LockExt, RwExt};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
@@ -1817,6 +1818,3 @@ mod tests {
         assert!(req_text.contains("\"reasoning_effort\":\"high\""), "single-pass effort injection preserved: {req_text}");
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

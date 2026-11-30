@@ -53,7 +53,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Literals allowed outside this file's constants: (literal, reason and how it is kept current).
 /// The scanner accepts a match when it is a substring of a constant above or of an entry here.
-pub const ALLOWLIST: &[(&str, &str)] = &[
+#[cfg(test)]
+const ALLOWLIST: &[(&str, &str)] = &[
     ("claude-2", "Model-family prefix for the pre-effort thinking-budget era. Pinned: historical families never change."),
     ("claude-3", "Model-family prefix for the pre-effort thinking-budget era. Pinned: historical families never change."),
     ("HTTP/1.1", "Wire protocol version in raw HTTP requests/responses. Pinned: a protocol, not a client fingerprint; it does not go stale."),
@@ -66,6 +67,7 @@ pub const ALLOWLIST: &[(&str, &str)] = &[
 /// Kept current by its host; if it moves, prices show as unknown, never as zero.
 pub const PRICE_CATALOG_URL: &str = "https://openrouter.ai/api/v1/models";
 
+#[cfg(test)]
 const CONSTANTS: &[&str] = &[
     CLAUDE_CLI_FLOOR, ANTHROPIC_VERSION, CLAUDE_BETA, CLAUDE_PROFILE_BETA, GOOGLE_USER_AGENT,
     GEMINI_CLI_VERSION, GEMINI_FALLBACK_MODEL, CHATGPT_CLIENT_VERSION, ALPINE_IMAGE, GEMINI_API_CLIENT, MCP_PROTOCOL_VERSION,

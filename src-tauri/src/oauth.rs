@@ -7,6 +7,7 @@
 //! `oauth_cancel {kind}`, `oauth_signout {id}`.
 //! Events: `oauth:done {id, ok, error}`.
 
+use crate::ctx::LockExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -188,8 +189,11 @@ impl Store for Keychain {
     }
 }
 
+/// In-memory store for tests of `fresh`.
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemStore(pub Mutex<HashMap<String, Creds>>);
+#[cfg(test)]
 impl Store for MemStore {
     fn load(&self, id: &str) -> Option<Creds> {
         self.0.lk().get(id).cloned()
@@ -981,6 +985,3 @@ mod tests {
         assert!(g.get("max_output_tokens").is_none() && g["instructions"].as_str().is_some());
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

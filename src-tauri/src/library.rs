@@ -2417,30 +2417,6 @@ pub fn list_memories(
     Ok(json!(filtered))
 }
 
-/// Global preferences and corrections, kept for legacy test coverage.
-#[cfg(test)]
-pub fn standing_memories(ctx: &Ctx) -> String {
-    let rows = ctx
-        .db
-        .query(
-            "SELECT content FROM memories WHERE scope='global' AND active=1 AND status='active' AND category IN ('preference','correction') ORDER BY created_at LIMIT 40",
-            [],
-        )
-        .unwrap_or_default();
-    if rows.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from("## What Filip has told agents before\n");
-    for r in rows {
-        if let Some(c) = r["content"].as_str() {
-            s.push_str("- ");
-            s.push_str(&c.chars().take(600).collect::<String>().replace('\n', " "));
-            s.push('\n');
-        }
-    }
-    s
-}
-
 // ---------- Same-Repo Raw Evidence Lookup (GrepMem / ReFind) & Session Search ----------
 
 pub fn session_search(

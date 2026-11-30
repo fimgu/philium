@@ -299,6 +299,7 @@ pub struct Requirement {
     pub waived_by: Option<String>,
 }
 
+#[cfg(test)]
 pub fn add_requirement(db: &Db, repo: &str, pr: i64, r: &Requirement) -> Result<(), String> {
     init(db)?;
     db.exec(
@@ -310,6 +311,7 @@ pub fn add_requirement(db: &Db, repo: &str, pr: i64, r: &Requirement) -> Result<
 }
 
 /// Only a person waives a requirement, with a reason.
+#[cfg(test)]
 pub fn waive_requirement(db: &Db, repo: &str, pr: i64, id: &str, person: &str, reason: &str) -> Result<(), String> {
     if person.trim().is_empty() || reason.trim().is_empty() {
         return Err("a waiver names the person and the reason".into());
@@ -339,6 +341,7 @@ pub struct Finding {
     pub text: String,
 }
 
+#[cfg(test)]
 pub fn add_finding(db: &Db, repo: &str, pr: i64, f: &Finding, by: &str) -> Result<(), String> {
     init(db)?;
     db.exec(
@@ -371,6 +374,7 @@ pub struct Escape {
 
 /// A bug found after landing. The pull request that fixes it must add a check
 /// that fails on `buggy_sha` and passes on the fix (invariant 8).
+#[cfg(test)]
 pub fn add_escape(db: &Db, repo: &str, e: &Escape) -> Result<(), String> {
     if !is_sha(&e.buggy_sha) {
         return Err("an escaped bug names the full SHA it shipped in".into());

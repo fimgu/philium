@@ -81,6 +81,9 @@ mod workday;
 mod workspace;
 mod web;
 
+use crate::ctx::RwExt;
+#[cfg(test)] // Only tests in this module and its children lock mutexes here.
+use crate::ctx::LockExt;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -1132,6 +1135,3 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

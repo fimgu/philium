@@ -1,10 +1,3 @@
-pub fn composition(
-    parent: i64,
-    commits: &serde_json::Value,
-    associations: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    reduce(parent, commits, associations, false)
-}
 // graph() enumerates ALL of base..head, rejects truncation and shallow checkouts.
 // Every parent outside this range is reachable from base and therefore cannot
 // contain an included commit. Never apply this rule to an arbitrary partial DAG.
@@ -229,8 +222,11 @@ fn reduce(
 
 #[cfg(test)]
 mod composition_tests {
-    use super::composition;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn composition(parent: i64, commits: &Value, associations: &Value) -> Result<Value, String> {
+        super::reduce(parent, commits, associations, false)
+    }
 
     #[test]
     fn distinguishes_mapping_outcomes_and_excludes_parent() {

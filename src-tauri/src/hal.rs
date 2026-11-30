@@ -5,6 +5,7 @@
 //! models at the gateway, a scrubbed environment (no provider credentials),
 //! empty login dirs, and an optional sandbox wrapper (`sandbox.rs`).
 
+use crate::ctx::LockExt;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -445,6 +446,3 @@ mod tests {
         }
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

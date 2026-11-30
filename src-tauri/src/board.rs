@@ -1,6 +1,7 @@
 //! Board RPC: list, get, create, update, claim, release, delete, reset, deps_set,
 //! mail_send, mail_inbox, mail_threads, playbooks, playbook_get/set/reset.
 //! Events: board:changed and mail:new. Agent-facing functions below use names or IDs.
+use crate::ctx::LockExt;
 use crate::{
     ctx::Ctx,
     db::{new_id, now},
@@ -1460,6 +1461,3 @@ mod tests {
         assert!(get(&c, &id).is_err());
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

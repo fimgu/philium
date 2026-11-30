@@ -2,6 +2,7 @@
 //! kill {id}, buffer {id}, rename {id,title}, remove {id} (exited only).
 //! Events: terminals:data {id,data:base64,offset} (exclusive byte offset),
 //! terminals:exit {id,code}, terminals:changed {id}. Scrollback is memory-only.
+use crate::ctx::LockExt;
 use crate::{
     ctx::{arg_str, Ctx},
     db,
@@ -724,6 +725,3 @@ mod tests {
         assert_eq!(count(&ctx, "SELECT COUNT(*) n FROM terminals"), 0);
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

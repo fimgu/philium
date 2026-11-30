@@ -10,6 +10,7 @@
 //!
 //! rpc: status {} -> {url, agents_connected}
 
+use crate::ctx::LockExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1495,6 +1496,3 @@ mod tests {
         assert_eq!(call("fe1", "mail_send", json!({"to":"heron","body":"after revoke"})).await["result"]["isError"], true);
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

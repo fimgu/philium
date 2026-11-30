@@ -32,6 +32,7 @@
 //!
 //! Events: `codeindex:clashes` (list) when the clash set changes; audit event `code_clash`.
 
+use crate::ctx::LockExt;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -2824,7 +2825,10 @@ pub fn prompt_map(ctx: &Ctx, repo_id: &str, wt_path: Option<&Path>, tokens: usiz
             None
         };
         let map = if let Some(ref k) = cache_key {
-            if let Some(hit) = brief_map_cache().lk().get(k).cloned() {
+            // Bind the lookup first: in edition 2021 a guard in the `if let` scrutinee lives
+            // through `else`, and re-locking there would deadlock on every cache miss.
+            let cached = brief_map_cache().lk().get(k).cloned();
+            if let Some(hit) = cached {
                 hit
             } else {
                 let rendered = render_brief_map(&view, tokens);
@@ -3972,8 +3976,6 @@ mod bench {
     }
 }
 
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};
 
 /// Run the start-up tidy on a copy of a real database, to see what it does and how long
 /// it takes: `PHILIUM_TIDY_COPY=/path/to/copy.db cargo test tidy_a_copy -- --ignored --nocapture`.

@@ -30,6 +30,7 @@
 //!   names {}                                  -> suggested free names
 //! events: `agents:changed` {id}, `agents:events` {id, events:[...]} (batched ~10 Hz)
 
+use crate::ctx::LockExt;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -3461,6 +3462,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(ctx.data_dir.parent().unwrap());
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

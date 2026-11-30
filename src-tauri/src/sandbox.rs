@@ -16,6 +16,7 @@
 //! Sandbox backends are pluggable through `Backend`; unsupported OS => `available()`
 //! returns Err and strict agents must refuse to start (never run unsandboxed).
 
+use crate::ctx::{LockExt, RwExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1002,6 +1003,3 @@ mod toolchain_probe {
         assert_eq!(expand("~/x"), h.join("x"));
     }
 }
-
-#[allow(unused_imports)]
-use crate::ctx::{LockExt, RwExt};

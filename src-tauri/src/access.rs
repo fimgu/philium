@@ -28,7 +28,6 @@
 //! - `access:requested` `{ request }`
 //! - `access:changed` `{ agent_id?, repo_id?, grant_id?, request_id? }`
 
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -104,8 +103,6 @@ pub struct ResolvedGrant {
     pub target_repo_id: Option<String>,
     pub target_path: PathBuf,
     pub label: String,
-    pub scopes: Vec<String>,
-    pub lifetime: String,
 }
 
 #[derive(Clone, Debug)]
@@ -734,7 +731,7 @@ pub fn resolve_grant(
             && validate_scopes(kind, std::slice::from_ref(&scope), agent.strict).is_ok()
     });
 
-    let Some((_, row, scopes)) = chosen else {
+    let Some((_, row, _)) = chosen else {
         let first_label = matched[0]
             .1["label"]
             .as_str()
@@ -801,8 +798,6 @@ pub fn resolve_grant(
         target_repo_id,
         target_path,
         label,
-        scopes: scopes.clone(),
-        lifetime,
     })
 }
 
