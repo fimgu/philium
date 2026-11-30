@@ -90,7 +90,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 180px;
-  background: #111318;
+  background: #161719;
   overflow: hidden;
 }
 .terminal-pane header {
@@ -100,10 +100,10 @@
   padding: 7px 10px;
   font-size: 11px;
   flex-wrap: wrap;
-  color: #9ca6b7;
+  color: #a3a5aa;
 }
 .terminal-pane header strong {
-  color: #dce1e8;
+  color: #e3e2df;
   margin-right: auto;
 }
 .terminal-running {
@@ -128,7 +128,7 @@
   margin-bottom: 12px;
 }
 .lane-section p {
-  color: #9ca6b7;
+  color: var(--text-dim);
   margin-bottom: 14px;
 }
 .lane-table-wrap {
@@ -144,10 +144,10 @@
 .lane-table td,
 .lane-table th {
   padding: 10px 12px;
-  border-bottom: 1px solid #2b3039;
+  border-bottom: 1px solid var(--line);
 }
 .lane-table th {
-  color: #9ca6b7;
+  color: var(--text-dim);
   font-weight: 500;
 }
 .activity-screen {
@@ -172,9 +172,9 @@
   align-items: center;
 }
 .activity-filters select {
-  background: #171b23;
-  color: #dce1e8;
-  border: 1px solid #3b4454;
+  background: var(--bg-raised);
+  color: var(--text);
+  border: 1px solid var(--line);
   height: 30px;
   padding: 0 8px;
   border-radius: 5px;
@@ -201,11 +201,10 @@
   width: 100%;
   height: 70px;
   border: 0;
-  border-bottom: 1px solid #2b3039;
-  border-left: 3px solid #66b58b;
+  border-bottom: 1px solid var(--line);
   background: transparent;
   text-align: left;
-  color: #dce1e8;
+  color: var(--text);
   padding: 8px 12px;
   cursor: pointer;
 }
@@ -223,28 +222,28 @@
 }
 .activity-row span {
   font-size: 11px;
-  color: #a9b3c3;
+  color: var(--text-dim);
 }
 .activity-row.guard-redacted,
 .activity-row.guard-flagged {
-  border-left-color: #edbd6f;
-  background: #bd872014;
+  
+  background: color-mix(in srgb, var(--strict) 8%, transparent);
 }
 .activity-row.guard-blocked {
-  border-left-color: #ef7a7a;
-  background: #c344441a;
+  
+  background: var(--danger-dim);
 }
 .activity-row.selected {
-  outline: 1px solid #7085b0;
+  outline: 1px solid var(--line-strong);
   outline-offset: -2px;
 }
 .activity-drawer {
   width: 48%;
   min-width: 300px;
   overflow: auto;
-  background: #171b23;
+  background: var(--bg-raised);
   padding: 18px;
-  border: 1px solid #343d4b;
+  border: 1px solid var(--line);
   border-radius: 8px;
 }
 .activity-drawer header {
@@ -264,7 +263,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12px;
-  background: #111318;
+  background: var(--well);
   padding: 12px;
   border-radius: 6px;
   user-select: text;
@@ -275,7 +274,7 @@
 }
 .activity-screen [role="alert"],
 .terminals-screen [role="alert"] {
-  color: #ef9b9b;
+  color: var(--danger);
   padding: 8px;
 }
 @media (max-width: 1000px) {

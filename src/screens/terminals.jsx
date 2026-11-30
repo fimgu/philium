@@ -112,7 +112,7 @@ function Pane(props) {
       cursorBlink: true,
       fontSize: 13,
       scrollback: 10000,
-      theme: { background: "#111318", foreground: "#dce1e8" },
+      theme: { background: "#161719", foreground: "#e3e2df" },
     });
     fit = new FitAddon();
     term.loadAddon(fit);
