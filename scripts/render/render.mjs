@@ -92,6 +92,13 @@ const stub = (fx, setName, serveOnly = false) => {
     fixtures["agents.list"].find((a) => a.id === "a1").state = state;
     window.__emit("agents:changed", { id: "a1" });
   };
+  // Simulates a plan-mode turn finishing: the backend bumps the revision and emits agents:changed.
+  window.__planTurn = (id = "a1") => {
+    const st = window.__test.plans?.[id];
+    if (!st?.locked) return;
+    st.revision += 1;
+    window.__emit("agents:changed", { id, plan: { ...st } });
+  };
   let permissionSeq = 2000;
   let cb = 1;
   const bridge = {
@@ -156,6 +163,40 @@ const stub = (fx, setName, serveOnly = false) => {
         if(a.method==='environments.containers') return [{id:'a'.repeat(64),name:`${a.args.profile}-node`,cluster:'sandbox',image:'fixture:local',status:'Up'}];
         if(a.method==='environments.logs') {if(window.__test.holdLogs)await new Promise(resolve=>window.__test.releaseLogs=resolve);return {text:`${a.args.profile} fixture log`,truncated:false};}
         if (a.method === "agents.get_effort") return window.__test.efforts?.[a.args.id] ?? "default";
+        // Plan mode latch (agents.rs set_plan/bump_plan_revision): sends while locked bump the revision.
+        if (a.method.startsWith("agents.plan_")) {
+          const plans = (window.__test.plans ??= {});
+          const st = (plans[a.args.id] ??= { locked: false, revision: 0 });
+          if (a.method === "agents.plan_mode") st.locked = true;
+          if (a.method === "agents.plan_approve") {
+            if (st.locked && a.args.revision !== st.revision) throw "The plan changed since you reviewed it. Read the latest plan, then approve again.";
+            st.locked = false;
+          }
+          (window.__test.planCalls ??= []).push({ method: a.method, ...a.args });
+          return { ...st };
+        }
+        if (a.method === "library.context_slate" && setName === "populated") return {
+          budget_tokens: 2000, used_tokens: 180, items: [
+            { id: "m1", content: "Run cargo test with the system TMPDIR; the session temp dir is a blocked root.", trust_tier: "user_direct", fact_key: "test.tmpdir", scope: "repo:r1", rank_features: { bm25_rrf: 0.016, dense_rrf: 0, rerank_score: 0, exact_key_match: 0, scope_local: 1, token_efficiency: 1.2 } },
+            { id: "m2", content: "Releases are cut from main only after the review gate passes.", trust_tier: "agent_inferred", scope: "repo:r1", rank_features: { bm25_rrf: 0.016, dense_rrf: 0, rerank_score: 0, exact_key_match: 0, scope_local: 1, token_efficiency: 0.9 } },
+          ],
+        };
+        if (a.method === "library.ranker_feedback") { (window.__test.feedback ??= []).push(a.args); return { recorded: true }; }
+        if (a.method === "sandbox.test_profile") return { ok: true, probes: [
+          { name: "read ~/.ssh", ok: true, detail: "denied" },
+          { name: "direct egress to 1.1.1.1:443", ok: true, detail: "blocked" },
+          { name: "allowed host via proxy", ok: true, detail: "200 ok" },
+        ] };
+        if (a.method === "surfaces.catalog") return structuredClone(window.__test.recipes ??= [
+          { id: "kicad", name: "KiCad", category: "eda", description: "PCB design", builtin: 1 },
+          { id: "grafana-local", name: "Grafana (local)", category: "custom", description: "grafana/grafana:latest", builtin: 0 },
+        ]);
+        if (a.method === "surfaces.remove_recipe") {
+          const r = (window.__test.recipes ?? []).find((x) => x.id === a.args.id);
+          if (r?.builtin) throw "built-in surface recipes cannot be deleted";
+          window.__test.recipes = (window.__test.recipes ?? []).filter((x) => x.id !== a.args.id);
+          return null;
+        }
         if (a.method === "app.settings_get" && localStorage.getItem("route") === "review") return { ...(fx["app.settings_get"] ?? {}), release_engineering_tools: "true" };
         if (a.method === "agents.set_effort") {
           if (window.__test.holdEffort) await new Promise((resolve) => { window.__test.releaseEffort = resolve; });
@@ -242,7 +283,7 @@ const stub = (fx, setName, serveOnly = false) => {
         }
         const v = fixtures[a.method];
         if (v !== undefined) return JSON.parse(JSON.stringify(v));
-        if (/\.(list|tabs|names|proposals|ledger|inbox|threads|playbooks|branches|worktrees|models)$|repos_list/.test(a.method)) return [];
+        if (/\.(list|tabs|names|proposals|ledger|inbox|threads|playbooks|branches|worktrees|models|grants)$|repos_list/.test(a.method)) return [];
         if (/\.(set|save|send|open|navigate|show|hide|close|create|spawn)/.test(a.method)) return {};
         return {};
       }

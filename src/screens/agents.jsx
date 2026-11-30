@@ -17,6 +17,7 @@ import { route, go, paramsFor, registerCommands } from "../lib/nav.js";
 const params = paramsFor("agents");
 import HunkReview from "../ui/hunk-review.jsx";
 import { steerKey } from "../lib/steer.js";
+import { planLabel, approveLabel } from "../lib/plan-mode.js";
 import { matchShortcut, shortcutLabel, cycle } from "../lib/shortcuts.js";
 import { useStore, activeRepoId, agentEventsCache } from "../lib/store.js";
 import { useScreenVisible, useVisibleEvent, useClock } from "../lib/visibility.js";
@@ -643,6 +644,18 @@ function AgentView(props) {
   const isProvisioning = () => resuming() || a()?.state === "provisioning";
   createEffect(() => { props.id; setResuming(false); });
   createEffect(() => { if (live()) setResuming(false); });
+  // Plan mode: read-only plan turns until the person approves the revision they read.
+  const [plan, { refetch: refetchPlan, mutate: setPlan }] = createResource(() => props.id, (id) => rpc("agents.plan_get", { id }).catch(() => null));
+  useVisibleEvent("agents:changed", (p) => {
+    if (p.id !== props.id) return;
+    if (p.plan) setPlan(p.plan);
+    else refetchPlan();
+  });
+  const planNow = () => plan.state === "ready" || plan.state === "refreshing" ? plan.latest : null;
+  const startPlan = () => rpc("agents.plan_mode", { id: props.id }, { action: true }).then(setPlan);
+  const approvePlan = () => rpc("agents.plan_approve", { id: props.id, revision: planNow()?.revision ?? 0 }, { action: true })
+    .then(setPlan)
+    .catch((e) => { refetchPlan(); throw e; });
   const handleResume = async () => {
     if (isProvisioning()) return;
     setResuming(true);
@@ -926,6 +939,9 @@ function AgentView(props) {
         />
         <Show when={nextModel()}><span class="small dim" role="status">Next turn</span></Show>
         <Show when={a()?.strict}><Badge tone="strict"><Icon name="shield" size={11} /> Strict</Badge></Show>
+        <Show when={planLabel(planNow())}>
+          <span role="status"><Badge tone="accent" title="Messages run as read-only plan turns until you approve">{planLabel(planNow())}</Badge></span>
+        </Show>
         <Show when={isSessionAutoAllow(props.id)}>
           <button
             type="button"
@@ -968,6 +984,11 @@ function AgentView(props) {
             {isProvisioning() ? "Starting…" : "Resume"}
           </Button>
         }>
+          <Show when={planNow()?.locked} fallback={
+            <Button size="sm" title="Plan first: messages run read-only until you approve the plan" onClick={startPlan}>Plan</Button>
+          }>
+            <Button size="sm" variant="primary" title="Approve this plan revision and let the agent make changes" onClick={approvePlan}>{approveLabel(planNow())}</Button>
+          </Show>
           <Button size="sm" onClick={() => rpc("agents.stop", { id: props.id }, { action: true }).catch((e) => toast(String(e), "danger"))}><Icon name="stop" size={11} /> Stop</Button>
         </Show>
         <Button size="sm" variant="ghost" title="Remove agent and clean up" onClick={remove}><Icon name="trash" size={12} /></Button>

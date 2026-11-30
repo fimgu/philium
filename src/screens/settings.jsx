@@ -130,6 +130,18 @@ function StrictSandboxSection(props) {
 
   onMount(loadSandbox);
 
+  // Runs real probes inside a throwaway sandbox: blocked secrets, blocked direct egress, allowed host via proxy.
+  const [selfTest, setSelfTest] = createSignal(null);
+  async function runSelfTest() {
+    setSbErr("");
+    try {
+      setSelfTest(await rpc("sandbox.test_profile", {}, { local: true }));
+    } catch (e) {
+      setSelfTest(null);
+      setSbErr(String(e));
+    }
+  }
+
   return (
     <section class="ws-section">
       <details onToggle={(e) => e.currentTarget.open && loadSandbox()}>
@@ -179,6 +191,7 @@ function StrictSandboxSection(props) {
               <Show when={sbStatus()?.egress_url}>Loopback proxy: <code>{sbStatus().egress_url}</code></Show>
             </span>
             <div class="ws-actions">
+              <Button size="sm" title="Check the sandbox actually blocks secrets and direct egress on this machine" onClick={runSelfTest}>Run self-test</Button>
               <Button size="sm" busy={sbBusy()} onClick={loadEgress}>
                 {showEgress() ? "Refresh egress log" : "Inspect egress log"}
               </Button>
@@ -187,6 +200,22 @@ function StrictSandboxSection(props) {
               </Show>
             </div>
           </div>
+          <Show when={selfTest()}>
+            {(t) => (
+              <div class="col" style={{ gap: "6px" }} role="status">
+                <div><Badge tone={t().ok ? "secure" : "danger"}>{t().ok ? "Self-test passed" : "Self-test failed"}</Badge></div>
+                <For each={t().probes ?? []}>
+                  {(p) => (
+                    <div class="ws-row xs">
+                      <Badge tone={p.ok ? "secure" : "danger"}>{p.ok ? "Pass" : "Fail"}</Badge>
+                      <span class="grow">{p.name}</span>
+                      <span class="faint">{p.detail}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            )}
+          </Show>
           <Show when={showEgress()}>
             <Show
               when={egress().length}

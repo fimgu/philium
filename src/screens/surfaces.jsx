@@ -1,6 +1,6 @@
 // Apps: isolated desktop apps running right inside Philium.
 import { For, Show, createSignal, createResource, createMemo, createEffect, onCleanup } from "solid-js";
-import { Page, Button, Badge, Empty, Field, Input, toast } from "../ui/kit.jsx";
+import { Page, Button, Badge, Empty, Field, Input, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc } from "../lib/rpc.js";
 import { activeRepoId } from "../lib/store.js";
@@ -88,6 +88,14 @@ export default function Surfaces() {
       refetchCatalog();
     } catch (err) { toast(String(err), "danger"); }
     finally { setAdding(false); }
+  };
+
+  const removeRecipe = async (r) => {
+    if (!(await confirm(`Remove ${r.name}?`, "This removes the app from the list. Running copies are not affected.", { danger: true, ok: "Remove" }))) return;
+    try {
+      await rpc("surfaces.remove_recipe", { id: r.id }, { action: true });
+      refetchCatalog();
+    } catch (err) { toast(String(err), "danger"); }
   };
 
   const runtimeLabel = () => {
@@ -190,6 +198,10 @@ export default function Surfaces() {
                                   <Button size="sm" variant="ghost" onClick={() => stop(s().id)}>Stop</Button>
                                 </>
                               )}
+                            </Show>
+                            <Show when={!r.builtin && !liveSurf()}>
+                              <span class="grow" />
+                              <Button size="sm" variant="ghost" title="Remove this app from the list" onClick={() => removeRecipe(r)}><Icon name="trash" size={11} /> Remove</Button>
                             </Show>
                           </div>
                         </div>

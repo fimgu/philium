@@ -2001,6 +2001,25 @@ pub async fn build_context_slate_async(
     build_context_slate_for_model_async(ctx, repo_id, query, budget_tokens, strict, include_global, due_triggers, None).await
 }
 
+/// Retrieval-only features of the slate item at `idx` (see `memory_consolidation::RankFeatures`).
+fn rank_features(item: &Value, idx: usize, query: &str, scope_target: &str) -> crate::memory_consolidation::RankFeatures {
+    let rank_rrf = 1.0 / (RRF_K + (idx as f64) + 1.0);
+    let ret = item["retrieval"].as_str().unwrap_or("");
+    let q_low = query.to_lowercase();
+    crate::memory_consolidation::RankFeatures {
+        bm25_rrf: if matches!(ret, "bm25" | "hybrid_rrf") { rank_rrf } else { 0.0 },
+        dense_rrf: if matches!(ret, "dense" | "hybrid_rrf") { rank_rrf } else { 0.0 },
+        rerank_score: item["rerank_score"].as_f64().unwrap_or(0.0),
+        exact_key_match: item["fact_key"]
+            .as_str()
+            .filter(|k| !k.is_empty() && q_low.contains(&k.to_lowercase()))
+            .map(|_| 1.0)
+            .unwrap_or(0.0),
+        scope_local: if item["scope"].as_str() == Some(scope_target) { 1.0 } else { 0.0 },
+        token_efficiency: 1.0 / (item["tokens"].as_f64().unwrap_or(32.0).max(8.0) / 32.0),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn build_context_slate_for_model_async(
     ctx: &Arc<Ctx>,
@@ -2061,31 +2080,25 @@ pub async fn build_context_slate_for_model_async(
         }
     }
 
-    // Apply trained AgentMemRec learned feature ranker if active (pure retrieval features, zero provenance inflation).
+    // Retrieval features per item, so the panel's helpful/not-helpful feedback trains on exactly
+    // what the learned ranker scores (pure retrieval features, zero provenance inflation).
+    let scope_target = repo_id.map(|r| format!("repo:{r}")).unwrap_or_else(|| "global".into());
+    if let Some(items) = slate["items"].as_array_mut() {
+        for (idx, item) in items.iter_mut().enumerate() {
+            item["rank_features"] = json!(rank_features(item, idx, query, &scope_target));
+        }
+    }
+
+    // Apply trained AgentMemRec learned feature ranker if active.
     if !query.trim().is_empty() {
         let ranker = crate::memory_consolidation::active_ranker(ctx);
         if ranker["active"].as_bool() == Some(true) {
             if let Some(items) = slate["items"].as_array().cloned() {
-                let q_low = query.to_lowercase();
-                let scope_target = repo_id.map(|r| format!("repo:{r}")).unwrap_or_else(|| "global".into());
                 let mut scored: Vec<(f64, usize, Value)> = items
                     .into_iter()
                     .enumerate()
                     .map(|(idx, item)| {
-                        let rank_rrf = 1.0 / (RRF_K + (idx as f64) + 1.0);
-                        let ret = item["retrieval"].as_str().unwrap_or("");
-                        let f = crate::memory_consolidation::RankFeatures {
-                            bm25_rrf: if matches!(ret, "bm25" | "hybrid_rrf") { rank_rrf } else { 0.0 },
-                            dense_rrf: if matches!(ret, "dense" | "hybrid_rrf") { rank_rrf } else { 0.0 },
-                            rerank_score: item["rerank_score"].as_f64().unwrap_or(0.0),
-                            exact_key_match: item["fact_key"]
-                                .as_str()
-                                .filter(|k| !k.is_empty() && q_low.contains(&k.to_lowercase()))
-                                .map(|_| 1.0)
-                                .unwrap_or(0.0),
-                            scope_local: if item["scope"].as_str() == Some(scope_target.as_str()) { 1.0 } else { 0.0 },
-                            token_efficiency: 1.0 / (item["tokens"].as_f64().unwrap_or(32.0).max(8.0) / 32.0),
-                        };
+                        let f = rank_features(&item, idx, query, &scope_target);
                         let s = crate::memory_consolidation::score_with_ranker(&ranker["weights"], &f);
                         (s, idx, item)
                     })

@@ -753,7 +753,15 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                         row["model_ref"].as_str(),
                     )
                     .await
-                    .map(tag_ext)
+                    .map(|mut slate| {
+                        // Ranker training features are for the operator's feedback buttons, not agent context.
+                        for item in slate["items"].as_array_mut().into_iter().flatten() {
+                            if let Some(o) = item.as_object_mut() {
+                                o.remove("rank_features");
+                            }
+                        }
+                        tag_ext(slate)
+                    })
                 }
                 "memory_get" => {
                     let ids: Vec<String> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();

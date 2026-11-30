@@ -141,6 +141,21 @@ export function AgentContext(props) {
     catch (err) { toast(String(err), "danger"); }
   };
 
+  // Helpful / not helpful on injected memories feeds the learned ranker (Memory > Train).
+  const [rated, setRated] = createSignal({});
+  const rate = async (item, helpful) => {
+    try {
+      await rpc("library.ranker_feedback", {
+        scope: scope(),
+        query: "",
+        memory_id: item.id,
+        features: item.rank_features ?? {},
+        helpful,
+      });
+      setRated((r) => ({ ...r, [item.id]: helpful }));
+    } catch (err) { toast(String(err), "danger"); }
+  };
+
   const pct = () => {
     const s = slate();
     return s?.budget_tokens ? Math.min(100, Math.round((s.used_tokens * 100) / s.budget_tokens)) : 0;
@@ -309,6 +324,14 @@ export function AgentContext(props) {
                       <Badge tone={t.tone}>{t.label}</Badge>
                       <Show when={item.fact_key}><span class="mem-key">{item.fact_key}</span></Show>
                       <span class="grow" />
+                      <button type="button" class="icon-btn" classList={{ "card-actions": rated()[item.id] !== true, on: rated()[item.id] === true }}
+                        title="Helpful: rank memories like this higher" aria-pressed={rated()[item.id] === true} onClick={() => rate(item, true)}>
+                        <Icon name="check" size={11} />
+                      </button>
+                      <button type="button" class="icon-btn" classList={{ "card-actions": rated()[item.id] !== false, on: rated()[item.id] === false }}
+                        title="Not helpful here: rank memories like this lower" aria-pressed={rated()[item.id] === false} onClick={() => rate(item, false)}>
+                        <Icon name="x" size={11} />
+                      </button>
                       <button type="button" class="icon-btn card-actions" title="Delete" onClick={() => forget(item.id)}>
                         <Icon name="trash" size={11} />
                       </button>

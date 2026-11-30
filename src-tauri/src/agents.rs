@@ -1515,6 +1515,7 @@ fn bump_plan_revision(ctx: &Ctx, id: &str) {
     let mut st = plan_state(ctx, id);
     st["revision"] = json!(st["revision"].as_i64().unwrap_or(0) + 1);
     let _ = ctx.db.kv_set(&plan_key(id), &st.to_string());
+    ctx.emit("agents:changed", json!({ "id": id, "plan": st }));
 }
 
 /// Enter plan mode, or approve the plan at `revision` and leave it. A stale revision stays locked.
