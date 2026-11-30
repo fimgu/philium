@@ -1015,7 +1015,7 @@ function AgentView(props) {
         </Show>
         <Button size="sm" variant="ghost" title="Remove agent and clean up" onClick={remove}><Icon name="trash" size={12} /></Button>
       </div>
-      <Show when={tab() === "chat" && ((a()?.kv?.requests ?? 0) > 0 || (a()?.kv?.pending_requests ?? 0) > 0)}>
+      <Show when={tab() === "chat" && ((a()?.kv?.requests ?? 0) > 0 || (a()?.kv?.pending_requests ?? 0) > 0 || tps() != null)}>
         <div style={{ padding: "6px 16px 0" }}>
           <KvTelemetryBar kv={a()?.kv} liveTps={tps()} compact />
         </div>

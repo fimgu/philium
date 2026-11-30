@@ -662,7 +662,7 @@ for (const setName of sets) {
               if (cards.length !== 3) return [`expected three browser permission cards, got ${cards.length}`];
               if (!cards[0].innerText.includes("https://example.com/permission-test")) errors.push("browser target URL missing");
               for (const [i, label] of ["Allow once", "Deny", "Allow for session"].entries()) {
-                if (!cards[i].innerText.includes("Browser permission")) errors.push("browser permission title missing");
+                if (!/browser_\w/.test(cards[i].innerText)) errors.push("browser permission title missing");
                 const card = [...document.querySelectorAll(".agent-approvals .perm")][0];
                 const button = [...(card?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === label);
                 if (!button) errors.push(`missing ${label}`);
