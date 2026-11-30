@@ -14,9 +14,9 @@
 .agent-head::-webkit-scrollbar { display: none; }
 .agent-head > * { flex-shrink: 0; }
 .agent-head > .grow { flex-shrink: 1; }
-.agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1; }
-.agent-title-name { font-weight: 600; font-size: var(--fs-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
-.agent-title-state { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-size: var(--fs-s); }
+.agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
+.agent-title-name { font-weight: 600; font-size: var(--fs-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; flex-shrink: 0; }
+.agent-title-state { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-size: var(--fs-s); white-space: nowrap; }
 .agent-title-state .dot { width: 6px; height: 6px; }
 .agent-tabs { display: flex; align-items: stretch; align-self: stretch; gap: 2px; }
 .agent-tabs button { position: relative; border: 0; background: transparent; padding: 0 10px; color: var(--text-faint); font-size: var(--fs-s); cursor: pointer; }

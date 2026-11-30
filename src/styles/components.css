@@ -29,7 +29,7 @@
   padding: 7px 10px; margin-bottom: 2px; border: 0; border-radius: var(--radius-s);
   background: transparent; color: var(--text); cursor: pointer; text-align: left; font-weight: 500;
 }
-.sidebar-new .sidebar-new-icon { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -2px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
+.sidebar-new .sidebar-new-icon { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: -2px; border-radius: 6px; background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .sidebar-new:hover { background: var(--tint-hover); }
 .sidebar-live { display: flex; flex-direction: column; gap: 1px; }
 .sidebar-live-item {

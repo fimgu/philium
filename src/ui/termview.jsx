@@ -24,7 +24,7 @@ const encode = (s) => {
 };
 
 const THEME = {
-  background: "#161719", foreground: "#e3e2df", cursor: "#d9917a", selectionBackground: "#3a3b40",
+  background: "#161719", foreground: "#e3e2df", cursor: "#7fbfc9", selectionBackground: "#3a3b40",
   black: "#1b1f27", brightBlack: "#5c6370", red: "#ef7b7b", brightRed: "#ff9a9a", green: "#8fd19e", brightGreen: "#a8e6b5",
   yellow: "#e8c77a", brightYellow: "#f5d996", blue: "#7fa8ff", brightBlue: "#9dbcff", magenta: "#c79bf2", brightMagenta: "#dab6ff",
   cyan: "#78d0d8", brightCyan: "#9be3ea", white: "#d9dee6", brightWhite: "#ffffff",

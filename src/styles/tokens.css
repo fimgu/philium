@@ -2,7 +2,7 @@
    The sidebar and the page share one graphite plane with a faint speckle.
    Chrome is flat: no bevels, few borders, hierarchy from tone and spacing.
    Fluted glass is reserved for things that float (composer, menus,
-   palette, dialogs). One clay accent, plus secure/strict/danger hues. */
+   palette, dialogs). One cool sea-glass accent, plus secure/strict/danger hues. */
 @font-face { font-family: "PP Mori"; src: url("/fonts/PPMori-Regular.woff2") format("woff2"); font-weight: 100 500; font-style: normal; font-display: swap; }
 @font-face { font-family: "PP Mori"; src: url("/fonts/PPMori-SemiBold.woff2") format("woff2"); font-weight: 600 900; font-style: normal; font-display: swap; }
 
@@ -21,11 +21,11 @@
   --text-dim: #a19f9a;
   --text-faint: #6f6e6a;
 
-  --accent: #d9917a;
-  --accent-hover: #e6a590;
-  --accent-ink: #1b1512;
-  --accent-dim: rgba(217, 145, 122, 0.14);
-  --accent-glow: rgba(217, 145, 122, 0.28);
+  --accent: #7fbfc9;
+  --accent-hover: #98cfd7;
+  --accent-ink: #0f1a1c;
+  --accent-dim: rgba(127, 191, 201, 0.14);
+  --accent-glow: rgba(127, 191, 201, 0.28);
   --secure: #5fcf9f;
   --secure-dim: rgba(95, 207, 159, 0.12);
   --strict: #e2bd67;
@@ -55,8 +55,8 @@
   --shadow-elevated: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
   --font: "PP Mori", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  /* Long-form assistant prose reads in a serif, like Claude's desktop app. */
-  --font-reading: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif;
+  /* Assistant prose uses the UI face: Philium reads as one instrument. */
+  --font-reading: var(--font);
   --mono: "SF Mono", "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   --fs-xs: 11px;
   --fs-s: 12px;
@@ -86,11 +86,11 @@
   --text-dim: #5c5a55;
   --text-faint: #8a877f;
 
-  --accent: #bf5b3e;
-  --accent-hover: #a94e34;
+  --accent: #2c7a86;
+  --accent-hover: #236672;
   --accent-ink: #ffffff;
-  --accent-dim: rgba(191, 91, 62, 0.1);
-  --accent-glow: rgba(191, 91, 62, 0.2);
+  --accent-dim: rgba(44, 122, 134, 0.1);
+  --accent-glow: rgba(44, 122, 134, 0.2);
   --secure: #0f8a5f;
   --secure-dim: rgba(15, 138, 95, 0.1);
   --strict: #9a7208;

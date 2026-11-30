@@ -322,7 +322,7 @@ function App() {
         <div class="brand">
           <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
             <defs>
-              <linearGradient id="bm-ring" x1="0.15" y1="0.1" x2="0.85" y2="0.95"><stop offset="0" stop-color="#f0c2b0" /><stop offset="0.55" stop-color="#d9917a" /><stop offset="1" stop-color="#8f8c86" /></linearGradient>
+              <linearGradient id="bm-ring" x1="0.15" y1="0.1" x2="0.85" y2="0.95"><stop offset="0" stop-color="#c9e6ea" /><stop offset="0.55" stop-color="#7fbfc9" /><stop offset="1" stop-color="#8a8d91" /></linearGradient>
             </defs>
             <circle cx="32" cy="32" r="19" fill="none" stroke="url(#bm-ring)" stroke-width="7" />
             <path d="M32 5V59" stroke="#efece6" stroke-width="6" stroke-linecap="round" />
