@@ -307,6 +307,7 @@ impl Gateway {
             last_input_tokens: Option<u64>,
             last_cached_tokens: Option<u64>,
             guard_alerts: u64,
+            guard_blocked: u64,
             rate_limits: u64,
             errors: u64,
             ttft_sum: u64,
@@ -343,6 +344,9 @@ impl Gateway {
             if s.guard != "pass" {
                 a.guard_alerts += 1;
             }
+            if s.guard == "blocked" {
+                a.guard_blocked += 1;
+            }
             if s.status == Some(429) {
                 a.rate_limits += 1;
             }
@@ -378,6 +382,7 @@ impl Gateway {
                         "last_cached_tokens": a.last_cached_tokens,
                         "last_cache_hit_pct": last_hit_pct,
                         "guard_alerts": a.guard_alerts,
+                        "guard_blocked": a.guard_blocked,
                         "rate_limits": a.rate_limits,
                         "errors": a.errors,
                         "avg_ttft_ms": avg_ttft_ms,

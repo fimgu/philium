@@ -1790,6 +1790,7 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
             "last_cached_tokens": Value::Null,
             "last_cache_hit_pct": Value::Null,
             "guard_alerts": 0,
+            "guard_blocked": 0,
             "rate_limits": 0,
             "errors": 0,
             "avg_ttft_ms": Value::Null,
@@ -1838,11 +1839,20 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
         }
     }
     let guard_alerts = kv["guard_alerts"].as_u64().unwrap_or(0);
-    if guard_alerts > 0 {
+    // A redaction means the guard did its job: the secret was masked and the
+    // request went out. Only a block stops the agent, so only that is loud.
+    let guard_blocked = kv["guard_blocked"].as_u64().unwrap_or(0);
+    if guard_blocked > 0 {
         warnings.push(json!({
             "kind": "guard",
             "severity": "high",
-            "text": format!("Outbound secret guard triggered ({guard_alerts}x)"),
+            "text": format!("Secret guard blocked {guard_blocked} request{}", if guard_blocked == 1 { "" } else { "s" }),
+        }));
+    } else if guard_alerts > 0 {
+        warnings.push(json!({
+            "kind": "guard",
+            "severity": "info",
+            "text": format!("Secret guard masked secrets in {guard_alerts} request{}", if guard_alerts == 1 { "" } else { "s" }),
         }));
     }
     let rl = kv["rate_limits"].as_u64().unwrap_or(0);

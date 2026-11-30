@@ -478,7 +478,7 @@ const stub = (fx, setName, serveOnly = false) => {
         }
         const v = fixtures[a.method];
         if (v !== undefined) return JSON.parse(JSON.stringify(v));
-        if (/\.(list|tabs|names|proposals|ledger|inbox|threads|playbooks|branches|worktrees|models|grants)$|repos_list/.test(a.method)) return [];
+        if (/\.(list|tabs|names|proposals|ledger|inbox|threads|playbooks|branches|worktrees|models|grants|catalog|pending)$|repos_list/.test(a.method)) return [];
         if (/\.(set|save|send|open|navigate|show|hide|close|create|spawn)/.test(a.method)) return {};
         return {};
       }

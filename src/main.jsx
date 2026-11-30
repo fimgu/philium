@@ -358,7 +358,7 @@ function App() {
             <For each={liveSidebarAgents()}>
               {(a) => (
                 <button type="button" class="sidebar-live-item" onClick={() => go("agents", { id: a.id })} title={`${a.name} · ${a.repo_name || a.state}`}>
-                  <span class={`dot ${a.needs ? "warn" : a.state === "running" ? "busy" : a.state === "failed" ? "bad" : "live"}`} />
+                  <span class={`dot ${a.needs ? "warn" : a.state === "running" ? "busy" : a.state === "failed" ? "bad" : "idle"}`} />
                   <span class="grow ellipsis">{a.name}</span>
                   <Show when={a.needs}><span class="needs">Needs you</span></Show>
                 </button>

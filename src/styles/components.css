@@ -194,6 +194,7 @@
 .badge.accent { color: var(--accent); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: none; }
 .dot.live { background: var(--secure); }
+.dot.idle { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-faint); }
 .dot.busy { background: var(--accent); animation: pulse 1.4s infinite; }
 .dot.warn { background: var(--strict); }
 .dot.bad { background: var(--danger); }

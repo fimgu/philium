@@ -101,7 +101,7 @@ names.forEach((name, i) => {
 });
 for (const a of agents) {
   const kids = agents.filter((k) => k.parent_id === a.id);
-  a.children = kids.map((k) => k.id);
+  a.children = kids.map((k) => ({ id: k.id, name: k.name, state: k.state, role: k.role }));
   a.children_count = kids.length;
 }
 for (const r of repos) r.worktree_count = agents.filter((a) => a.repo_id === r.id && a.live).length;

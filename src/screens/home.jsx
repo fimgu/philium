@@ -273,7 +273,7 @@ function GlobalHome() {
             <For each={liveSorted().slice(0, 24)}>
               {(a) => (
                 <button type="button" class={`home-live-row ${a.state}`} onClick={() => go("agents", { id: a.id })}>
-                  <Dot state={a.state === "running" ? "busy" : a.state === "waiting" ? "warn" : a.state === "failed" ? "bad" : "live"} />
+                  <Dot state={a.state === "running" ? "busy" : a.state === "waiting" ? "warn" : a.state === "failed" ? "bad" : "idle"} />
                   <span class="home-live-name">{a.name}</span>
                   <span class="home-live-step ellipsis">{currentStep(a) || a.task_title || "Idle"}</span>
                   <span class="home-live-meta xs faint">{a.repo_name ?? ""}</span>

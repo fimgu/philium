@@ -36,7 +36,7 @@ const STATE = {
   provisioning: ["busy", "Starting"],
   running: ["busy", "Working"],
   waiting: ["warn", "Needs you"],
-  idle: ["live", "Idle"],
+  idle: ["idle", "Idle"],
   stopped: ["", "Stopped"],
   failed: ["bad", "Failed"],
   tearing_down: ["busy", "Cleaning up"],
@@ -1639,7 +1639,7 @@ export default function Agents() {
     return scoped().filter((a) => {
       if (filter() === "live" && !a.live) return false;
       if (filter() === "waiting" && !needsYou(a)) return false;
-      if (filter() === "warnings" && !(a.warnings ?? []).length) return false;
+      if (filter() === "warnings" && !(a.warnings ?? []).some((w) => w.severity !== "info")) return false;
       if (q) {
         const roleText = a.role === "orchestrator" ? "coordinator" : a.role === "reviewer" ? "reviewer" : "agent";
         const hay = `${a.name} ${roleText} ${a.role || ""} ${a.repo_name || ""} ${a.branch || ""} ${a.task_title || ""}`.toLowerCase();
@@ -1679,6 +1679,7 @@ export default function Agents() {
       totalIn += a.kv?.input_tokens || 0;
       totalCached += a.kv?.cached_tokens || 0;
       for (const w of a.warnings ?? []) {
+        if (w.severity === "info") continue;
         warnings++;
         if (w.kind === "clash") clashes++;
         allAlerts.push({ agent: a, warning: w });
@@ -1741,7 +1742,7 @@ export default function Agents() {
               <span>· {telemetry().waiting} need you</span>
             </Show>
             <Show when={telemetry().warnings > 0}>
-              <span class="warn-text">· {telemetry().warnings} warning{telemetry().warnings === 1 ? "" : "s"}</span>
+              <button type="button" class="warn-text link-btn" title="Show agents with warnings" onClick={() => { setViewMode("split"); setFilter("warnings"); }}>· {telemetry().warnings} warning{telemetry().warnings === 1 ? "" : "s"}</button>
             </Show>
           </span>
         </Show>
@@ -1787,27 +1788,11 @@ export default function Agents() {
       </div>}>
 
       <div class="agents-workspace" style={{ display: "flex", "flex-direction": "column", "min-height": "0" }}>
-      <Show when={telemetry().allAlerts.length > 0 || pendingTools().length > 0}>
+      <Show when={pendingTools().length > 0}>
         <div class="fleet-triage-strip" style={{ flex: "none" }}>
-          <Show when={pendingTools().length > 0}>
-            <Button size="sm" busy={batchBusy()} onClick={approveAllWaiting}>
-              Review tool approvals ({pendingTools().length})
-            </Button>
-          </Show>
-          <div class="fleet-triage-alerts">
-            <For each={telemetry().allAlerts.slice(0, 6)}>
-              {({ agent, warning }) => (
-                <button
-                  type="button"
-                  class={`triage-alert-chip sev-${warning.severity}`}
-                  onClick={() => openAgentFocus(agent.id)}
-                  title={warning.text}
-                >
-                  <b>{agent.name}</b>: {warning.text}
-                </button>
-              )}
-            </For>
-          </div>
+          <Button size="sm" busy={batchBusy()} onClick={approveAllWaiting}>
+            Review tool approvals ({pendingTools().length})
+          </Button>
         </div>
       </Show>
 
