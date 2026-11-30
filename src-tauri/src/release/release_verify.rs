@@ -1,5 +1,5 @@
 //! One noninteractive review operation. Neither UI nor CLI delegates to a coordinator.
-use crate::{ctx::Ctx, db::Db, gateway::Gateway, hal, release_intake, workspace};
+use crate::{ctx::Ctx, db::Db, gateway::Gateway, hal, release::release_intake, workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 pub async fn run(ctx: &Ctx, repo: &str, url: &str) -> Result<Value, String> {
@@ -54,7 +54,7 @@ fn finish(
         None => "origin_unconfirmed",
         Some(ok) => {
             let base = if targets.is_empty() || !loopback.is_empty() {
-                crate::release_scope::scoped_result(
+                crate::release::release_scope::scoped_result(
                     &receipt["cases"],
                     &json!(loopback),
                     receipt["deployment_identity"]["state"].as_str().unwrap_or(""),
@@ -63,7 +63,7 @@ fn finish(
                 )
             } else {
                 // Command targets stand in for the loopback lane: judge the local contracts alone.
-                crate::release_scope::scoped_result(&receipt["cases"], &json!([{"state":"pass"}]), "match", "match", ok)
+                crate::release::release_scope::scoped_result(&receipt["cases"], &json!([{"state":"pass"}]), "match", "match", ok)
             };
             with_targets(base, &targets, &receipt["live_cases"])
         }

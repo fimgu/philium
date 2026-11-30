@@ -127,11 +127,11 @@ pub(crate) async fn pr(dir: &Path, base: &str, title: &str, body: &str, expected
     if origin != expected_origin {
         return Err("The branch remote does not match the GitHub repository selected for this PR.".into());
     }
-    let token = crate::release_intake::github_write_token(&origin, expected_login).await?;
+    let token = crate::release::release_intake::github_write_token(&origin, expected_login).await?;
     let endpoint = format!("repos/{origin}/pulls");
     let owner = origin.split('/').next().ok_or("Invalid GitHub repository")?;
     let filter = format!("head={owner}:{head}");
-    use crate::release_intake::run_github;
+    use crate::release::release_intake::run_github;
     let existing = run_github(&["api", "--method", "GET", &endpoint, "-f", "state=open", "-f", &filter], None, Some(&token), TIMEOUT.as_secs()).await?;
     let existing: Vec<Value> = serde_json::from_str(&existing).map_err(|_| "Invalid GitHub response")?;
     if let Some(pr) = existing.first() {
@@ -144,7 +144,7 @@ pub(crate) async fn pr(dir: &Path, base: &str, title: &str, body: &str, expected
 }
 
 pub(crate) fn pr_target(dir: &Path) -> Result<(String, String), String> {
-    use crate::release_intake::origin_of;
+    use crate::release::release_intake::origin_of;
     let head = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .map_err(|_| "Not on a branch.".to_string())?;
     let remote = remote_for(dir, &head)?;

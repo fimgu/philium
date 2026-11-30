@@ -1073,7 +1073,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                 let mut state = crate::publish::state(path)?;
                 match crate::publish::pr_target(path) {
                     Ok((_, origin)) => {
-                        state["github_login"] = json!(crate::release_intake::selected_login(&origin));
+                        state["github_login"] = json!(crate::release::release_intake::selected_login(&origin));
                         state["github_origin"] = json!(origin);
                     }
                     Err(error) => state["github_error"] = json!(error),
@@ -1275,18 +1275,18 @@ async fn github_pr_json(origin: &str, token: &str, args: &[&str], secs: u64, fak
     let repo = format!("github.com/{origin}");
     let args = [args, &["--repo", &repo]].concat();
     let out = match fake {
-        Some(exe) => crate::release_intake::run_github_at(exe, &args, None, Some(token), secs).await?,
-        None => crate::release_intake::run_github(&args, None, Some(token), secs).await?,
+        Some(exe) => crate::release::release_intake::run_github_at(exe, &args, None, Some(token), secs).await?,
+        None => crate::release::release_intake::run_github(&args, None, Some(token), secs).await?,
     };
     serde_json::from_str(&out).map_err(|_| "Invalid GitHub pull request response".into())
 }
 
 pub(crate) async fn github_prs(remote: &str) -> Value {
-    if crate::release_intake::fixture_origin().is_some() {
+    if crate::release::release_intake::fixture_origin().is_some() {
         return empty_prs();
     }
-    let Ok(origin) = crate::release_intake::origin_of(remote) else { return empty_prs() };
-    let Ok(token) = crate::release_intake::github_cli_read_token(&origin).await else { return empty_prs() };
+    let Ok(origin) = crate::release::release_intake::origin_of(remote) else { return empty_prs() };
+    let Ok(token) = crate::release::release_intake::github_cli_read_token(&origin).await else { return empty_prs() };
     github_prs_as(&origin, &token, None).await
 }
 
@@ -1329,8 +1329,8 @@ async fn github_prs_as(origin: &str, token: &str, fake: Option<&str>) -> Value {
 /// Detailed PR lookup scoped to the registered repository, not the worktree's gh defaults.
 pub(crate) async fn github_pr_view(ctx: &Ctx, repo_id: &str, pr_number: u64) -> Result<Value, String> {
     let row = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo_id])?.pop().ok_or("Unknown repository")?;
-    let origin = crate::release_intake::origin_of(row["remote_url"].as_str().unwrap_or(""))?;
-    let token = crate::release_intake::github_cli_read_token(&origin).await?;
+    let origin = crate::release::release_intake::origin_of(row["remote_url"].as_str().unwrap_or(""))?;
+    let token = crate::release::release_intake::github_cli_read_token(&origin).await?;
     github_pr_view_as(&origin, &token, pr_number, None).await
 }
 

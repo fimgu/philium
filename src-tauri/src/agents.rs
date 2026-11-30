@@ -800,8 +800,8 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     {
         // Pass the repository's selected GitHub account username (not a token) so the Philium `gh`
         // shim uses that account automatically without leaking secrets into env or requiring `gh auth switch`.
-        if let Ok(origin) = crate::release_intake::origin_of(&remote_url) {
-            if let Some(login) = crate::release_intake::selected_login(&origin) {
+        if let Ok(origin) = crate::release::release_intake::origin_of(&remote_url) {
+            if let Some(login) = crate::release::release_intake::selected_login(&origin) {
                 env.push(("PHILIUM_GH_USER".into(), login));
             }
         }

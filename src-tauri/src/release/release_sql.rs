@@ -2,7 +2,7 @@
 use crate::{
     ctx::Ctx,
     db::now,
-    release_intake::{graph, local_git},
+    release::release_intake::{graph, local_git},
 };
 use rusqlite::{
     hooks::{AuthAction as A, AuthContext, Authorization as Z},
@@ -38,7 +38,7 @@ fn safe_path(p: &str, ext: &str) -> bool {
         })
 }
 fn spec(raw: &str) -> Result<Value, String> {
-    let v = crate::release_document::strict_value(raw).ok_or("Invalid or ambiguous driver JSON")?;
+    let v = crate::release::release_document::strict_value(raw).ok_or("Invalid or ambiguous driver JSON")?;
     if !v["schema"].is_null() && !v["schema"].as_str().is_some_and(|p| safe_path(p, ".sql")) {
         return Err("Invalid SQL schema path".into());
     }
@@ -86,7 +86,7 @@ fn spec(raw: &str) -> Result<Value, String> {
                 || !seen.insert(id)
                 || !c["path"]
                     .as_str()
-                    .is_some_and(crate::release_http::valid_path)
+                    .is_some_and(crate::release::release_http::valid_path)
                 || !c["pointer"].is_string()
                 || c.get("expect").is_none()
             {
@@ -95,7 +95,7 @@ fn spec(raw: &str) -> Result<Value, String> {
         }
     }
     let mut ids: BTreeSet<String> = seen.into_iter().map(str::to_owned).collect();
-    crate::release_command::validate(&v, &mut ids)?;
+    crate::release::release_command::validate(&v, &mut ids)?;
     Ok(v)
 }
 /// Checks kept by Philium itself rather than in a registered checkout.
@@ -162,7 +162,7 @@ fn preview(v: &Value) -> Value {
     if v["cases"].as_array().into_iter().flatten().any(|c| c["document"].is_null()) {
         files.extend(v["schema"].as_str().map(str::to_owned));
     }
-    json!({"cases":cases,"live_cases":live,"targets":targets,"programs":crate::release_command::programs(v),"release_records":v["release_records"]==true,"files":files})
+    json!({"cases":cases,"live_cases":live,"targets":targets,"programs":crate::release::release_command::programs(v),"release_records":v["release_records"]==true,"files":files})
 }
 fn observe(schema: &str, c: &Value) -> Option<String> {
     let mut db = Connection::open_in_memory().ok()?;
@@ -296,7 +296,7 @@ async fn run_one(path: &Path, oid: &str, v: &Value) -> Option<Value> {
             let mut attempts = vec![];
             for _ in 0..2 {
                 // Committed documents may be as large as the document reader accepts.
-                let s = crate::release_intake::local_git_limited(
+                let s = crate::release::release_intake::local_git_limited(
                     path,
                     &["cat-file", "blob", &format!("{oid}:{p}")],
                     true,
@@ -304,7 +304,7 @@ async fn run_one(path: &Path, oid: &str, v: &Value) -> Option<Value> {
                 )
                 .await
                 .ok();
-                attempts.push(s.and_then(|d| crate::release_document::observe(&d, c)));
+                attempts.push(s.and_then(|d| crate::release::release_document::observe(&d, c)));
             }
             out.push(json!(attempts));
         } else {
@@ -505,9 +505,9 @@ pub async fn call(
         // Client programs the contract's command checks run. The person says where each one is.
         let mut enrolled = vec![];
         let entered = a["programs"].as_object().cloned().unwrap_or_default();
-        for name in crate::release_command::programs(&v) {
+        for name in crate::release::release_command::programs(&v) {
             let given = entered.get(&name).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("These checks run the {name} client. Enter the absolute path of that program."))?;
-            enrolled.push((name.clone(), crate::release_command::enroll_path(&name, given, &[p, path])?));
+            enrolled.push((name.clone(), crate::release::release_command::enroll_path(&name, given, &[p, path])?));
         }
         let port = if a["stage_port"].is_null() {
             0
@@ -602,7 +602,7 @@ pub async fn call(
             {
                 return None;
             }
-            let bytes = crate::release_intake::local_git_output(
+            let bytes = crate::release::release_intake::local_git_output(
                 dp,
                 &[
                     "cat-file",
@@ -616,7 +616,7 @@ pub async fn call(
             if bytes.len() > 32768 {
                 return None;
             }
-            let att = crate::release_document::strict_value(&bytes)?;
+            let att = crate::release::release_document::strict_value(&bytes)?;
             if att["driver_pin"] != pin
                 || att["origin"] != o
                 || att["pr"] != r["pr"]
@@ -637,7 +637,7 @@ pub async fn call(
                         status[id] = json!("invalid");
                         continue;
                     };
-                    let Some(bytes) = crate::release_intake::local_git_output(
+                    let Some(bytes) = crate::release::release_intake::local_git_output(
                         dp,
                         &["cat-file", "blob", &format!("{rev}:{p}")],
                         true,
@@ -656,7 +656,7 @@ pub async fn call(
                         status[id] = json!("altered");
                         continue;
                     }
-                    let Some(e) = crate::release_document::strict_value(&bytes) else {
+                    let Some(e) = crate::release::release_document::strict_value(&bytes) else {
                         status[id] = json!("invalid");
                         continue;
                     };
@@ -705,7 +705,7 @@ pub async fn call(
         crate::environments::call("profiles", json!({})).await,
     )?;
     let mut obs = BTreeMap::new();
-    let membership = crate::release_members::call(ctx, repo, o, path, seq, false).await?;
+    let membership = crate::release::release_members::call(ctx, repo, o, path, seq, false).await?;
     let children = membership["landed"]
         .as_array()
         .into_iter()
@@ -787,9 +787,9 @@ pub async fn call(
             if provenance["state"] == "match" {
                 for _ in 0..2 {
                     observations.push(
-                        crate::release_http::sample(port, endpoint, head, hash)
+                        crate::release::release_http::sample(port, endpoint, head, hash)
                             .await
-                            .and_then(|body| crate::release_document::observe(&body, c)),
+                            .and_then(|body| crate::release::release_document::observe(&body, c)),
                     );
                 }
             }
@@ -820,11 +820,11 @@ pub async fn call(
                 return json!({"state":"absent","count":0});
             }
             let out = match program(ident["program"].as_str().unwrap_or("")) {
-                Some(path) => crate::release_command::run(&path, &argv(&ident), &home).await,
+                Some(path) => crate::release::release_command::run(&path, &argv(&ident), &home).await,
                 None => None,
             };
-            let report = out.map(|o| crate::release_command::identity_report(&o, &ident, now())).unwrap_or_else(|| json!({}));
-            crate::release_stage::assess(head, &expected_artifact, &report, now())
+            let report = out.map(|o| crate::release::release_command::identity_report(&o, &ident, now())).unwrap_or_else(|| json!({}));
+            crate::release::release_stage::assess(head, &expected_artifact, &report, now())
         };
         let before = identify().await;
         for c in t["cases"].as_array().into_iter().flatten() {
@@ -834,7 +834,7 @@ pub async fn call(
             if before["state"] == "match" || before["state"] == "absent" {
                 if let Some(path) = program(c["program"].as_str().unwrap_or("")) {
                     for _ in 0..2 {
-                        observations.push(crate::release_command::run(&path, &argv(c), &home).await.and_then(|o| crate::release_command::judge(&o, c)));
+                        observations.push(crate::release::release_command::run(&path, &argv(c), &home).await.and_then(|o| crate::release::release_command::judge(&o, c)));
                     }
                 }
             }
@@ -870,7 +870,7 @@ pub async fn call(
     report["evidence_status"] = evidence_status;
     report["release_record_pin"] = record_pin;
     report["verified_evidence"] = verified_evidence;
-    report["review_scope_verified"] = json!(crate::release_verify::reviewed(
+    report["review_scope_verified"] = json!(crate::release::release_verify::reviewed(
         &v["release_review"],
         &json!({"pr":r["pr"],"base":base,"head":head}),
         &report
@@ -908,7 +908,7 @@ pub(crate) async fn stage_probe(port: Option<u16>, head: &str, digest: &str) -> 
             }
             buf.extend_from_slice(&chunk);
         }
-        crate::release_document::strict_value(std::str::from_utf8(&buf).ok()?)
+        crate::release::release_document::strict_value(std::str::from_utf8(&buf).ok()?)
             .filter(Value::is_object)
     }
     .await
@@ -919,7 +919,7 @@ pub(crate) async fn stage_probe(port: Option<u16>, head: &str, digest: &str) -> 
             Value::Null
         }
     });
-    crate::release_stage::assess(head, digest, &observed, now())
+    crate::release::release_stage::assess(head, digest, &observed, now())
 }
 
 #[cfg(test)]

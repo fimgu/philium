@@ -132,7 +132,7 @@ pub async fn ensure_commits(dir: &Path, origin: &str, pr: i64, shas: &[&str]) ->
         return Ok(());
     }
     let mut env = vec![];
-    if let Some(token) = crate::release_intake::origin_bearer(origin).await? {
+    if let Some(token) = crate::release::release_intake::origin_bearer(origin).await? {
         use base64::Engine;
         let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
         env = vec![("GIT_CONFIG_COUNT", "1".to_string()), ("GIT_CONFIG_KEY_0", "http.extraHeader".to_string()), ("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {basic}"))];
@@ -156,7 +156,7 @@ pub async fn ensure_commits(dir: &Path, origin: &str, pr: i64, shas: &[&str]) ->
 
 fn checkout_and_origin(ctx: &Ctx, repo_id: &str) -> Result<(PathBuf, String), String> {
     let r = ctx.db.query("SELECT remote_url,path FROM repos WHERE id=?", [repo_id])?.pop().ok_or("Unknown checkout")?;
-    let origin = crate::release_intake::origin_of(r["remote_url"].as_str().unwrap_or(""))?;
+    let origin = crate::release::release_intake::origin_of(r["remote_url"].as_str().unwrap_or(""))?;
     Ok((PathBuf::from(r["path"].as_str().ok_or("Checkout unavailable")?), origin))
 }
 
@@ -421,7 +421,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
             continue;
         }
         // The checkout this origin belongs to, and the Review lookup that names this head.
-        let Some(repo_id) = ctx.db.query("SELECT id, remote_url FROM repos", [])?.into_iter().find(|x| crate::release_intake::origin_of(x["remote_url"].as_str().unwrap_or("")).ok().as_deref() == Some(origin.as_str())).and_then(|x| x["id"].as_str().map(str::to_string)) else { continue };
+        let Some(repo_id) = ctx.db.query("SELECT id, remote_url FROM repos", [])?.into_iter().find(|x| crate::release::release_intake::origin_of(x["remote_url"].as_str().unwrap_or("")).ok().as_deref() == Some(origin.as_str())).and_then(|x| x["id"].as_str().map(str::to_string)) else { continue };
         if !seen.insert(repo_id.clone()) {
             continue;
         }

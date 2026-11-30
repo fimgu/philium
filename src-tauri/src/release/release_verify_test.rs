@@ -141,7 +141,7 @@ async fn reviewed_disposable_change() {
     let args = json!({"repo_id":repo,"generation":first["generation"]});
     call("members", args.clone()).await.unwrap();
     let graph = call("graph", args.clone()).await.unwrap();
-    let membership = crate::release_members::save(
+    let membership = crate::release::release_members::save(
         &ctx,
         &first,
         first["generation"].as_i64().unwrap(),

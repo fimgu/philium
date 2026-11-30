@@ -383,7 +383,7 @@ async fn release_graph_fixture(
         let merged = node("integration", &[&direct, &child], &bad)?;
         let url = "https://github.com/philium-fixture/offline/pull/1";
         for h in [&direct, &merged] {
-            crate::release_intake::record(
+            crate::release::release_intake::record(
                 &app.ctx.db,
                 repo,
                 "philium-fixture/offline",
@@ -471,7 +471,7 @@ async fn release_graph_fixture(
         )?;
         workspace::git(path, &["branch", "fixture-fixed", &fixed])?;
         for h in [oid("merged")?, fixed] {
-            let gen = crate::release_intake::record(
+            let gen = crate::release::release_intake::record(
                 &app.ctx.db,
                 repo,
                 "philium-fixture/offline",
@@ -496,7 +496,7 @@ async fn release_graph_fixture(
             for (pr, pin) in [(30, outer.as_str()), (31, inner)] {
                 fixture[pin] = json!([{"merged":true,"merge":pin,"number":pr}]);
             }
-            let m = crate::release_members::save(
+            let m = crate::release::release_members::save(
                 &app.ctx,
                 &json!({"pr":2,"head":h}),
                 gen["generation"].as_i64().ok_or("Missing generation")?,
@@ -620,7 +620,7 @@ async fn deployment_fixture() -> Result<(), String> {
         };
         let (served, state) = tokio::join!(
             tokio::time::timeout(std::time::Duration::from_secs(4), serve),
-            crate::release_sql::stage_probe(Some(port), &head, &digest)
+            crate::release::release_sql::stage_probe(Some(port), &head, &digest)
         );
         if !matches!(served, Ok(Some(()))) || state["state"] != expected {
             return Err(format!(

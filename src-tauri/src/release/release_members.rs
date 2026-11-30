@@ -1,4 +1,4 @@
-use crate::{ctx::Ctx, release_intake::graph};
+use crate::{ctx::Ctx, release::release_intake::graph};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -7,7 +7,7 @@ const SCHEMA:&str="CREATE TABLE IF NOT EXISTS release_membership(seq INTEGER PRI
 static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn lookup(o: &str, ids: &[&Value]) -> Result<Value, String> {
     let (owner, name) = o.split_once('/').ok_or("Missing repository identity")?;
-    if crate::release_intake::fixture_origin().is_some() {
+    if crate::release::release_intake::fixture_origin().is_some() {
         return Err("Stand-in origin has no graph reader".into());
     }
     let mut body = String::new();
@@ -185,7 +185,7 @@ pub async fn call(
                     let Some(oid) = item["oid"].as_str() else {
                         continue;
                     };
-                    let Some(v) = crate::release_intake::github_public(&format!(
+                    let Some(v) = crate::release::release_intake::github_public(&format!(
                         "{o}/commits/{oid}/pulls?per_page=32"
                     ))
                     .await
@@ -221,7 +221,7 @@ pub(crate) fn save(
     commits: &Value,
     associations: &Value,
 ) -> Result<Value, String> {
-    let mut report = crate::release_composition::verified_range(
+    let mut report = crate::release::release_composition::verified_range(
         r["pr"].as_i64().ok_or("Invalid PR")?,
         commits,
         &associations,

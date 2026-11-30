@@ -51,7 +51,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         }
     }
     ctx.db.with(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS task_events(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,actor TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS mail_reads(message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,agent TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(message_id,agent)); UPDATE tasks SET status='open' WHERE status='todo';"))?;
-    crate::review_run::tidy(ctx)?;
+    crate::release::review_run::tidy(ctx)?;
     // No agent process survives a restart. Their claims reopen now instead of looking owned
     // until a lease runs out; the assignment stays, so the board still shows whose work it was.
     for t in ctx.db.query("SELECT id,owner FROM tasks WHERE status='claimed' AND owner_agent_id IS NOT NULL", [])? {

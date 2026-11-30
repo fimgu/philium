@@ -550,7 +550,7 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
         return match ctx.db.query("SELECT d.summary FROM release_decisions d JOIN release_refs r ON r.seq=d.seq WHERE d.repo=? AND r.repo=d.repo AND r.origin=? AND d.seq=?",params![repo,o,seq])?.pop(){Some(v)=>serde_json::from_str(v["summary"].as_str().unwrap_or("")).map_err(|_|"Invalid saved decision".into()),None=>Ok(Value::Null)};
     }
     if matches!(method, "members" | "discover_members") {
-        return crate::release_members::call(
+        return crate::release::release_members::call(
             ctx,
             &repo,
             &o,
@@ -561,7 +561,7 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
         .await;
     }
     if method.starts_with("sql_") {
-        return crate::release_sql::call(
+        return crate::release::release_sql::call(
             ctx,
             method,
             &a,
@@ -598,7 +598,7 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
     let rows=ctx.db.query("SELECT pr,base,head FROM release_refs WHERE repo=? AND origin=? AND seq=?",params![repo,o,seq])?;
     let row=rows.first().ok_or("Generation does not belong to this checkout")?;
     let pr=row["pr"].as_i64().ok_or("Invalid pull request")?;
-    if method=="review_items"{let mut v=crate::review_run::items(ctx,&repo,pr,seq)?;v["lead"]=lead(ctx,"review",&repo);return Ok(v);}
+    if method=="review_items"{let mut v=crate::release::review_run::items(ctx,&repo,pr,seq)?;v["lead"]=lead(ctx,"review",&repo);return Ok(v);}
     let (base,head)=(row["base"].as_str().ok_or("Invalid base")?,row["head"].as_str().ok_or("Invalid head")?);
     let mut facts:Vec<String>=Vec::new();
     if let Ok(m)=Box::pin(call(ctx,"members",a.clone())).await{
@@ -619,8 +619,8 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
     // A new run gets a new lead. The one before is returned so Review can tidy up one that never started.
     let previous=lead(ctx,"review",&repo);
     ctx.db.kv_set(&lead_key("review",&repo),"")?;
-    crate::review_run::start(ctx,&repo,pr,seq)?;
-    Ok(json!({"pr":pr,"head":head,"previous_lead":previous,"brief":crate::review_run::brief(pr,base,head,&facts.join(" "))}))
+    crate::release::review_run::start(ctx,&repo,pr,seq)?;
+    Ok(json!({"pr":pr,"head":head,"previous_lead":previous,"brief":crate::release::review_run::brief(pr,base,head,&facts.join(" "))}))
  },
  // Which landed pull requests change a file that a pinned check reads. It informs: a pull
  // request no check touches is named, and the verdict is not changed by it.

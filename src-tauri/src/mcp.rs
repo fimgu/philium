@@ -686,17 +686,17 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             }
             crate::library::skill_get(ctx, requested)
         }
-        "review_plan" => crate::review_run::plan(ctx, &me, &row, &a["items"]),
-        "review_result" => crate::review_run::result(ctx, agent, &me, &row, arg(&a, "task_id")?, arg(&a, "result")?, a["severity"].as_i64().or_else(|| a["severity"].as_str().and_then(|s| s.trim().trim_start_matches(['P', 'p']).parse().ok())), a["origin"].as_str(), arg(&a, "evidence")?),
-        "review_report" => crate::review_run::report(ctx, &me, &row, arg(&a, "markdown")?),
-        "pr_checklist" => crate::pr_review::pr_checklist(ctx, &row),
-        "pr_checklist_add" => crate::pr_review::pr_checklist_add(ctx, &row, &a["items"]),
-        "pr_item_result" => crate::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
-        "pr_item_verify" => crate::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
-        "pr_review_submit" => crate::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
+        "review_plan" => crate::release::review_run::plan(ctx, &me, &row, &a["items"]),
+        "review_result" => crate::release::review_run::result(ctx, agent, &me, &row, arg(&a, "task_id")?, arg(&a, "result")?, a["severity"].as_i64().or_else(|| a["severity"].as_str().and_then(|s| s.trim().trim_start_matches(['P', 'p']).parse().ok())), a["origin"].as_str(), arg(&a, "evidence")?),
+        "review_report" => crate::release::review_run::report(ctx, &me, &row, arg(&a, "markdown")?),
+        "pr_checklist" => crate::release::pr_review::pr_checklist(ctx, &row),
+        "pr_checklist_add" => crate::release::pr_review::pr_checklist_add(ctx, &row, &a["items"]),
+        "pr_item_result" => crate::release::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
+        "pr_item_verify" => crate::release::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
+        "pr_review_submit" => crate::release::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
         "checks_propose" => {
             let repo = row["repo_id"].as_str().filter(|id| !id.is_empty()).ok_or("Release checks belong to a registered checkout")?;
-            crate::release_sql::propose(ctx, repo, &me, &a["contracts"])
+            crate::release::release_sql::propose(ctx, repo, &me, &a["contracts"])
         }
         "memory_search" | "memory_get" | "memory_slate" | "memory_save" | "memory_as_of" | "memory_procedures" | "working_note_get" | "working_note_set" | "session_search" => {
             // Personal memory and past sessions never go to agents on untrusted (Strict) providers.

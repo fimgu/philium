@@ -298,7 +298,7 @@ pub async fn run(path: &str, args: &[String], home: &Path) -> Option<Vec<u8>> {
 /// `pass:<hash>` or `mismatch:<hash>` for one observed output, the same shape other lanes use.
 pub fn judge(output: &[u8], case: &Value) -> Option<String> {
     if case["pointer"].is_string() {
-        return crate::release_document::observe(std::str::from_utf8(output).ok()?, case);
+        return crate::release::release_document::observe(std::str::from_utf8(output).ok()?, case);
     }
     let text = clean(output);
     let passed = match case["expect_text"].as_str() {
@@ -332,7 +332,7 @@ fn token(value: &Value, hex: usize, prefix: &str) -> Option<String> {
 
 /// Turn the identity command's JSON into the deployment report every observer uses.
 pub fn identity_report(output: &[u8], ident: &Value, now_ms: i64) -> Value {
-    let Some(root) = std::str::from_utf8(output).ok().and_then(crate::release_document::strict_value) else {
+    let Some(root) = std::str::from_utf8(output).ok().and_then(crate::release::release_document::strict_value) else {
         return json!({});
     };
     let items: Vec<&Value> = match ident["replicas"].as_str() {
@@ -453,7 +453,7 @@ mod tests {
         let pod = |r: &str, d: &str, ready: bool| json!({"metadata":{"annotations":{"rev":r}},"status":{"containerStatuses":[{"imageID":format!("docker.io/library/app@sha256:{d}"),"ready":ready}]}});
         let out = json!({"items":[pod(&rev, &dig, true), pod(&rev, &dig, true)]}).to_string();
         let report = identity_report(out.as_bytes(), &ident, 1000);
-        let state = |v: &Value| crate::release_stage::assess(&rev, &format!("sha256:{dig}"), v, 1000)["state"].clone();
+        let state = |v: &Value| crate::release::release_stage::assess(&rev, &format!("sha256:{dig}"), v, 1000)["state"].clone();
         assert_eq!(state(&report), "match");
         let other = json!({"items":[pod(&rev, &dig, true), pod(&"c".repeat(40), &dig, true)]}).to_string();
         assert_eq!(state(&identity_report(other.as_bytes(), &ident, 1000)), "mixed");
