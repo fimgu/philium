@@ -53,6 +53,8 @@ test('Conversation Markdown DOM, streaming, unsafe content and clipboard matrix'
         ...(done ? [{ type: 'assistant.completed', seq: 5 }] : [])
       ]), { text, done });
       await page.waitForSelector('.assistant-markdown');
+      // Live replies render on the next animation frame, so let it paint before asserting.
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     };
     const markdown = '# Title\n\n**bold** and *em* and `inline`\n\n- one\n- two\n- [x] done\n\n~~removed~~\n\n> quote\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```js\nconst x = "<b>";\n\n```\n\n[good](https://example.com)';
     await set(markdown);
@@ -63,7 +65,7 @@ test('Conversation Markdown DOM, streaming, unsafe content and clipboard matrix'
     assert.equal(await page.$eval('.assistant-markdown input', el => el.checked && el.disabled), true);
     assert.equal(await page.$$eval('.assistant-markdown li', els => els.at(-1).textContent), 'done');
     if (process.env.MARKDOWN_SCREENSHOT) await page.screenshot({ path: process.env.MARKDOWN_SCREENSHOT, fullPage: true });
-    assert.equal(await page.$eval('.msg.user', el => el.textContent), '**literal user** <img src=x>');
+    assert.equal(await page.$eval('.msg.user .user-msg-text', el => el.textContent), '**literal user** <img src=x>');
     assert.equal(await page.$('.msg.user strong'), null);
     await page.click('.conv-tool .row');
     assert.equal(await page.$('.conv-tool strong'), null);
@@ -181,14 +183,15 @@ test('Conversation Markdown DOM, streaming, unsafe content and clipboard matrix'
     await page.evaluate(() => { delete window.isTauri; delete window.__TAURI_INTERNALS__; });
     assert.deepEqual(errors, []);
     await set('# Long history\n\n' + 'Paragraph in restored history.\n\n'.repeat(80) + '~~~js\nconst value = 1;\n~~~');
-    await page.evaluate(() => { const conv = document.querySelector('.conv'); conv.style.height = '300px'; conv.style.flex = 'none'; conv.scrollTop = conv.scrollHeight; });
+    await page.evaluate(() => { const conv = document.querySelector('.conv'); conv.style.height = '300px'; conv.style.flex = 'none'; conv.scrollTop = 0; });
     assert.equal(await page.evaluate(() => {
-      const conv = document.querySelector('.conv').getBoundingClientRect();
+      const conv = document.querySelector('.conv-shell').getBoundingClientRect();
       const controls = document.querySelector('.conversation-view-control').getBoundingClientRect();
       return controls.top >= conv.top && controls.bottom <= conv.bottom;
     }), true, 'view switch stays visible at bottom of long history');
     assert.match(await page.$eval('.assistant-markdown code', el => getComputedStyle(el).fontFamily), /monospace|Menlo/);
-    await page.evaluate(() => { const conv = document.querySelector('.conv'); conv.scrollTop = 0; conv.dispatchEvent(new Event('scroll')); });
+    // The conversation is column-reverse: 0 is the newest message, negative scrolls back in history.
+    await page.evaluate(() => { const conv = document.querySelector('.conv'); conv.scrollTop = -conv.scrollHeight; conv.dispatchEvent(new Event('scroll')); });
     await page.waitForSelector('.conv-jump');
     assert.match(await page.$eval('.conv-jump', el => el.textContent), /Jump to latest/);
     await page.click('.conv-jump');
