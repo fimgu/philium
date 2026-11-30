@@ -5,7 +5,7 @@ const isConversationView = (value) => value === "conversation" || value === "ter
 
 /** Storage is optional: private browsing, SSR and quota failures retain an in-memory preference. */
 export function createConversationView(storage = () => globalThis.window?.localStorage) {
-  let initial = "terminal";
+  let initial = "conversation";
   try {
     const saved = storage()?.getItem(CONVERSATION_VIEW_KEY);
     if (isConversationView(saved)) initial = saved;
