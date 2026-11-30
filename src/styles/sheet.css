@@ -62,7 +62,7 @@
 /* Number tiles at the top of a sheet. */
 .sheet .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .sheet .tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 3px; box-shadow: var(--shadow); }
-.sheet .tile .label { font-size: var(--fs-xs); color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.06em; }
+.sheet .tile .label { font-size: var(--fs-xs); color: var(--text-faint); }
 .sheet .tile .value { font-size: 22px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .sheet .tile .value.words { font-size: var(--fs); font-weight: 500; letter-spacing: 0; }
 
@@ -97,7 +97,7 @@
 .sheet form:has(input[type="url"]) { align-items: flex-end; }
 .sheet p[data-fallback], .sheet p[data-generation] { max-width: none; }
 .sheet [aria-label="Checks confirmation"] { font-size: var(--fs-xs); color: var(--text-faint); margin: 2px 0 8px; }
-.sheet .why { font-size: var(--fs-xs); color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.06em; margin: 12px 0 2px; }
+.sheet .why { font-size: var(--fs-xs); color: var(--text-faint); margin: 12px 0 2px; }
 
 .sheet .informs { margin-left: 8px; padding: 0 6px; border-radius: 8px; font-size: 10px; font-weight: 500; color: var(--text-faint); border: 1px solid var(--line-strong); vertical-align: 1px; }
 .sheet tr[data-informs="yes"] th { color: var(--text-dim); }

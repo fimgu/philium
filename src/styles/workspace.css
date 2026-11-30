@@ -66,7 +66,7 @@
 .wt-pills { display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
 .wt-main .ws-path { font-size: var(--fs-xs); color: var(--text-faint); }
 .wt-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.br-group { display: flex; justify-content: space-between; align-items: center; height: 100%; padding: 0 12px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); background: var(--bg-sunken); border-bottom: 1px solid var(--line); }
+.br-group { display: flex; justify-content: space-between; align-items: center; height: 100%; padding: 0 12px; font-size: var(--fs-xs); color: var(--text-faint); background: var(--bg-sunken); border-bottom: 1px solid var(--line); }
 .br-row { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 12px; border-bottom: 1px solid var(--line); color: var(--text-dim); }
 .br-row code { color: var(--text); }
 .br-meta { min-width: 52px; text-align: right; }

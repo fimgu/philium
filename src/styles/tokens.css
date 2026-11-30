@@ -75,6 +75,7 @@
   --bg: #faf9f6;
   --bg-raised: #f5f4f0;
   --bg-sunken: #f0efea;
+  --speckle: url("/textures/speckle-light.svg");
   --surface: #ffffff;
   --surface-hover: #f3f2ee;
   --surface-active: #ebe9e4;
