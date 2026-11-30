@@ -629,7 +629,7 @@ export function Conversation(props) {
                             <Button size="sm" variant="ghost" onClick={() => props.onDeny?.(it().id)}>Deny</Button>
                             <Button size="sm" onClick={() => props.onApprove?.(it().id, "session")}>Allow for session</Button>
                             <Show when={props.onAlwaysAllowSession}>
-                              <Button size="sm" onClick={() => props.onAlwaysAllowSession?.(it().id)}>Always allow for this session</Button>
+                              <Button size="sm" onClick={() => props.onAlwaysAllowSession?.(it().id)}>Allow all this session</Button>
                             </Show>
                             <Button size="sm" variant="primary" onClick={() => props.onApprove?.(it().id, "once")}>Allow once</Button>
                           </div>

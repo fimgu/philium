@@ -124,9 +124,10 @@ function GlobalHome() {
   const showSetup = () => !hideSetup() && setupRaw.state === "ready" && setupVisible(setupRows());
 
   return (
-    <Page title="Home" actions={<Button variant="primary" onClick={() => setSpawn(true)}><Icon name="plus" size={12} /> New agent</Button>}>
+    <Page title="Home" headerClass="home-head">
+      <div class="home">
+      <h2 class="home-greeting">What should we work on?</h2>
       <form class="home-launch" onSubmit={quickLaunch}>
-        <Icon name="spark" size={16} />
         <input
           type="text"
           value={quickBrief()}
@@ -141,9 +142,10 @@ function GlobalHome() {
             <For each={repos() ?? []}>{(r) => <option value={r.id}>{r.name}</option>}</For>
           </select>
         </Show>
-        <Button variant="primary" type="submit" busy={quickBusy()} disabled={!quickBrief().trim()}>
-          <Icon name="send" size={12} /> Start
-        </Button>
+        <span class="grow" />
+        <button type="submit" class="home-launch-send" disabled={quickBusy() || !quickBrief().trim()} title="Start agent" aria-label="Start agent">
+          <Icon name="send" size={14} />
+        </button>
       </form>
 
       <Show when={showSetup()}>
@@ -183,7 +185,7 @@ function GlobalHome() {
 
       <Show when={attention()}>
         <Section title="Needs you">
-          <div class="list card home-needs-card" style={{ padding: 0 }}>
+          <div class="list card home-list" style={{ padding: 0 }}>
             <For each={waiting()}>
               {(a) => (
                 <div class="list-item" onClick={() => go("agents", { id: a.id })}>
@@ -245,7 +247,7 @@ function GlobalHome() {
         <Section title="Running agents" action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
           <Show when={live().length} fallback={
             <Empty title="No running agents" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
-            <div class="list card" style={{ padding: 0 }}>
+            <div class="list card home-list" style={{ padding: 0 }}>
               <For each={live().slice(0, 12)}>
                 {(a) => (
                   <div class="list-item" onClick={() => go("agents", { id: a.id })}>
@@ -311,6 +313,7 @@ function GlobalHome() {
             </Show>
           </Card>
         </Section>
+      </div>
       </div>
       <Show when={spawn()}><SpawnModal onClose={(a) => { setSpawn(false); if (a) go("agents", { id: a.id }); }} /></Show>
     </Page>

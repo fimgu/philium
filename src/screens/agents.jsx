@@ -4,7 +4,7 @@ import { workspaceAgents, selectedAgentId, spawnRepoDefault } from "../lib/agent
 import { repoLabels } from "../lib/repo-labels.js";
 import { kindResources } from "../lib/kind-resources.js";
 import { For, Show, createSignal, createResource, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
-import { NotFound, Page, Button, Badge, Dot, Empty, Segmented, ModelPicker, Menu, Modal, confirm, toast } from "../ui/kit.jsx";
+import { NotFound, Page, Button, Badge, Dot, Empty, ModelPicker, Menu, Modal, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { Conversation, Composer, KvTelemetryBar, speedEffort, effortSpeed, agentAttachmentLoader, PlainError } from "../ui/conversation.jsx";
 import { agentHue, AgentChip, RoleBadge, KvBadge, WarningPills } from "../ui/agent-chip.jsx";
@@ -91,6 +91,23 @@ function mergeEvents(previous, incoming) {
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+// Quiet text filter: All / Live / Needs you (/ Warnings when present).
+function AgentFilter(props) {
+  const opts = () => [
+    { value: "all", label: "All" },
+    { value: "live", label: "Live" },
+    { value: "waiting", label: `Needs you${props.telemetry.waiting ? ` ${props.telemetry.waiting}` : ""}` },
+    ...(props.telemetry.warnings > 0 || props.filter === "warnings" ? [{ value: "warnings", label: `Warnings ${props.telemetry.warnings}` }] : []),
+  ];
+  return (
+    <div class="agent-filter" role="group" aria-label="Show agents">
+      <For each={opts()}>
+        {(o) => <button type="button" class={props.filter === o.value ? "on" : ""} aria-pressed={props.filter === o.value} onClick={() => props.setFilter(o.value)}>{o.label}</button>}
+      </For>
+    </div>
+  );
+}
+
 function AgentRow(props) {
   const a = () => props.agent;
   const state = () => props.needsToolApproval ? "waiting" : a().state;
@@ -101,10 +118,10 @@ function AgentRow(props) {
       <Dot state={stateDot(state())} title={stateLabel(state())} />
       <div class="grow" style={{ "min-width": 0 }}>
         <div class="row" style={{ gap: "6px" }}>
-          <AgentChip name={a().name} />
-          <Show when={(props.pendingAccess ?? 0) > 0}><Badge tone="strict">Access request</Badge></Show>
-          <Show when={props.needsToolApproval}><Badge tone="strict">Needs you</Badge></Show>
-          <Show when={(a().warnings ?? []).some((w) => w.kind === "clash")}><Badge tone="strict">Code overlap</Badge></Show>
+          <span class="agent-row-name ellipsis">{a().name}</span>
+          <Show when={(props.pendingAccess ?? 0) > 0}><span class="agent-row-flag">Access request</span></Show>
+          <Show when={props.needsToolApproval}><span class="agent-row-flag">Needs you</span></Show>
+          <Show when={(a().warnings ?? []).some((w) => w.kind === "clash")}><span class="agent-row-flag">Code overlap</span></Show>
         </div>
         <div class="xs faint ellipsis">{a().task_title || a().repo_name || a().branch || (a().model_ref ?? "").split("/").pop()}</div>
         <Show when={a().route_reason}><div class="xs faint ellipsis" data-testid="route-reason" title={`${a().model_ref ?? ""}: ${a().route_reason}`}>{(a().task_title || a().repo_name || a().branch) ? `${(a().model_ref ?? "").split("/").pop()} · ` : ""}{a().route_reason}</div></Show>
@@ -479,7 +496,7 @@ function PendingAgentPermissions(props) {
                 <div class="row gap-4" style={{ "flex-wrap": "wrap" }}>
                   <Button size="sm" variant="ghost" disabled={!!deciding()} onClick={() => decide(request, "deny")}>Deny</Button>
                   <Button size="sm" disabled={!!deciding()} onClick={() => decide(request, "approve", "session")}>Allow for session</Button>
-                  <Button size="sm" disabled={!!deciding()} title="Auto-approve all tool calls for this agent until the session ends" onClick={() => alwaysAllowSession(request)}>Always allow for this session</Button>
+                  <Button size="sm" disabled={!!deciding()} title="Auto-approve all tool calls for this agent until the session ends" onClick={() => alwaysAllowSession(request)}>Allow all this session</Button>
                   <Button size="sm" variant="primary" disabled={!!deciding()} onClick={() => decide(request, "approve", "once")}>Allow once</Button>
                 </div>
               </div>
@@ -921,10 +938,11 @@ function AgentView(props) {
   return (
     <div class="agent-view">
       <div class="agent-head">
-        <Dot state={stateDot(state())} />
-        <AgentChip name={a()?.name} />
-        <RoleBadge role={a()?.role} />
-        <span class="small dim">{stateLabel(state())}</span>
+        <div class="agent-title">
+          <span class="agent-title-name">{a()?.name}</span>
+          <RoleBadge role={a()?.role} />
+          <span class="agent-title-state"><Dot state={stateDot(state())} />{stateLabel(state())}</span>
+        </div>
         <ModelPicker
           compact
           value={selectedModel()}
@@ -962,20 +980,24 @@ function AgentView(props) {
           <span class="mono xs faint ellipsis">{`${a()?.repo_name || ""}#${a()?.branch}`}</span>
         </Show>
         <div class="grow" />
-        <Segmented value={tab()} onChange={setTab} options={[{ value: "chat", label: "Chat" }, { value: "terms", label: "Commands" }, { value: "changes", label: "Changes" }, { value: "info", label: "Details" }]} />
-        <div class="segmented" role="group" aria-label="Inspector panel">
-          <button type="button" class={aside() === "terminal" ? "on" : ""} onClick={() => toggleAside("terminal")} title="Toggle live shell alongside chat">
-            <span class="row gap-4"><Icon name="terminal" size={12} /> Shell</span>
+        <div class="agent-tabs" role="tablist" aria-label="Agent view">
+          <For each={[{ value: "chat", label: "Chat" }, { value: "terms", label: "Commands" }, { value: "changes", label: "Changes" }, { value: "info", label: "Details" }]}>
+            {(t) => <button type="button" role="tab" aria-selected={tab() === t.value} class={tab() === t.value ? "on" : ""} onClick={() => setTab(t.value)}>{t.label}</button>}
+          </For>
+        </div>
+        <div class="agent-inspect" role="group" aria-label="Inspector panel">
+          <button type="button" class={`icon-btn ${aside() === "terminal" ? "on" : ""}`} aria-pressed={aside() === "terminal"} onClick={() => toggleAside("terminal")} title="Shell: live terminal alongside chat" aria-label="Shell">
+            <Icon name="terminal" size={14} />
           </button>
-          <button type="button" class={aside() === "browser" ? "on" : ""} onClick={() => toggleAside("browser")} title="Toggle isolated agent browser">
-            <span class="row gap-4"><Icon name="globe" size={12} /> Browser<Show when={browserPing()}><span class="ping" /></Show></span>
+          <button type="button" class={`icon-btn ${aside() === "browser" ? "on" : ""}`} aria-pressed={aside() === "browser"} onClick={() => toggleAside("browser")} title="Browser: isolated agent browser" aria-label="Browser">
+            <Icon name="globe" size={14} /><Show when={browserPing()}><span class="ping" /></Show>
           </button>
-          <button type="button" class={aside() === "surfaces" ? "on" : ""} onClick={() => toggleAside("surfaces")} title="Isolated apps (KiCad, DBeaver, Chromium)">
-            <span class="row gap-4"><Icon name="layers" size={12} /> Apps</span>
+          <button type="button" class={`icon-btn ${aside() === "surfaces" ? "on" : ""}`} aria-pressed={aside() === "surfaces"} onClick={() => toggleAside("surfaces")} title="Apps: isolated KiCad, DBeaver, Chromium" aria-label="Apps">
+            <Icon name="layers" size={14} />
           </button>
-          <button type="button" class={aside() === "context" ? "on" : ""} onClick={() => toggleAside("context")}
-            title={memoryHint(a()) ? `Repo memory active: ${Number(a()?.memory_count) || 0} memories${a()?.has_working_note ? " + working note" : ""}, injected automatically` : "Workspace memory & notes"}>
-            <span class="row gap-4"><Icon name="brain" size={12} /> Memory<Show when={memoryHint(a())}><span class="xs dim">· {memoryHint(a())}</span></Show></span>
+          <button type="button" class={`icon-btn ${aside() === "context" ? "on" : ""}`} aria-pressed={aside() === "context"} onClick={() => toggleAside("context")} aria-label="Memory"
+            title={memoryHint(a()) ? `Memory: ${Number(a()?.memory_count) || 0} memories${a()?.has_working_note ? " + working note" : ""}, injected automatically` : "Memory: workspace memory & notes"}>
+            <Icon name="brain" size={14} />
           </button>
         </div>
         <Show when={live()} fallback={
@@ -1745,19 +1767,14 @@ export default function Agents() {
             onInput={(e) => runHistorySearch(e.currentTarget.value)}
             onKeyDown={(e) => { if (e.key === "Escape") runHistorySearch(""); }}
           />
-          <Segmented value={filter()} onChange={setFilter} options={[
-            { value: "all", label: "All" },
-            { value: "live", label: "Live" },
-            { value: "waiting", label: `Need you${telemetry().waiting ? ` (${telemetry().waiting})` : ""}` },
-            ...(telemetry().warnings > 0 || filter() === "warnings"
-              ? [{ value: "warnings", label: `Warnings (${telemetry().warnings})` }]
-              : []),
-          ]} />
-          <Segmented value={viewMode()} onChange={setViewMode} options={[
-            { value: "split", label: "Focus" },
-            { value: "grid", label: "Grid" },
-            { value: "fleet", label: "Fleet" },
-          ]} />
+          <Show when={viewMode() !== "split"}>
+            <AgentFilter filter={filter()} setFilter={setFilter} telemetry={telemetry()} />
+          </Show>
+          <div class="view-switch" role="group" aria-label="Layout">
+            <For each={[{ value: "split", label: "Focus", icon: "chat" }, { value: "grid", label: "Grid", icon: "grid" }, { value: "fleet", label: "Fleet", icon: "layers" }]}>
+              {(m) => <button type="button" class={`icon-btn ${viewMode() === m.value ? "on" : ""}`} aria-pressed={viewMode() === m.value} title={`${m.label} layout`} aria-label={m.label} onClick={() => setViewMode(m.value)}><Icon name={m.icon} size={14} /></button>}
+            </For>
+          </div>
           <Menu
             title="Manage agents"
             items={[
@@ -1813,6 +1830,7 @@ export default function Agents() {
                   value={search()}
                   onInput={(e) => setSearch(e.currentTarget.value)}
                 />
+                <AgentFilter filter={filter()} setFilter={setFilter} telemetry={telemetry()} />
               </div>
               <Show when={picked().length}>
                 <div class="picked-bar" role="toolbar" aria-label="Picked agents">

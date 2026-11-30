@@ -1,65 +1,58 @@
-/* Philium design tokens. Speckled graphite under fluted glass.
-   Neutral graphite surfaces carry a fine speckle; floating chrome (sidebar,
-   headers, composer, menus, dialogs) is frosted, vertically fluted glass.
-   One clay accent, one danger, and a dedicated "secure" hue so security
-   state is always visible. */
+/* Philium design tokens. Quiet speckled graphite, flat surfaces.
+   The sidebar and the page share one graphite plane with a faint speckle.
+   Chrome is flat: no bevels, few borders, hierarchy from tone and spacing.
+   Fluted glass is reserved for things that float (composer, menus,
+   palette, dialogs). One clay accent, plus secure/strict/danger hues. */
 @font-face { font-family: "PP Mori"; src: url("/fonts/PPMori-Regular.woff2") format("woff2"); font-weight: 100 500; font-style: normal; font-display: swap; }
 @font-face { font-family: "PP Mori"; src: url("/fonts/PPMori-SemiBold.woff2") format("woff2"); font-weight: 600 900; font-style: normal; font-display: swap; }
 
 :root {
-  --bg: #1d1e20;
-  --bg-raised: #222326;
-  --bg-sunken: #151617;
-  --surface: #27282b;
-  --surface-hover: #2e2f33;
-  --surface-active: #36373b;
-  --line: rgba(255, 255, 255, 0.075);
-  --line-strong: rgba(255, 255, 255, 0.13);
-  --rim: rgba(255, 255, 255, 0.07);
-  --glass: rgba(38, 39, 42, 0.72);
+  --bg: #1f2022;              /* page */
+  --bg-raised: #232426;
+  --bg-sunken: #1a1b1d;       /* sidebar plane */
+  --surface: #28292c;
+  --surface-hover: #2d2e31;
+  --surface-active: #333438;
+  --line: rgba(255, 255, 255, 0.06);
+  --line-strong: rgba(255, 255, 255, 0.1);
+  --rim: transparent;
 
   --text: #ecebe8;
-  --text-dim: #a3a29e;
-  --text-faint: #75746f;
+  --text-dim: #a19f9a;
+  --text-faint: #6f6e6a;
 
   --accent: #d9917a;
   --accent-hover: #e6a590;
   --accent-ink: #1b1512;
-  --accent-dim: rgba(217, 145, 122, 0.15);
-  --accent-glow: rgba(217, 145, 122, 0.3);
-  --secure: #5fcf9f;          /* trusted / sandboxed / protected */
-  --secure-dim: rgba(95, 207, 159, 0.13);
-  --strict: #e9c46a;          /* untrusted provider, strict mode */
-  --strict-dim: rgba(233, 196, 106, 0.13);
-  --danger: #f07167;
-  --danger-dim: rgba(240, 113, 103, 0.13);
+  --accent-dim: rgba(217, 145, 122, 0.14);
+  --accent-glow: rgba(217, 145, 122, 0.28);
+  --secure: #5fcf9f;
+  --secure-dim: rgba(95, 207, 159, 0.12);
+  --strict: #e2bd67;
+  --strict-dim: rgba(226, 189, 103, 0.12);
+  --danger: #ef7168;
+  --danger-dim: rgba(239, 113, 104, 0.12);
 
-  /* Speckled graphite: a tiled grain-and-fleck texture plus soft light falloff. */
+  /* Speckled graphite: fine grain on the base planes only. */
   --speckle: url("/textures/speckle.svg");
-  --speckle-opacity: 1;
-  --graphite-light: radial-gradient(120% 80% at 0% 0%, rgba(255, 255, 255, 0.05), transparent 60%), radial-gradient(90% 70% at 100% 100%, rgba(0, 0, 0, 0.28), transparent 70%);
-  /* Fluted glass: vertical reeds, each lit on the left and shaded on the right. */
-  --flute: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0, rgba(255, 255, 255, 0.008) 2.5px, rgba(0, 0, 0, 0) 4.5px, rgba(0, 0, 0, 0.075) 6.6px, rgba(255, 255, 255, 0.03) 7px);
-  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 38%);
-  /* Material helpers: recessed wells, hover/active tints on glass, and a top bevel for raised controls. */
-  --well: rgba(0, 0, 0, 0.2);
-  --tint-hover: rgba(255, 255, 255, 0.05);
-  --tint-active: rgba(255, 255, 255, 0.085);
-  --bevel: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0));
-  /* Full fluted-glass fill for a `background` shorthand (last layer is the tint color). */
-  --fluted-glass: var(--flute), var(--glass-sheen), var(--glass);
-  /* Floating surfaces (modal, palette, popovers) sit over a dimmed overlay where backdrop blur has little to sample, so they need a denser base. */
-  --glass-float: rgba(36, 37, 40, 0.94);
-  --fluted-glass-float: var(--flute), var(--glass-sheen), var(--glass-float);
-  --glass-blur: blur(22px) saturate(1.25);
-  --glass-edge: 0 1px 0 rgba(255, 255, 255, 0.09) inset, 0 -1px 0 rgba(0, 0, 0, 0.25) inset;
+  /* Fluted glass, used only for floating surfaces. */
+  --flute: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.022) 0, rgba(255, 255, 255, 0) 3px, rgba(0, 0, 0, 0.05) 6px, rgba(255, 255, 255, 0.022) 7px);
+  --glass: rgba(40, 41, 44, 0.78);
+  --glass-float: rgba(38, 39, 42, 0.96);
+  --fluted-glass: var(--flute), var(--glass);
+  --fluted-glass-float: var(--flute), var(--glass-float);
+  --glass-blur: blur(20px) saturate(1.2);
+
+  --well: rgba(255, 255, 255, 0.035);
+  --tint-hover: rgba(255, 255, 255, 0.045);
+  --tint-active: rgba(255, 255, 255, 0.075);
 
   --radius-s: 8px;
   --radius: 12px;
-  --radius-l: 18px;
-  --radius-xl: 24px;
-  --shadow: 0 1px 0 var(--rim) inset, 0 6px 20px rgba(0, 0, 0, 0.3);
-  --shadow-elevated: 0 1px 0 rgba(255, 255, 255, 0.1) inset, 0 28px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --radius-l: 16px;
+  --radius-xl: 22px;
+  --shadow: none;
+  --shadow-elevated: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
   --font: "PP Mori", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   /* Long-form assistant prose reads in a serif, like Claude's desktop app. */
@@ -69,56 +62,49 @@
   --fs-s: 12px;
   --fs: 13px;
   --fs-m: 15px;
-  --fs-l: 20px;
-  --fs-reading: 15px;
+  --fs-l: 18px;
+  --fs-reading: 15.5px;
 
-  --sidebar-w: 248px;
+  --sidebar-w: 244px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --bg: #f4f3f0;
-  --bg-raised: #efeeea;
-  --bg-sunken: #e6e5e1;
-  --surface: #fbfaf8;
-  --surface-hover: #f1f0ec;
-  --surface-active: #e7e5e0;
-  --line: rgba(30, 28, 24, 0.09);
-  --line-strong: rgba(30, 28, 24, 0.16);
-  --rim: rgba(255, 255, 255, 0.85);
-  --glass: rgba(250, 249, 246, 0.7);
-  --glass-float: rgba(250, 249, 246, 0.95);
+  --bg: #faf9f6;
+  --bg-raised: #f5f4f0;
+  --bg-sunken: #f0efea;
+  --surface: #ffffff;
+  --surface-hover: #f3f2ee;
+  --surface-active: #ebe9e4;
+  --line: rgba(30, 28, 24, 0.08);
+  --line-strong: rgba(30, 28, 24, 0.14);
 
   --text: #1f1e1c;
   --text-dim: #5c5a55;
-  --text-faint: #85827b;
+  --text-faint: #8a877f;
 
   --accent: #bf5b3e;
   --accent-hover: #a94e34;
   --accent-ink: #ffffff;
-  --accent-dim: rgba(191, 91, 62, 0.12);
-  --accent-glow: rgba(191, 91, 62, 0.22);
+  --accent-dim: rgba(191, 91, 62, 0.1);
+  --accent-glow: rgba(191, 91, 62, 0.2);
   --secure: #0f8a5f;
-  --secure-dim: rgba(15, 138, 95, 0.11);
-  --strict: #a87b0a;
-  --strict-dim: rgba(168, 123, 10, 0.12);
+  --secure-dim: rgba(15, 138, 95, 0.1);
+  --strict: #9a7208;
+  --strict-dim: rgba(168, 123, 10, 0.1);
   --danger: #c8362b;
-  --danger-dim: rgba(200, 54, 43, 0.1);
+  --danger-dim: rgba(200, 54, 43, 0.09);
 
-  --speckle-opacity: 0.55;
-  --graphite-light: radial-gradient(120% 80% at 0% 0%, rgba(255, 255, 255, 0.6), transparent 60%), radial-gradient(90% 70% at 100% 100%, rgba(60, 50, 40, 0.06), transparent 70%);
-  --flute: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.45) 0, rgba(255, 255, 255, 0.12) 2.5px, rgba(0, 0, 0, 0) 4.5px, rgba(40, 34, 28, 0.045) 6.6px, rgba(255, 255, 255, 0.45) 7px);
-  --glass-edge: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 -1px 0 rgba(30, 28, 24, 0.05) inset;
-  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 38%);
-  --well: rgba(30, 28, 24, 0.045);
-  --tint-hover: rgba(30, 28, 24, 0.05);
-  --tint-active: rgba(255, 255, 255, 0.75);
-  --bevel: linear-gradient(180deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0));
+  --flute: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0, rgba(255, 255, 255, 0) 3px, rgba(40, 34, 28, 0.03) 6px, rgba(255, 255, 255, 0.5) 7px);
+  --glass: rgba(255, 255, 255, 0.8);
+  --glass-float: rgba(255, 255, 255, 0.97);
+  --well: rgba(30, 28, 24, 0.04);
+  --tint-hover: rgba(30, 28, 24, 0.045);
+  --tint-active: rgba(30, 28, 24, 0.07);
 
-  --shadow: 0 1px 2px rgba(30, 28, 24, 0.05), 0 4px 14px rgba(30, 28, 24, 0.05);
-  --shadow-elevated: 0 20px 50px rgba(30, 28, 24, 0.16), 0 0 0 1px rgba(30, 28, 24, 0.08);
+  --shadow-elevated: 0 18px 48px rgba(30, 28, 24, 0.14), 0 0 0 1px rgba(30, 28, 24, 0.08);
   color-scheme: light;
 }
 
@@ -126,7 +112,7 @@
 html, body, #root { height: 100%; margin: 0; }
 body {
   background-color: var(--bg-sunken);
-  background-image: var(--speckle), var(--graphite-light);
+  background-image: var(--speckle);
   color: var(--text);
   font: var(--fs)/1.5 var(--font);
   -webkit-font-smoothing: antialiased;

@@ -1,21 +1,31 @@
 /* Agents + conversation styles */
-.agent-chip {
-  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px;
-  font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.01em;
-  color: hsl(var(--h) 80% 76%); background: hsl(var(--h) 45% 22% / 0.6);
-}
-.agent-list { display: flex; flex-direction: column; overflow: auto; background: var(--fluted-glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); padding: 6px; gap: 2px; }
-.agent-list-search { padding: 2px 2px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; background: transparent; }
-.agent-list-search .input { height: 29px; font-size: var(--fs-xs); }
-.agent-row { align-items: center; border-bottom: 0; border-radius: var(--radius-s); padding: 8px 10px; transition: background 120ms var(--ease); }
+.agent-chip { font-weight: 500; color: var(--text); }
+.agent-list { display: flex; flex-direction: column; overflow: auto; background: transparent; box-shadow: inset -1px 0 0 var(--line); padding: 4px 8px 8px; gap: 1px; }
+.agent-list-search { padding: 4px 0 8px; position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.agent-list-search .input { height: 30px; font-size: var(--fs-s); }
+.agent-row { align-items: center; border-bottom: 0; border-radius: var(--radius-s); padding: 8px 10px; min-height: 0; transition: background 120ms var(--ease); }
 .agent-row:hover { background: var(--tint-hover); }
-.agent-row.on { background: var(--tint-active); box-shadow: var(--glass-edge); }
+.agent-row.on { background: var(--tint-active); }
+.agent-row .pick { display: none; }
+.agent-row:hover .pick, .agent-row.picked .pick { display: inline-block; }
 .agent-view { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
-.agent-head { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--fluted-glass); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur); box-shadow: var(--glass-edge); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.agent-head { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .agent-head::-webkit-scrollbar { display: none; }
 .agent-head > * { flex-shrink: 0; }
-.agent-head .agent-chip { flex-shrink: 0; max-width: 150px; }
 .agent-head > .grow { flex-shrink: 1; }
+.agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1; }
+.agent-title-name { font-weight: 600; font-size: var(--fs-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+.agent-title-state { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-size: var(--fs-s); }
+.agent-title-state .dot { width: 6px; height: 6px; }
+.agent-tabs { display: flex; align-items: stretch; align-self: stretch; gap: 2px; }
+.agent-tabs button { position: relative; border: 0; background: transparent; padding: 0 10px; color: var(--text-faint); font-size: var(--fs-s); cursor: pointer; }
+.agent-tabs button:hover { color: var(--text); }
+.agent-tabs button.on { color: var(--text); }
+.agent-tabs button.on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 1px; background: var(--text); }
+.agent-inspect { display: flex; align-items: center; gap: 2px; padding-left: 6px; margin-left: 4px; box-shadow: inset 1px 0 0 var(--line); }
+.agent-inspect .icon-btn { position: relative; width: 28px; height: 28px; border-radius: var(--radius-s); color: var(--text-faint); }
+.agent-inspect .icon-btn.on { color: var(--text); background: var(--tint-active); }
+.agent-inspect .ping { position: absolute; top: 5px; right: 5px; }
 .agent-head > .ellipsis { flex-shrink: 1; max-width: 150px; }
 .agent-view > .page-body { overflow: auto; flex: 1; }
 .agent-details .section-title { font-size: var(--fs-s); color: var(--text-dim); font-weight: 500; margin: 20px 0 8px; }
@@ -29,7 +39,7 @@
 .conv-shell { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .conv { flex: 1; display: flex; flex-direction: column-reverse; overflow-y: auto; overflow-x: hidden; min-height: 0; overscroll-behavior: contain; }
 .conv .timeline { padding: 20px 24px; margin-bottom: auto; flex: 0 0 auto; }
-.agent-main .conv .timeline { max-width: 860px; width: 100%; margin: 0 auto; }
+.agent-main .conv .timeline { max-width: 768px; width: 100%; margin: 0 auto; }
 .conv-tool { padding: 6px 10px; }
 .conv-tool .row { gap: 8px; }
 .conv-pre {
@@ -42,7 +52,7 @@
 .perm.done { border-color: var(--line); background: transparent; opacity: 0.75; }
 details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .conv-empty { color: var(--text-faint); font-size: var(--fs-s); text-align: center; max-width: 360px; margin: 0 auto; padding: 120px 0 0; line-height: 1.5; }
-.agent-chip { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; display: inline-block; line-height: 20px; vertical-align: middle; }
+.agent-chip { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; display: inline-block; vertical-align: middle; }
 .conv .msg { max-width: 100%; }
 .conv details.msg > summary { display: flex; gap: 6px; align-items: center; min-width: 0; cursor: pointer; }
 .conv details.msg > summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -53,7 +63,7 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .agent-main .conv.conv-conversation .msg.assistant { border: 0; background: transparent; padding: 8px 0; max-width: 100%; font-family: var(--font-reading); font-size: var(--fs-reading); line-height: 1.65; }
 .agent-main .conv.conv-conversation .msg.assistant :is(code, pre, .mono, .markdown-actions, button) { font-family: var(--mono); }
 .agent-main .conv.conv-conversation .msg.assistant .markdown-actions, .agent-main .conv.conv-conversation .msg.assistant button { font-family: var(--font); font-size: var(--fs-s); }
-.agent-main .conv.conv-conversation .msg.user { border-radius: var(--radius-l); padding: 10px 16px; max-width: 78%; }
+.agent-main .conv.conv-conversation .msg.user { border-radius: var(--radius-l); padding: 10px 16px; max-width: 78%; background: var(--surface); }
 .conv .msg.conv-tool { align-self: stretch; max-width: none; border: 0; border-left: 2px solid var(--line); border-radius: 0; background: transparent; padding: 4px 10px; transition: border-color 120ms ease; }
 .conv .msg.conv-tool:hover { border-left-color: var(--text-faint); }
 .conv .msg.conv-tool.is-open { padding: 6px 10px 8px; }
@@ -99,11 +109,11 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .agent-body { flex: 1; min-height: 0; display: flex; }
 .agent-main { flex: 1; min-width: 360px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .agent-main > .page-body { overflow: auto; flex: 1; }
-.agent-aside { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg-raised); }
+.agent-aside { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
 .aside-header {
   display: flex; align-items: center; gap: 8px; height: 38px; flex: none;
-  padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--surface);
-  font-size: var(--fs-s); font-weight: 600; color: var(--text);
+  padding: 0 12px; border-bottom: 1px solid var(--line); background: transparent;
+  font-size: var(--fs-s); font-weight: 500; color: var(--text);
 }
 .aside-grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
 .aside-grip:hover, .aside-grip:active { background: linear-gradient(90deg, transparent 2px, var(--accent-dim) 2px, var(--accent-dim) 4px, transparent 4px); }
@@ -139,8 +149,6 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .aside-term-head { display: flex; align-items: center; gap: 8px; padding: 6px 12px; flex: none; }
 .ok-text { color: var(--secure); }
 .bad-text { color: var(--danger); }
-.icon-btn { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; border: 0; background: transparent; color: var(--text-dim); cursor: pointer; }
-.icon-btn:hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
 .termview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .termview-host { flex: 1; min-height: 0; padding: 4px 4px 4px 10px; }
 .termview-host .xterm { height: 100%; }
@@ -239,18 +247,7 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 }
 
 /* Role, KV Cache & Warning Badges */
-.role-badge {
-  display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
-  border-radius: 4px; font-family: var(--mono); font-size: 10px; font-weight: 700;
-  letter-spacing: 0.04em; text-transform: uppercase;
-  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-dim); border: 1px solid var(--line);
-}
-.role-badge.role-orchestrator {
-  background: color-mix(in srgb, var(--strict) 16%, transparent); color: var(--strict); border-color: color-mix(in srgb, var(--strict) 40%, transparent);
-}
-.role-badge.role-reviewer {
-  background: rgba(86, 194, 214, 0.16); color: #7ce2f5; border-color: rgba(86, 194, 214, 0.4);
-}
+.role-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; font-size: var(--fs-xs); background: var(--well); color: var(--text-dim); }
 
 .kv-badge {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
@@ -272,7 +269,7 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
   background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 .warn-pill-detail { font-weight: 400; color: var(--text); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.warn-text { color: var(--strict); font-weight: 600; }
+.warn-text { color: var(--strict); }
 
 /* Mission Dispatch Bar */
 .mission-dispatch-bar {
@@ -288,22 +285,20 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .mission-input { flex: 1; min-width: 240px; height: 30px; font-size: var(--fs-xs); }
 
 /* Fleet Triage & Broadcast Strip */
-.fleet-triage-strip {
-  display: flex; align-items: center; gap: 8px; padding: 7px 14px;
-  border-bottom: 1px solid var(--line); background: linear-gradient(90deg, var(--strict-dim), transparent 70%); flex-wrap: wrap;
-}
+.fleet-triage-strip { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; flex-wrap: wrap; }
 .fleet-triage-alerts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .triage-alert-chip {
-  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
-  border-radius: 5px; font-size: 11px; cursor: pointer;
-  background: var(--surface); color: var(--text); border: 1px solid color-mix(in srgb, var(--strict) 40%, transparent);
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+  border-radius: var(--radius-s); font-size: var(--fs-s); cursor: pointer;
+  background: var(--well); color: var(--text-dim); border: 0;
   max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.triage-alert-chip.sev-high { border-color: color-mix(in srgb, var(--danger) 50%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.triage-alert-chip:hover { border-color: var(--accent); }
+.triage-alert-chip b { color: var(--text); font-weight: 500; }
+.triage-alert-chip.sev-high { color: var(--danger); background: var(--danger-dim); }
+.triage-alert-chip:hover { background: var(--tint-active); }
 .fleet-broadcast-form { display: flex; align-items: center; gap: 6px; min-width: 280px; }
 .fleet-broadcast-input { height: 28px; font-size: var(--fs-xs); width: 240px; }
-.fleet-search { height: 28px; font-size: var(--fs-xs); width: 200px; }
+.fleet-search { height: 28px; font-size: var(--fs-s); width: 220px; }
 .fleet-sub-telemetry { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* Cluster Hierarchy View */
@@ -322,7 +317,7 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 }
 .cluster-section > .agents-grid { padding: 10px; min-height: auto; grid-auto-rows: minmax(340px, 420px); }
 .agent-card.role-card-orchestrator { border-top: 2px solid color-mix(in srgb, var(--strict) 65%, transparent); }
-.agent-approvals { flex: none; max-height: 36vh; overflow: auto; padding: 8px 16px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--line); background: var(--bg-sunken); }
+.agent-approvals { flex: none; max-height: 40vh; overflow: auto; width: 100%; max-width: 816px; margin: 0 auto; padding: 12px 24px 4px; display: flex; flex-direction: column; gap: 8px; }
 .agent-approvals .perm { margin: 0; }
 .agent-approvals pre { max-height: 120px; overflow: auto; }
 
@@ -502,16 +497,13 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
   position: sticky; top: 38px; z-index: 2;
 }
 .picked-bar-count { font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; color: var(--text); margin-right: auto; }
-.agent-section-head {
-  display: flex; align-items: center; gap: 6px; padding: 8px 6px 4px; margin-top: 6px;
-  border-top: 1px solid var(--line);
-}
+.agent-section-head { display: flex; align-items: center; gap: 6px; padding: 12px 4px 4px; }
+.agent-section-head .btn { height: 22px; font-size: var(--fs-xs); }
 .agent-section-toggle {
   display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent;
-  color: var(--text-faint); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.06em; cursor: pointer; padding: 2px 4px; border-radius: 4px;
+  color: var(--text-faint); font-size: var(--fs-xs); font-weight: 500; cursor: pointer; padding: 2px 6px; border-radius: 6px;
 }
-.agent-section-toggle:hover { color: var(--text-dim); background: var(--surface); }
+.agent-section-toggle:hover { color: var(--text-dim); }
 .agent-load-more {
   width: 100%; margin: 4px 0; padding: 6px 8px; border: 1px dashed var(--line-strong);
   border-radius: var(--radius-s); background: transparent; color: var(--text-dim);
@@ -549,7 +541,7 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .fork-here { display: block; margin-top: 4px; font-size: var(--fs-xs); opacity: 0; transition: opacity .15s; }
 .msg:hover .fork-here, .fork-here:focus-visible { opacity: .7; }
 .msg.search-hit { outline: 2px solid var(--accent); outline-offset: 2px; }
-.agents-page-head { height: auto; min-height: 56px; flex-wrap: wrap; gap: 6px 12px; padding-block: 8px; }
+.agents-page-head { height: auto; min-height: 52px; flex-wrap: wrap; gap: 6px 12px; padding-block: 8px; }
 .agents-page-head .actions { flex: 0 1 auto; min-width: 0; }
 
 .agent-provisioning-banner {
@@ -632,3 +624,16 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
   background: var(--bg-sunken);
   resize: vertical;
 }
+
+/* Overhaul: quiet list filter, layout switch, plain agent rows. */
+.agent-list-search { display: grid; gap: 6px; }
+.agent-filter { display: flex; flex-wrap: wrap; gap: 2px; }
+.agent-filter button { border: 0; background: transparent; height: 24px; padding: 0 8px; border-radius: 6px; color: var(--text-faint); font-size: var(--fs-s); cursor: pointer; }
+.agent-filter button:hover { color: var(--text); }
+.agent-filter button.on { color: var(--text); background: var(--tint-active); }
+.view-switch { display: flex; gap: 2px; }
+.view-switch .icon-btn { width: 28px; height: 28px; border-radius: var(--radius-s); color: var(--text-faint); }
+.view-switch .icon-btn.on { color: var(--text); background: var(--tint-active); }
+.agent-row-name { font-weight: 500; color: var(--text); min-width: 0; }
+.agent-row-flag { flex: none; font-size: var(--fs-xs); color: var(--strict); }
+.agents-page-head .fleet-sub-telemetry { color: var(--text-faint); }

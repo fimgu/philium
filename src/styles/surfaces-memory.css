@@ -292,31 +292,6 @@
   flex: 1;
 }
 
-/* ---------- Sidebar collapsible group ---------- */
-.nav-group-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin-top: 10px;
-  padding: 6px 10px 4px;
-  border: 0;
-  background: transparent;
-  color: var(--text-faint);
-  font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  cursor: pointer;
-  text-align: left;
-  border-radius: var(--radius-s);
-  transition: color 120ms var(--ease), background 120ms var(--ease);
-}
-
-.nav-group-toggle:hover {
-  color: var(--text-dim);
-  background: var(--surface);
-}
-
 .hover-actions .card-actions {
   opacity: 0;
   transition: opacity 120ms var(--ease);

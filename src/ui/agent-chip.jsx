@@ -13,10 +13,13 @@ export function AgentChip(props) {
 
 export function RoleBadge(props) {
   const role = () => (props.role || "worker").toLowerCase();
+  // Workers are the default; only call out the roles that change behaviour.
   return (
-    <span class={`role-badge role-${role()}`} title={`Role: ${role()}`}>
-      {role() === "orchestrator" ? "ORCH" : role() === "reviewer" ? "REV" : "WORK"}
-    </span>
+    <Show when={role() !== "worker"}>
+      <span class={`role-badge role-${role()}`} title={`Role: ${role()}`}>
+        {role() === "orchestrator" ? "Coordinator" : role() === "reviewer" ? "Reviewer" : role()}
+      </span>
+    </Show>
   );
 }
 

@@ -4,7 +4,7 @@
 import { render } from "solid-js/web";
 import { For, Show, createSignal, createMemo, createEffect, lazy, Suspense, onMount, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ToastHost, ConfirmHost, Guard, Modal, toast, cleanError } from "./ui/kit.jsx";
+import { ToastHost, ConfirmHost, Guard, Modal, Menu, toast, cleanError } from "./ui/kit.jsx";
 import { ImproveHost } from "./ui/improve.jsx";
 import { UpdateBanner } from "./ui/update.jsx";
 import { Icon } from "./ui/icons.jsx";
@@ -332,58 +332,43 @@ function App() {
             <Icon name="sidebar" size={13} />
           </button>
         </div>
-        <button type="button" class="sidebar-cmd" onClick={() => setPalette(true)} title="Command palette">
-          <Icon name="search" size={13} />
-          <span>Command…</span>
-          <span class="kbd">{isMac() ? "⌘K" : "Ctrl+K"}</span>
+        <button type="button" class="sidebar-new" onClick={() => go("agents", { spawn: true })} title={`New agent (${shortcutLabel("agent.new")})`}>
+          <span class="sidebar-new-icon"><Icon name="plus" size={12} /></span>
+          <span>New agent</span>
         </button>
-        <div class="workspace-switch">
-          <select
-            aria-label="Active workspace repository"
-            title="Scope Agents, Board, and Terminals to a repository/folder"
-            onChange={(e) => setActiveRepoId(e.currentTarget.value)}
-          >
-            <option value="" selected={!activeRepoId()}>All Workspaces</option>
-            <For each={store.repos() ?? []}>
-              {(r) => <option value={r.id} title={r.path} selected={activeRepoId() === r.id}>{labels().get(r.id)}</option>}
-            </For>
-          </select>
-        </div>
-        <div class="nav-section">Workspace</div>
+        <button type="button" class="nav-item" onClick={() => setPalette(true)} title="Command palette">
+          <Icon name="search" /> Search
+          <span class="count">{isMac() ? "⌘K" : "Ctrl K"}</span>
+        </button>
         <For each={WORK_SCREENS}>
           {(s) => (
             <button class={`nav-item ${route() === s.id ? "on" : ""}`} onClick={() => go(s.id)}>
               <Icon name={s.icon} /> {s.label}
               <Show when={s.id === "agents" && agentBadge()}>
                 {(b) => (
-                  <span
-                    class="count"
-                    data-count={b().count}
-                    title={b().title}
-                    style={b().warn ? { color: "var(--strict)", "font-weight": "600" } : undefined}
-                  />
+                  <span class={`count ${b().warn ? "warn" : ""}`} data-count={b().count} title={b().title} />
                 )}
               </Show>
             </button>
           )}
         </For>
         <Show when={liveSidebarAgents().length > 0}>
-          <div class="nav-section">Live agents</div>
+          <div class="nav-section">Recents</div>
           <div class="sidebar-live">
             <For each={liveSidebarAgents()}>
               {(a) => (
                 <button type="button" class="sidebar-live-item" onClick={() => go("agents", { id: a.id })} title={`${a.name} · ${a.repo_name || a.state}`}>
                   <span class={`dot ${a.needs ? "warn" : a.state === "running" ? "busy" : a.state === "failed" ? "bad" : "live"}`} />
                   <span class="grow ellipsis">{a.name}</span>
-                  <Show when={a.needs}><span class="xs" style={{ color: "var(--strict)", "font-weight": "600" }}>!</span></Show>
+                  <Show when={a.needs}><span class="needs">Needs you</span></Show>
                 </button>
               )}
             </For>
           </div>
         </Show>
         <button type="button" class="nav-group-toggle" aria-expanded={toolsOpen()} onClick={() => setToolsOpen(!toolsOpen())}>
-          <Icon name={toolsOpen() ? "chevronDown" : "chevronRight"} size={12} />
-          <span class="grow">Tools</span>
+          <span>Tools</span>
+          <Icon name={toolsOpen() ? "chevronDown" : "chevronRight"} size={11} />
         </button>
         <Show when={toolsOpen()}>
           <For each={workbenchScreens()}>
@@ -395,8 +380,8 @@ function App() {
           </For>
         </Show>
         <button type="button" class="nav-group-toggle" aria-expanded={systemOpen()} onClick={() => setSystemOpen(!systemOpen())}>
-          <Icon name={systemOpen() ? "chevronDown" : "chevronRight"} size={12} />
-          <span class="grow">System</span>
+          <span>System</span>
+          <Icon name={systemOpen() ? "chevronDown" : "chevronRight"} size={11} />
         </button>
         <Show when={systemOpen()}>
           <For each={systemScreens()}>
@@ -407,21 +392,33 @@ function App() {
             )}
           </For>
         </Show>
-        <div class="sidebar-foot">
-          <div class="sidebar-foot-bar">
-            <Show when={status()}>
-              <span class="row grow" style={{ gap: "6px", "padding-left": "4px" }} title={status().desk?.error ?? "Gateway protected"}>
-                <span class={`dot ${status().desk?.ok ? "live" : "bad"}`} />
-                <span class="xs">{status().desk?.ok ? "Protected" : "Offline"}</span>
-              </span>
-            </Show>
-            <button class="icon-btn" onClick={() => setTheme(theme() === "dark" ? "light" : "dark")} title={theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"} aria-label="Toggle theme"><Icon name={theme() === "dark" ? "sun" : "moon"} size={14} /></button>
-            <button class="icon-btn" onClick={() => setShortcutsOpen(true)} title={`Keyboard shortcuts (${isMac() ? "⌘/" : "Ctrl+/"})`} aria-label="Keyboard shortcuts"><Icon name="keyboard" size={14} /></button>
-            <button class="icon-btn" onClick={() => improve()} title="Improve Philium" aria-label="Improve Philium"><Icon name="spark" size={14} /></button>
-            <button class="icon-btn" onClick={() => { const next = !soundEnabled(); setSoundEnabled(next); if (next) playSound("done"); }} title={soundEnabled() ? "Mute sounds" : "Enable sounds"} aria-label={soundEnabled() ? "Mute sounds" : "Enable sounds"}>
-              <Icon name={soundEnabled() ? "volume" : "volumeOff"} size={14} />
-            </button>
+        <Show when={status() && !status().desk?.ok}>
+          <div class="sidebar-offline" role="status" title={status().desk?.error ?? ""}>
+            <span class="dot bad" /> Gateway offline
           </div>
+        </Show>
+        <div class="sidebar-foot">
+          <div class="workspace-switch">
+            <select
+              aria-label="Active workspace repository"
+              title="Scope Agents, Board, and Terminals to a repository/folder"
+              onChange={(e) => setActiveRepoId(e.currentTarget.value)}
+            >
+              <option value="" selected={!activeRepoId()}>All workspaces</option>
+              <For each={store.repos() ?? []}>
+                {(r) => <option value={r.id} title={r.path} selected={activeRepoId() === r.id}>{labels().get(r.id)}</option>}
+              </For>
+            </select>
+          </div>
+          <button class="icon-btn" onClick={() => setTheme(theme() === "dark" ? "light" : "dark")} title={theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"} aria-label="Toggle theme"><Icon name={theme() === "dark" ? "sun" : "moon"} size={14} /></button>
+          <Menu
+            title="More"
+            items={[
+              { label: "Keyboard shortcuts", onClick: () => setShortcutsOpen(true) },
+              { label: "Improve Philium", onClick: () => improve() },
+              { label: soundEnabled() ? "Mute sounds" : "Enable sounds", onClick: () => { const next = !soundEnabled(); setSoundEnabled(next); if (next) playSound("done"); } },
+            ]}
+          />
         </div>
       </nav>
       <main class="main">
