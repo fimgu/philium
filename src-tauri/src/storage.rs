@@ -556,7 +556,13 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         // start, so the same rules run again while Philium is open. Safe for the same reason.
         loop {
             std::thread::sleep(PERIODIC);
-            let out = clean(&c, false);
+            let mut out = clean(&c, false);
+            // Index rows of worktrees removed since the last run go too, and their space back to the disk.
+            if let Ok(Some(said)) = crate::codeindex::tidy(&c) {
+                if let Some(s) = out["steps"].as_array_mut() {
+                    s.push(json!(said));
+                }
+            }
             if out["freed"].as_u64().unwrap_or(0) > 0 {
                 c.log_event("storage_cleaned", None, &out);
             }

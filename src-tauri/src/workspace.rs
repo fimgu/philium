@@ -348,6 +348,22 @@ fn add_repo(ctx: &Arc<Ctx>, path: &str) -> Result<Value, String> {
     changed(ctx);
     repo(ctx, &id).ok_or_else(|| "Repository registration failed".into())
 }
+/// The remote's own default branch as last fetched, read locally: (branch name, remote ref).
+/// Prefers `origin` when several remotes say, as `start_point` does.
+fn remote_default(repo: &Path) -> Option<(String, String)> {
+    let heads = git(repo, &["for-each-ref", "--format=%(refname:short) %(symref:short)", "refs/remotes/*/HEAD"]).ok()?;
+    let all: Vec<(String, String)> = heads
+        .lines()
+        .filter_map(|l| {
+            let (head, target) = l.split_once(' ')?;
+            let remote = head.strip_suffix("/HEAD").unwrap_or(head);
+            let name = target.strip_prefix(&format!("{remote}/"))?;
+            Some((name.to_string(), target.to_string()))
+        })
+        .collect();
+    all.iter().find(|x| x.1.starts_with("origin/")).or(all.first()).cloned()
+}
+
 /// The commit a new worktree starts from, and the name that led to it. `base` is a commit, a
 /// local branch, or a branch this checkout has only from its origin: a checkout that was cloned
 /// and then worked on another branch never has its default branch locally.
@@ -668,6 +684,10 @@ pub fn remove_worktree(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<(), Stri
     }
     ctx.db.exec("UPDATE resources SET state='released',released_at=?1 WHERE kind='worktree' AND handle=?2 AND state!='released'",params![now(),text(&w,"path")?])?;
     ctx.db.exec("DELETE FROM worktrees WHERE id=?1", [id])?;
+    // The checkout is gone, so its index rows are of no use; tidy would also catch them later.
+    if let Err(e) = crate::codeindex::forget_worktree(ctx, id) {
+        ctx.log_event("codeindex:forget_failed", w["agent_id"].as_str(), &json!({"id": id, "error": e}));
+    }
     ctx.log_event(
         "workspace:remove",
         w["agent_id"].as_str(),
@@ -879,6 +899,14 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                         r["dirty"] = json!(true);
                         r["error"] = json!(e);
                     }
+                }
+                // Say when the remote moved its default on, so the user can choose; never change it for them.
+                if let Some(d) = remote_default(p).filter(|d| Some(d.0.as_str()) != r["default_branch"].as_str()) {
+                    let own = r["default_branch"].as_str().and_then(|b| start_point(p, b).ok()).map(|x| x.1);
+                    let behind = own.as_deref().and_then(|o| git(p, &["rev-list", "--count", &format!("{o}..{}", d.1)]).ok()).and_then(|n| n.trim().parse::<u64>().ok());
+                    r["remote_default"] = json!(d.0);
+                    r["default_missing"] = json!(own.is_none());
+                    r["default_behind"] = json!(behind);
                 }
             }
             let out = json!(rows);
@@ -1616,6 +1644,28 @@ esac
         assert_eq!(b[0]["subject"], "fix: a\tb");
         assert_eq!((b[1]["remote"].clone(), b[1]["current"].clone()), (json!(true), json!(false)));
         assert!(b[1]["upstream"].is_null());
+    }
+    #[test]
+    fn a_default_branch_left_behind_by_the_remote_is_reported_not_changed() {
+        let (ctx, id) = setup();
+        let p = ctx.root.join("fixture");
+        let bare = ctx.root.join("remote.git");
+        git(&ctx.root, &["init", "--bare", "-b", "next", bare.to_str().unwrap()]).unwrap();
+        git(&p, &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+        // The remote's default moved on to `next`, two commits past `main`.
+        git(&p, &["checkout", "-q", "-b", "next"]).unwrap();
+        for n in ["two", "three"] {
+            std::fs::write(p.join("file"), n).unwrap();
+            git(&p, &["commit", "-qam", n]).unwrap();
+        }
+        git(&p, &["push", "-q", "origin", "main", "next"]).unwrap();
+        git(&p, &["checkout", "-q", "main"]).unwrap();
+        git(&p, &["fetch", "-q", "origin"]).unwrap();
+        git(&p, &["remote", "set-head", "origin", "--auto"]).unwrap();
+        let row = dispatch(&ctx, "repos_list", json!({})).unwrap()[0].clone();
+        assert_eq!(row["default_branch"], "main", "the setting stays as the user left it");
+        assert_eq!((row["remote_default"].as_str(), row["default_behind"].as_u64(), row["default_missing"].as_bool()), (Some("next"), Some(2), Some(false)), "{row}");
+        assert_eq!(repo(&ctx, &id).unwrap()["default_branch"], "main");
     }
     #[test]
     fn moved_repo_errors_then_relocates_only_to_same_repo() {

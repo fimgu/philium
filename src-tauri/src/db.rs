@@ -16,9 +16,16 @@ pub struct Db {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
+    /// Tells databases open in one process apart, for caches of what was read from them.
+    pub id: usize,
 }
 
-const READ_POOL_SIZE: usize = 3;
+pub const READ_POOL_SIZE: usize = 3;
+
+fn next_id() -> usize {
+    static N: AtomicUsize = AtomicUsize::new(1);
+    N.fetch_add(1, Ordering::Relaxed)
+}
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode=WAL;
@@ -180,6 +187,7 @@ impl Db {
             writer: Mutex::new(c),
             readers,
             next_reader: AtomicUsize::new(0),
+            id: next_id(),
         })
     }
 
@@ -191,11 +199,18 @@ impl Db {
             writer: Mutex::new(c),
             readers: Vec::new(),
             next_reader: AtomicUsize::new(0),
+            id: next_id(),
         }
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
         f(&self.writer.lock().unwrap_or_else(|e| e.into_inner())).map_err(|e| e.to_string())
+    }
+
+    /// A long read on a read-only connection, so it never holds up anyone who writes.
+    /// Falls back to the writer only where there is no reader (in-memory test databases).
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        self.with_reader(f)
     }
 
     fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {

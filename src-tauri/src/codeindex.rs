@@ -533,6 +533,7 @@ fn reindex_if_parser_changed(ctx: &Ctx) -> Result<bool, String> {
              DELETE FROM ci_syms WHERE scope LIKE 'w:%'; DELETE FROM ci_refs WHERE scope LIKE 'w:%'; DELETE FROM ci_files WHERE scope LIKE 'w:%';",
         )
     })?;
+    forget_loaded(ctx);
     ctx.db.kv_set("codeindex.parser_rev", PARSER_REV)?;
     Ok(true)
 }
@@ -592,6 +593,7 @@ fn flush(ctx: &Ctx, scope: &str, batch: &mut Vec<(String, String, Parsed)>) -> R
         }
         c.execute_batch("COMMIT")
     })?;
+    changed_scope(ctx, scope);
     batch.clear();
     breathe();
     Ok(())
@@ -661,6 +663,7 @@ pub fn ensure_base(ctx: &Ctx, repo_id: &str, repo: &Path, branch: &str) -> Resul
         c.execute("DELETE FROM ci_wt WHERE repo_id=?1", [repo_id])?;
         Ok(())
     })?;
+    forget_loaded(ctx);
     debounce().lk().clear();
     let ls = git(repo, &["-c", "core.quotepath=off", "ls-tree", "-r", "-l", &commit])?;
     let mut files: Vec<(String, String)> = vec![]; // (path, sha)
@@ -703,6 +706,7 @@ pub fn ensure_base(ctx: &Ctx, repo_id: &str, repo: &Path, branch: &str) -> Resul
         c.execute("INSERT OR REPLACE INTO ci_snap(repo_id,commit_id,built_at) VALUES(?1,?2,?3)", params![repo_id, commit, crate::db::now()])?;
         Ok(())
     })?;
+    changed_scope(ctx, &scope);
     Ok(commit)
 }
 
@@ -735,6 +739,24 @@ pub fn wt_scope(wt_id: &str) -> String {
     format!("w:{wt_id}")
 }
 
+/// Drop what the index holds for a worktree that is being removed. Its rows would
+/// otherwise stay until the next tidy, and twenty agents leave a lot behind.
+pub fn forget_worktree(ctx: &Ctx, wt_id: &str) -> Result<(), String> {
+    let _g = index_lock().lk();
+    let scope = wt_scope(wt_id);
+    ctx.db.with(|c| {
+        c.execute_batch("BEGIN")?;
+        for t in ["ci_refs", "ci_syms", "ci_files"] {
+            c.execute(&format!("DELETE FROM {t} WHERE scope=?1"), [&scope])?;
+        }
+        c.execute("DELETE FROM ci_wt WHERE wt_id=?1", [wt_id])?;
+        c.execute_batch("COMMIT")
+    })?;
+    changed_scope(ctx, &scope);
+    debounce().lk().remove(wt_id);
+    Ok(())
+}
+
 /// Reparse only the worktree files that differ from the base commit. Returns files reparsed.
 pub fn ensure_delta(ctx: &Ctx, repo_id: &str, base: &str, wt_id: &str, wt: &Path, force: bool) -> Result<usize, String> {
     if !force {
@@ -754,6 +776,7 @@ pub fn ensure_delta(ctx: &Ctx, repo_id: &str, base: &str, wt_id: &str, wt: &Path
             c.execute("DELETE FROM ci_files WHERE scope=?1", [&scope])?;
             Ok(())
         })?;
+        changed_scope(ctx, &scope);
     }
     let files = delta_files(wt, base);
     let existing: HashMap<String, String> = ctx
@@ -800,6 +823,7 @@ pub fn ensure_delta(ctx: &Ctx, repo_id: &str, base: &str, wt_id: &str, wt: &Path
             }
             c.execute_batch("COMMIT")
         })?;
+        changed_scope(ctx, &scope);
         breathe();
     }
     ctx.db.with(|c| {
@@ -815,47 +839,223 @@ pub fn ensure_delta(ctx: &Ctx, repo_id: &str, base: &str, wt_id: &str, wt: &Path
         c.execute("INSERT OR REPLACE INTO ci_wt(wt_id,repo_id,base_commit,indexed_at) VALUES(?1,?2,?3,?4)", params![wt_id, repo_id, base, crate::db::now()])?;
         c.execute_batch("COMMIT")
     })?;
+    changed_scope(ctx, &scope);
     debounce().lk().insert(wt_id.to_string(), Instant::now());
     Ok(n + stale.len())
 }
 
+/// The rows of one index scope: a repo's base snapshot, or what one worktree changed.
+#[derive(Default)]
+pub struct Part {
+    syms: Vec<Sym>,
+    refs: Vec<Ref>,
+    /// How many symbols define each name.
+    names: HashMap<String, u32>,
+    /// A worktree's files that replace the base's (changed, added or deleted ones).
+    paths: HashSet<String>,
+    bytes: usize,
+}
+
+impl Part {
+    fn new(syms: Vec<Sym>, refs: Vec<Ref>, paths: HashSet<String>) -> Part {
+        let mut names: HashMap<String, u32> = HashMap::new();
+        for s in &syms {
+            *names.entry(s.name.clone()).or_default() += 1;
+        }
+        let text = |v: &[&str]| v.iter().map(|s| s.len()).sum::<usize>();
+        let bytes = syms.iter().map(|s| std::mem::size_of::<Sym>() + text(&[&s.path, &s.name, &s.kind, &s.sig, &s.parent])).sum::<usize>()
+            + refs.iter().map(|r| std::mem::size_of::<Ref>() + text(&[&r.path, &r.name, &r.kind, &r.text, &r.from])).sum::<usize>()
+            + names.keys().map(|k| k.len() + 32).sum::<usize>()
+            + paths.iter().map(|p| p.len() + 32).sum::<usize>();
+        Part { syms, refs, names, paths, bytes }
+    }
+}
+
+/// What a tool sees: the base snapshot with one worktree's changes laid over it. Both parts
+/// are shared, so twenty agents on one repo hold the base in memory once, not twenty times.
 #[derive(Default, Clone)]
 pub struct View {
-    pub syms: Vec<Sym>,
-    pub refs: Vec<Ref>,
+    base: Arc<Part>,
+    delta: Arc<Part>,
+    /// Names the base defines only in files the worktree replaced, and the worktree does not.
+    gone: Arc<HashSet<String>>,
+    /// Keep every reference, also to names defined nowhere: views built in place by tests.
+    raw: bool,
+}
+
+impl View {
+    fn new(base: Arc<Part>, delta: Arc<Part>) -> View {
+        let mut left: HashMap<&str, u32> = HashMap::new();
+        for s in base.syms.iter().filter(|s| delta.paths.contains(&s.path)) {
+            let n = left.entry(&s.name).or_insert_with(|| base.names.get(&s.name).copied().unwrap_or(0));
+            *n = n.saturating_sub(1);
+        }
+        let gone = left.into_iter().filter(|(n, c)| *c == 0 && !delta.names.contains_key(*n)).map(|(n, _)| n.to_string()).collect();
+        View { base, delta, gone: Arc::new(gone), raw: false }
+    }
+
+    /// A view of rows parsed in place, with every reference kept, as tests build them.
+    #[cfg(test)]
+    fn parsed(syms: Vec<Sym>, refs: Vec<Ref>) -> View {
+        View { delta: Arc::new(Part::new(syms, refs, HashSet::new())), raw: true, ..View::default() }
+    }
+
+    pub fn syms(&self) -> impl Iterator<Item = &Sym> + '_ {
+        self.base.syms.iter().filter(|s| !self.delta.paths.contains(&s.path)).chain(self.delta.syms.iter())
+    }
+
+    /// References to names defined somewhere in this view.
+    pub fn refs(&self) -> impl Iterator<Item = &Ref> + '_ {
+        let base = self.base.refs.iter().filter(|r| !self.delta.paths.contains(&r.path));
+        base.chain(self.delta.refs.iter()).filter(|r| self.raw || self.defined(&r.name))
+    }
+
+    fn defined(&self, name: &str) -> bool {
+        self.delta.names.contains_key(name) || (self.base.names.contains_key(name) && !self.gone.contains(name))
+    }
+}
+
+/// Index rows loaded into memory, by scope, while no write changed them since.
+struct Parts {
+    map: HashMap<String, (u64, Arc<Part>, Instant)>,
+    versions: HashMap<String, u64>,
+    /// Per database: bumped when all of its scopes may have changed.
+    epochs: HashMap<usize, u64>,
+    bytes: usize,
+}
+
+fn parts() -> &'static Mutex<Parts> {
+    static L: OnceLock<Mutex<Parts>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(Parts { map: HashMap::new(), versions: HashMap::new(), epochs: HashMap::new(), bytes: 0 }))
+}
+
+impl Parts {
+    fn version(&self, scope: &str) -> u64 {
+        let db = scope.split('/').next().and_then(|d| d.parse().ok()).unwrap_or(0);
+        let epoch = self.epochs.get(&db).copied().unwrap_or(0);
+        epoch.wrapping_mul(1 << 32).wrapping_add(self.versions.get(scope).copied().unwrap_or(0))
+    }
+    fn drop_scope(&mut self, scope: &str) {
+        if let Some((_, p, _)) = self.map.remove(scope) {
+            self.bytes -= p.bytes;
+        }
+    }
+}
+
+/// Call after rows of `scope` were written or removed, once the write is committed.
+fn changed_scope(ctx: &Ctx, scope: &str) {
+    let key = format!("{}/{scope}", ctx.db.id);
+    let mut g = parts().lk();
+    *g.versions.entry(key.clone()).or_default() += 1;
+    g.drop_scope(&key);
+}
+
+/// Call after a write that may touch any scope of this database.
+pub fn forget_loaded(ctx: &Ctx) {
+    let prefix = format!("{}/", ctx.db.id);
+    let mut g = parts().lk();
+    *g.epochs.entry(ctx.db.id).or_default() += 1;
+    g.versions.retain(|k, _| !k.starts_with(&prefix));
+    let gone: Vec<String> = g.map.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+    for k in gone {
+        g.drop_scope(&k);
+    }
+}
+
+/// How much memory loaded index rows may keep: a sixteenth of the machine's memory.
+fn parts_budget() -> usize {
+    static B: OnceLock<usize> = OnceLock::new();
+    *B.get_or_init(|| {
+        // SAFETY: sysconf only reads system configuration.
+        let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+        let ram = if pages > 0 && size > 0 { pages as usize * size as usize } else { 4 << 30 };
+        (ram / 16).max(256 << 20)
+    })
+}
+
+/// At most this many index loads read the database at once. One reader connection stays
+/// free for screens, and the machine's cores are not all spent decoding rows.
+fn load_gate() -> &'static (Mutex<usize>, std::sync::Condvar) {
+    static G: OnceLock<(Mutex<usize>, std::sync::Condvar)> = OnceLock::new();
+    G.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()))
+}
+
+fn load_slots() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    (crate::db::READ_POOL_SIZE.saturating_sub(1)).min(cores / 2).max(1)
+}
+
+/// One load per scope at a time, so agents asking at once wait for one read instead of each reading.
+fn scope_lock(scope: &str) -> Arc<Mutex<()>> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut g = L.get_or_init(|| Mutex::new(HashMap::new())).lk();
+    g.retain(|_, l| Arc::strong_count(l) > 1);
+    g.entry(scope.to_string()).or_default().clone()
+}
+
+fn load_part(ctx: &Ctx, scope: &str, with_paths: bool) -> Result<Arc<Part>, String> {
+    let key = format!("{}/{scope}", ctx.db.id);
+    let lock = scope_lock(&key);
+    let _one = lock.lk();
+    let version = {
+        let mut g = parts().lk();
+        let v = g.version(&key);
+        if let Some((at, p, used)) = g.map.get_mut(&key) {
+            if *at == v {
+                *used = Instant::now();
+                return Ok(p.clone());
+            }
+        }
+        v
+    };
+    let (m, cv) = load_gate();
+    let mut n = cv.wait_while(m.lk(), |n| *n >= load_slots()).unwrap_or_else(|e| e.into_inner());
+    *n += 1;
+    drop(n);
+    // A read-only connection: a long load never holds up anyone who writes.
+    let read = ctx.db.read(|c| {
+        let mut s = c.prepare_cached("SELECT path,name,kind,line,end_line,sig,parent FROM ci_syms WHERE scope=?1")?;
+        let syms = s
+            .query_map([scope], |r| Ok(Sym { path: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, end: r.get(4)?, sig: r.get(5)?, parent: r.get(6)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut s = c.prepare_cached("SELECT path,name,kind,line,text,from_name,from_line FROM ci_refs WHERE scope=?1")?;
+        let refs = s
+            .query_map([scope], |r| Ok(Ref { path: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, text: r.get(4)?, from: r.get(5)?, from_line: r.get(6)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let paths = if with_paths {
+            let mut s = c.prepare_cached("SELECT path FROM ci_files WHERE scope=?1")?;
+            let p = s.query_map([scope], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+            p
+        } else {
+            HashSet::new()
+        };
+        Ok((syms, refs, paths))
+    });
+    *m.lk() -= 1;
+    cv.notify_one();
+    let (syms, refs, paths) = read?;
+    let part = Arc::new(Part::new(syms, refs, paths));
+    let mut g = parts().lk();
+    // Rows written while this load read are not in it: keep it only if none were.
+    if g.version(&key) == version && part.bytes <= parts_budget() {
+        g.drop_scope(&key);
+        g.bytes += part.bytes;
+        g.map.insert(key, (version, part.clone(), Instant::now()));
+        while g.bytes > parts_budget() {
+            let Some(oldest) = g.map.iter().min_by_key(|(_, (_, _, used))| *used).map(|(k, _)| k.clone()) else { break };
+            g.drop_scope(&oldest);
+        }
+    }
+    Ok(part)
 }
 
 pub fn load_view(ctx: &Ctx, repo_id: &str, base: &str, wt_id: Option<&str>) -> Result<View, String> {
-    let b = base_scope(repo_id, base);
-    let w = wt_id.map(wt_scope).unwrap_or_else(|| "none".into());
-    ctx.db.with(|c| {
-        let mut v = View::default();
-        let mut s = c.prepare(
-            "SELECT path,name,kind,line,end_line,sig,parent FROM ci_syms WHERE scope=?1 AND path NOT IN (SELECT path FROM ci_files WHERE scope=?2)
-             UNION ALL SELECT path,name,kind,line,end_line,sig,parent FROM ci_syms WHERE scope=?2",
-        )?;
-        let rows = s.query_map(params![b, w], |r| {
-            Ok(Sym { path: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, end: r.get(4)?, sig: r.get(5)?, parent: r.get(6)? })
-        })?;
-        for r in rows {
-            v.syms.push(r?);
-        }
-        let mut s = c.prepare(
-            "SELECT path,name,kind,line,text,from_name,from_line FROM ci_refs WHERE scope=?1 AND path NOT IN (SELECT path FROM ci_files WHERE scope=?2)
-             UNION ALL SELECT path,name,kind,line,text,from_name,from_line FROM ci_refs WHERE scope=?2",
-        )?;
-        let rows = s.query_map(params![b, w], |r| {
-            Ok(Ref { path: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, line: r.get(3)?, text: r.get(4)?, from: r.get(5)?, from_line: r.get(6)? })
-        })?;
-        for r in rows {
-            v.refs.push(r?);
-        }
-        // keep only references to names defined somewhere in the effective view
-        let defined: HashSet<&str> = v.syms.iter().map(|s| s.name.as_str()).collect();
-        let refs = std::mem::take(&mut v.refs);
-        v.refs = refs.into_iter().filter(|r| defined.contains(r.name.as_str())).collect();
-        Ok(v)
-    })
+    let b = load_part(ctx, &base_scope(repo_id, base), false)?;
+    let w = match wt_id {
+        Some(id) => load_part(ctx, &wt_scope(id), true)?,
+        None => Arc::new(Part::default()),
+    };
+    Ok(View::new(b, w))
 }
 
 /// Build base + delta and load the effective view. Blocking.
@@ -923,7 +1123,7 @@ fn overlaps(r: &Option<Vec<(u32, u32)>>, a: u32, b: u32) -> bool {
 }
 
 pub fn changed_syms<'a>(v: &'a View, cs: &ChangeSet) -> Vec<&'a Sym> {
-    v.syms.iter().filter(|s| cs.get(&s.path).map(|r| overlaps(r, s.line, s.end)).unwrap_or(false)).collect()
+    v.syms().filter(|s| cs.get(&s.path).map(|r| overlaps(r, s.line, s.end)).unwrap_or(false)).collect()
 }
 
 // ---------------------------------------------------------------- rendering
@@ -958,18 +1158,18 @@ impl Out {
 
 fn rank_names(v: &View) -> HashMap<&str, f64> {
     let mut defs: HashMap<&str, usize> = HashMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         *defs.entry(&s.name).or_default() += 1;
     }
     let mut inc: HashMap<&str, f64> = HashMap::new();
-    for r in &v.refs {
+    for r in v.refs() {
         if let Some(d) = defs.get(r.name.as_str()) {
             *inc.entry(&r.name).or_default() += 1.0 / *d as f64;
         }
     }
     // one propagation step: a symbol used by popular symbols is popular too
     let base = inc.clone();
-    for r in &v.refs {
+    for r in v.refs() {
         if r.from.is_empty() || !defs.contains_key(r.name.as_str()) {
             continue;
         }
@@ -1043,13 +1243,12 @@ fn render_dir(entries: Vec<FileEntry>, indent: usize, depth: usize, out: &mut Ou
 pub fn render_outline(v: &View, path: &str, cap: usize) -> String {
     let clean = path.trim_matches('/');
     let target_path = v
-        .syms
-        .iter()
+        .syms()
         .map(|s| s.path.as_str())
-        .chain(v.refs.iter().map(|r| r.path.as_str()))
+        .chain(v.refs().map(|r| r.path.as_str()))
         .find(|p| *p == clean || p.ends_with(&format!("/{clean}")))
         .unwrap_or(clean);
-    let mut syms: Vec<&Sym> = v.syms.iter().filter(|s| s.path == target_path).collect();
+    let mut syms: Vec<&Sym> = v.syms().filter(|s| s.path == target_path).collect();
     syms.sort_by_key(|s| (s.line, s.end));
     let mut out = Out::new(cap);
     if syms.is_empty() {
@@ -1057,8 +1256,7 @@ pub fn render_outline(v: &View, path: &str, cap: usize) -> String {
         return out.finish("code_map");
     }
     let imports: Vec<&str> = v
-        .refs
-        .iter()
+        .refs()
         .filter(|r| r.path == target_path && r.kind == "import")
         .map(|r| r.name.as_str())
         .collect::<BTreeSet<_>>()
@@ -1072,7 +1270,7 @@ pub fn render_outline(v: &View, path: &str, cap: usize) -> String {
     let mut outgoing_by_from: HashMap<&str, usize> = HashMap::new();
     let mut ext_callers: BTreeSet<String> = BTreeSet::new();
     let sym_names: HashSet<&str> = syms.iter().map(|s| s.name.as_str()).collect();
-    for r in &v.refs {
+    for r in v.refs() {
         if r.kind == "import" {
             continue;
         }
@@ -1111,12 +1309,12 @@ pub fn render_outline(v: &View, path: &str, cap: usize) -> String {
 
 pub fn render_map(v: &View, path: Option<&str>, depth: usize, cap: usize) -> String {
     let prefix = path.unwrap_or("").trim_matches('/').to_string();
-    if !prefix.is_empty() && v.syms.iter().any(|s| s.path == prefix) && !v.syms.iter().any(|s| s.path.starts_with(&format!("{prefix}/"))) {
+    if !prefix.is_empty() && v.syms().any(|s| s.path == prefix) && !v.syms().any(|s| s.path.starts_with(&format!("{prefix}/"))) {
         return render_outline(v, &prefix, cap);
     }
     let uses = Use::new(v);
     let mut by_file: BTreeMap<&str, Vec<&Sym>> = BTreeMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         by_file.entry(&s.path).or_default().push(s);
     }
     let mut entries = vec![];
@@ -1206,13 +1404,13 @@ impl<'a> Use<'a> {
     fn new(v: &'a View) -> Self {
         let mut defs: HashMap<&str, usize> = HashMap::new();
         let mut fams: HashMap<&str, HashSet<u8>> = HashMap::new();
-        for s in &v.syms {
+        for s in v.syms() {
             *defs.entry(&s.name).or_default() += 1;
             fams.entry(&s.name).or_default().insert(Self::family(&s.path));
         }
         let plain = |n: &str| n.chars().all(|c| c.is_ascii_lowercase());
         let mut users: HashMap<(&str, u8), HashSet<&str>> = HashMap::new();
-        for r in &v.refs {
+        for r in v.refs() {
             let f = Self::family(&r.path);
             if !fams.get(r.name.as_str()).is_some_and(|x| x.contains(&f)) || (r.kind == "use" && plain(&r.name)) {
                 continue;
@@ -1275,10 +1473,10 @@ impl<'a> Use<'a> {
 pub fn render_brief_map(v: &View, tokens: usize) -> String {
     let uses = Use::new(v);
     let mut by_file: BTreeMap<&str, Vec<&Sym>> = BTreeMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         by_file.entry(&s.path).or_default().push(s);
     }
-    let nsyms = v.syms.len();
+    let nsyms = v.syms().count();
     let mut files: Vec<(&str, f64, Vec<&Sym>)> = by_file
         .into_iter()
         .map(|(p, ss)| {
@@ -1331,7 +1529,7 @@ pub fn find_items<'a>(v: &'a View, q: &str, kind: Option<&str>) -> Vec<&'a Sym> 
     let terms = query_terms(q);
     let ql = q.to_lowercase();
     let mut hits: Vec<(f64, &Sym)> = vec![];
-    for s in &v.syms {
+    for s in v.syms() {
         if kind.map(|k| k != s.kind).unwrap_or(false) {
             continue;
         }
@@ -1470,8 +1668,9 @@ pub struct ContentHit<'a> {
 /// query's words first, then a name that holds one of the words, then more lines. This
 /// finds a function by what it does when its name does not say so.
 pub fn by_content<'a>(v: &'a View, lines: &[(String, u32, String)], terms: &[String], kind: Option<&str>) -> Vec<ContentHit<'a>> {
+    let all: Vec<&'a Sym> = v.syms().collect();
     let mut by_path: HashMap<&str, Vec<(usize, &Sym)>> = HashMap::new();
-    for (i, s) in v.syms.iter().enumerate() {
+    for (i, s) in all.iter().copied().enumerate() {
         by_path.entry(&s.path).or_default().push((i, s));
     }
     let mut groups: HashMap<(String, Option<usize>), ContentHit> = HashMap::new();
@@ -1488,10 +1687,10 @@ pub fn by_content<'a>(v: &'a View, lines: &[(String, u32, String)], terms: &[Str
                 .or_else(|| ss.iter().filter(|(_, s)| s.line > *n && s.line - *n <= 4).min_by_key(|(_, s)| s.line))
                 .map(|(i, _)| *i)
         });
-        if kind.is_some_and(|k| inner.map(|i| v.syms[i].kind != k).unwrap_or(true)) {
+        if kind.is_some_and(|k| inner.map(|i| all[i].kind != k).unwrap_or(true)) {
             continue;
         }
-        let g = groups.entry((p.clone(), inner)).or_insert_with(|| ContentHit { path: p.clone(), sym: inner.map(|i| &v.syms[i]), terms: BTreeSet::new(), lines: vec![] });
+        let g = groups.entry((p.clone(), inner)).or_insert_with(|| ContentHit { path: p.clone(), sym: inner.map(|i| all[i]), terms: BTreeSet::new(), lines: vec![] });
         g.terms.extend(matched);
         g.lines.push(*n);
     }
@@ -1606,7 +1805,7 @@ fn has_word(text: &str, w: &str) -> bool {
 impl<'a> Resolver<'a> {
     pub fn new(v: &'a View) -> Resolver<'a> {
         let mut imports: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
-        for r in &v.refs {
+        for r in v.refs() {
             if r.kind == "import" {
                 imports.entry((r.path.as_str(), r.name.as_str())).or_default().push(r.text.as_str());
             }
@@ -1654,12 +1853,11 @@ pub struct RefHit<'a> {
 /// Definitions matching `sym` and every name match, exact ones first.
 pub fn refs_of<'a>(v: &'a View, sym: &str) -> (Vec<&'a Sym>, Vec<RefHit<'a>>) {
     let (parent, name) = split_symbol(sym);
-    let defs: Vec<&Sym> = v.syms.iter().filter(|s| s.name == name && parent.map(|p| s.parent == p).unwrap_or(true)).collect();
-    let def_lines: HashSet<(&str, u32)> = v.syms.iter().filter(|s| s.name == name).map(|s| (s.path.as_str(), s.line)).collect();
+    let defs: Vec<&Sym> = v.syms().filter(|s| s.name == name && parent.map(|p| s.parent == p).unwrap_or(true)).collect();
+    let def_lines: HashSet<(&str, u32)> = v.syms().filter(|s| s.name == name).map(|s| (s.path.as_str(), s.line)).collect();
     let res = Resolver::new(v);
     let mut hits: Vec<RefHit> = v
-        .refs
-        .iter()
+        .refs()
         .filter(|r| r.name == name && !def_lines.contains(&(r.path.as_str(), r.line)))
         .map(|r| RefHit { r, exact: defs.iter().any(|d| res.exact(d, r)) })
         .collect();
@@ -1683,9 +1881,9 @@ pub fn render_refs(v: &View, sym: &str, cap: usize) -> String {
     if !defs.is_empty() {
         let mut callees: BTreeSet<String> = BTreeSet::new();
         for d in &defs {
-            for r in &v.refs {
+            for r in v.refs() {
                 if r.path == d.path && r.from == d.name && r.line >= d.line && r.line <= d.end && r.kind != "import" && r.name != d.name {
-                    let target_defs: Vec<&Sym> = v.syms.iter().filter(|s| s.name == r.name).collect();
+                    let target_defs: Vec<&Sym> = v.syms().filter(|s| s.name == r.name).collect();
                     if target_defs.len() == 1 {
                         callees.insert(format!("{} ({}:{})", r.name, target_defs[0].path, target_defs[0].line));
                     } else if !target_defs.is_empty() {
@@ -1759,9 +1957,9 @@ pub fn render_symbol(v: &View, root: &Path, sym: &str, path_filter: Option<&str>
             out.line(format!("  called by: {}", exact_callers.join(", ")));
         }
         let mut callees: BTreeSet<String> = BTreeSet::new();
-        for r in &v.refs {
+        for r in v.refs() {
             if r.path == d.path && r.from == d.name && r.line >= d.line && r.line <= d.end && r.kind != "import" && r.name != d.name {
-                if let Some(td) = v.syms.iter().find(|s| s.name == r.name) {
+                if let Some(td) = v.syms().find(|s| s.name == r.name) {
                     callees.insert(format!("{} ({}:{})", r.name, td.path, td.line));
                 }
             }
@@ -1811,7 +2009,7 @@ pub struct Dependent {
 pub fn dependents(v: &View, changed: &[&Sym]) -> Vec<Dependent> {
     let res = Resolver::new(v);
     let mut by_name: HashMap<&str, Vec<&Ref>> = HashMap::new();
-    for r in &v.refs {
+    for r in v.refs() {
         by_name.entry(&r.name).or_default().push(r);
     }
     let mut frontier: Vec<(Sym, bool)> = changed.iter().filter(|s| !is_noise(&s.kind, &s.name)).map(|s| ((*s).clone(), true)).collect();
@@ -1827,7 +2025,7 @@ pub fn dependents(v: &View, changed: &[&Sym]) -> Vec<Dependent> {
                 if r.from.is_empty() {
                     continue;
                 }
-                let Some(from) = v.syms.iter().find(|s| s.path == r.path && s.name == r.from && s.line == r.from_line) else { continue };
+                let Some(from) = v.syms().find(|s| s.path == r.path && s.name == r.from && s.line == r.from_line) else { continue };
                 if is_noise(&from.kind, &from.name) {
                     continue;
                 }
@@ -1894,8 +2092,7 @@ pub struct WtChange {
 pub fn wt_change(v: &View, cs: &ChangeSet, label: &str, wt_id: &str) -> WtChange {
     let ch = changed_syms(v, cs);
     let used = v
-        .refs
-        .iter()
+        .refs()
         .filter(|r| cs.get(&r.path).map(|rg| overlaps(rg, r.line, r.line)).unwrap_or(false))
         .map(|r| r.name.clone())
         .collect();
@@ -2015,12 +2212,100 @@ fn wt_row(ctx: &Ctx, w: &Value) -> Wt {
 
 fn target_for_repo(ctx: &Ctx, repo_id: &str, wt: Option<Wt>) -> Result<Target, String> {
     let r = ctx.db.query("SELECT * FROM repos WHERE id=?1", [repo_id])?.into_iter().next().ok_or("unknown repo")?;
+    let measured = closest_bases().lk().get(&(ctx.db.id, repo_id.to_string())).cloned();
     Ok(Target {
         repo_id: repo_id.into(),
         repo_path: PathBuf::from(r["path"].as_str().unwrap_or("")),
-        branch: work_base(ctx, repo_id).unwrap_or_else(|| r["default_branch"].as_str().unwrap_or("main").into()),
+        branch: measured.or_else(|| work_base(ctx, repo_id)).unwrap_or_else(|| r["default_branch"].as_str().unwrap_or("main").into()),
         wt,
     })
+}
+
+/// Per repo, the commit closest to what its agents have checked out, measured in the background.
+fn closest_bases() -> &'static Mutex<HashMap<(usize, String), String>> {
+    static L: OnceLock<Mutex<HashMap<(usize, String), String>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The commit the index of `repo_id` is best built on: of the commits agents started from,
+/// the configured branch and each remote's default, the one from which the agents' checkouts
+/// differ in the fewest files. Each agent's part of the index is then only what it changed,
+/// even when the configured branch is far behind the branch its pull request is on.
+pub fn closest_base(ctx: &Ctx, repo_id: &str) -> Option<String> {
+    let r = ctx.db.query("SELECT path, default_branch FROM repos WHERE id=?1", [repo_id]).ok()?.into_iter().next()?;
+    let repo = PathBuf::from(r["path"].as_str()?);
+    let wts: Vec<PathBuf> = ctx
+        .db
+        .query("SELECT path FROM worktrees WHERE repo_id=?1 AND state='active' AND agent_id IS NOT NULL", [repo_id])
+        .ok()?
+        .iter()
+        .filter_map(|w| w["path"].as_str().map(PathBuf::from))
+        .filter(|p| p.is_dir())
+        .collect();
+    if wts.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = work_base(ctx, repo_id).into_iter().collect();
+    names.extend(r["default_branch"].as_str().map(str::to_string));
+    if let Ok(heads) = git(&repo, &["for-each-ref", "--format=%(refname)", "refs/remotes/*/HEAD"]) {
+        names.extend(heads.lines().map(str::to_string));
+    }
+    let current = ctx.db.query("SELECT commit_id FROM ci_snap WHERE repo_id=?1", [repo_id]).ok().and_then(|x| x.first().and_then(|r| r["commit_id"].as_str().map(str::to_string)));
+    // The commit the index is built on now competes too, so it is only left for a clearly closer one.
+    names.extend(current.clone());
+    let mut cands: Vec<String> = vec![];
+    for n in names {
+        if let Ok(c) = inspect::inspect_revision(&repo, &n) {
+            if !cands.contains(&c) {
+                cands.push(c);
+            }
+        }
+    }
+    if cands.len() < 2 {
+        return cands.pop();
+    }
+    let cost = |c: &str| -> usize {
+        wts.iter()
+            .map(|w| git(w, &["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", c, "HEAD"]).map(|o| o.lines().count()).unwrap_or(usize::MAX / wts.len().max(1)))
+            .sum()
+    };
+    let costs: Vec<(usize, String)> = cands.into_iter().map(|c| (cost(&c), c)).collect();
+    let best = costs.iter().min_by_key(|x| x.0)?.clone();
+    // Moving the base rebuilds every agent's part, so the snapshot already built stays
+    // unless another commit is clearly closer: a tenth fewer files, and more than a few.
+    if let Some(cur) = costs.iter().find(|x| Some(&x.1) == current.as_ref()) {
+        if cur.0 <= best.0 + best.0 / 10 + wts.len() * 5 {
+            return Some(cur.1.clone());
+        }
+    }
+    Some(best.1)
+}
+
+/// Measure every repo's closest base again, when the agents' worktrees changed or every ten
+/// minutes. Runs in the background, never on a request.
+fn measure_bases(ctx: &Ctx) {
+    static LAST: OnceLock<Mutex<HashMap<usize, (Instant, String)>>> = OnceLock::new();
+    let rows = ctx.db.query("SELECT repo_id, id, base_commit FROM worktrees WHERE state='active' AND agent_id IS NOT NULL ORDER BY id", []).unwrap_or_default();
+    let seen: String = rows.iter().map(|r| format!("{}:{};", r["id"].as_str().unwrap_or(""), r["base_commit"].as_str().unwrap_or(""))).collect();
+    {
+        let g = LAST.get_or_init(|| Mutex::new(HashMap::new())).lk();
+        if g.get(&ctx.db.id).is_some_and(|(t, s)| *s == seen && t.elapsed() < Duration::from_secs(600)) {
+            return;
+        }
+    }
+    let repos: BTreeSet<&str> = rows.iter().filter_map(|r| r["repo_id"].as_str()).collect();
+    let mut found = HashMap::new();
+    for id in repos {
+        if let Some(c) = closest_base(ctx, id) {
+            found.insert((ctx.db.id, id.to_string()), c);
+        }
+    }
+    {
+        let mut g = closest_bases().lk();
+        g.retain(|k, _| k.0 != ctx.db.id);
+        g.extend(found);
+    }
+    LAST.get_or_init(|| Mutex::new(HashMap::new())).lk().insert(ctx.db.id, (Instant::now(), seen));
 }
 
 /// The commit most of this repo's working agents started from, when agents are at work.
@@ -2322,8 +2607,12 @@ pub fn tidy(ctx: &Ctx) -> Result<Option<String>, String> {
     let index = index_lock().lk();
     let files: i64 = ctx.db.with(|c| c.query_row("SELECT count(*) FROM ci_files", [], |r| r.get(0)))?;
     let all = files > TIDY_MAX_FILES;
-    // Kept, unless the whole index goes: each repo's base snapshot, and the worktrees Philium still runs.
-    let gone = if all { "1".to_string() } else { "NOT (scope LIKE 'b:%' OR scope IN (SELECT 'w:'||id FROM worktrees WHERE state='active'))".to_string() };
+    // Kept, unless the whole index goes: the base snapshot of each repo Philium still has, and the worktrees it still runs.
+    let gone = if all {
+        "1".to_string()
+    } else {
+        "NOT (scope IN (SELECT 'b:'||s.repo_id||':'||s.commit_id FROM ci_snap s JOIN repos r ON r.id=s.repo_id) OR scope IN (SELECT 'w:'||id FROM worktrees WHERE state='active'))".to_string()
+    };
     for t in ["ci_refs", "ci_syms", "ci_files"] {
         while ctx.db.with(|c| c.execute(&format!("DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {gone} LIMIT {TIDY_STEP})"), []))? > 0 {
             breathe();
@@ -2333,7 +2622,9 @@ pub fn tidy(ctx: &Ctx) -> Result<Option<String>, String> {
         ctx.db.with(|c| c.execute_batch("DELETE FROM ci_wt; DELETE FROM ci_snap;"))?;
     } else {
         ctx.db.exec("DELETE FROM ci_wt WHERE wt_id NOT IN (SELECT id FROM worktrees WHERE state='active')", [])?;
+        ctx.db.exec("DELETE FROM ci_snap WHERE repo_id NOT IN (SELECT id FROM repos)", [])?;
     }
+    forget_loaded(ctx);
     drop(index);
     let mut after_id = 0i64;
     loop {
@@ -2408,6 +2699,7 @@ fn watcher(ctx: Arc<Ctx>) {
         if n < 1 {
             continue;
         }
+        measure_bases(&ctx);
         if let Ok(cl) = clash_changes(&ctx, None) {
             publish(&ctx, &cl, None);
         }
@@ -2425,7 +2717,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
     let rank = rank_names(v);
     let symbol_level = args["level"].as_str() == Some("symbol");
     let mut def_files: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         def_files.entry(&s.name).or_default().insert(&s.path);
     }
     let marks = if args["worktrees"].as_bool().unwrap_or(false) { changed_worktrees(ctx, Some(&l.t.repo_id)).unwrap_or_default() } else { vec![] };
@@ -2442,7 +2734,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
     let by_rank = |a: &&Sym, b: &&Sym| rank.get(b.name.as_str()).unwrap_or(&0.0).partial_cmp(rank.get(a.name.as_str()).unwrap_or(&0.0)).unwrap_or(std::cmp::Ordering::Equal);
     if symbol_level {
         let focus = args["path"].as_str();
-        let mut syms: Vec<&Sym> = v.syms.iter().filter(|s| match focus {
+        let mut syms: Vec<&Sym> = v.syms().filter(|s| match focus {
             Some(f) => s.path == f,
             None => s.parent.is_empty(),
         }).collect();
@@ -2456,7 +2748,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
             .collect();
         // Edge weight = number of references between the two symbols.
         let mut w: BTreeMap<(String, String), (u32, String)> = BTreeMap::new();
-        for r in &v.refs {
+        for r in v.refs() {
             if let (Some(to), Some(from)) = (ids.get(r.name.as_str()), ids.get(r.from.as_str())) {
                 if from != to {
                     w.entry((from.clone(), to.clone())).or_insert((0, r.kind.clone())).0 += 1;
@@ -2482,7 +2774,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
         return json!({ "nodes": nodes, "edges": edges, "truncated": truncated, "level": "symbol" });
     }
     let mut frank: HashMap<&str, f64> = HashMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         *frank.entry(&s.path).or_default() += rank.get(s.name.as_str()).copied().unwrap_or(0.0);
     }
     let mut files: Vec<(&str, f64)> = frank.into_iter().collect();
@@ -2492,7 +2784,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
     let keep: HashSet<&str> = files.iter().map(|f| f.0).collect();
     let nodes: Vec<Value> = files.iter().map(|(p, r)| json!({ "id": p, "label": p.rsplit('/').next().unwrap_or(p), "kind": "file", "group": dir_of(p), "rank": r, "changed_by": mark_for(p, None) })).collect();
     let mut weight: HashMap<(&str, &str), u32> = HashMap::new();
-    for r in &v.refs {
+    for r in v.refs() {
         let Some(df) = def_files.get(r.name.as_str()) else { continue };
         if df.len() > 3 || !keep.contains(r.path.as_str()) {
             continue;
@@ -2513,7 +2805,7 @@ fn build_graph(ctx: &Ctx, l: &Loaded, args: &Value) -> Value {
         deg.entry(b).or_default().0 += w;
     }
     let mut nsyms: HashMap<&str, u32> = HashMap::new();
-    for s in &v.syms {
+    for s in v.syms() {
         *nsyms.entry(&s.path).or_default() += 1;
     }
     let nodes: Vec<Value> = nodes.into_iter().map(|mut n| {
@@ -2605,7 +2897,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                     "tree" => {
                         let rank = rank_names(&l.view);
                         let mut by: BTreeMap<&str, Vec<&Sym>> = BTreeMap::new();
-                        for s in &l.view.syms {
+                        for s in l.view.syms() {
                             by.entry(&s.path).or_default().push(s);
                         }
                         let mut files: Vec<Value> = by
@@ -2816,7 +3108,7 @@ pub fn prompt_map(ctx: &Ctx, repo_id: &str, wt_path: Option<&Path>, tokens: usiz
             );
         }
     }
-    if let Some(view) = view.filter(|v| !v.syms.is_empty()) {
+    if let Some(view) = view.filter(|v| v.syms().next().is_some()) {
         let cache_key = if wt_arg.is_none() {
             base_commit.map(|c| (repo_id.to_string(), c, tokens))
         } else {
@@ -3252,6 +3544,8 @@ mod tests {
         // A poisoned reference would fail load_view's typed row decoding. Status must
         // still count it without decoding any reference payload (no schema change).
         f.ctx.db.exec("INSERT INTO ci_refs VALUES(?1,'src/b.rs','helper','call','not-an-integer','helper()', 'caller',2)", [&scope]).unwrap();
+        // Written behind the index's back, so the copy it already loaded must go.
+        forget_loaded(&f.ctx);
         assert!(load_view(&f.ctx, "status", &base, None).is_err());
         let mut expected = expected;
         expected["refs"] = json!(expected["refs"].as_i64().unwrap() + 1);
@@ -3271,15 +3565,15 @@ mod tests {
             assert_eq!(status[key], expected[key], "status still counts base rows: {key}");
         }
         let delta = load_view(&f.ctx, "status", &base, Some("local:status")).unwrap();
-        assert_eq!(delta.syms.iter().map(|s| s.name.as_str()).collect::<HashSet<_>>(), HashSet::from(["replacement", "fresh"]));
-        assert!(delta.refs.is_empty());
+        assert_eq!(delta.syms().map(|s| s.name.as_str()).collect::<HashSet<_>>(), HashSet::from(["replacement", "fresh"]));
+        assert!(delta.refs().next().is_none());
         sh(&f.root, &["restore", "src/a.rs", "src/b.rs"]);
         std::fs::remove_file(f.root.join("src/new.rs")).unwrap();
         let reverted = call(&f.ctx, "status", args).await.unwrap();
         assert_eq!(reverted["worktree"]["delta_files"], 0);
         let restored = load_view(&f.ctx, "status", &base, Some("local:status")).unwrap();
-        assert_eq!(restored.syms.len(), view.syms.len());
-        assert_eq!(restored.refs.len(), view.refs.len());
+        assert_eq!(restored.syms().count(), view.syms().count());
+        assert_eq!(restored.refs().count(), view.refs().count());
         assert!(call(&f.ctx, "status", json!({"repo_id":"missing"})).await.is_err());
     }
 
@@ -3332,6 +3626,7 @@ mod tests {
         f.ctx.db.exec("INSERT INTO agents(id,name,model_ref,repo_id,created_at,last_active_at) VALUES('rc1','rc-agent','p/m','status',0,0)", []).unwrap();
         // Poison ci_refs so load_view fails; repo_context must still succeed because it does not load View.
         f.ctx.db.exec("INSERT INTO ci_refs VALUES(?1,'src/b.rs','helper','call','not-an-integer','helper()','caller',2)", [&scope]).unwrap();
+        forget_loaded(&f.ctx);
         assert!(load_view(&f.ctx, "status", &base, None).is_err());
         let out = mcp_call(&f.ctx, "rc1", "repo_context", json!({"include_prs": false})).await.unwrap();
         assert!(out.as_str().unwrap_or("").contains("repo: Fixture"), "{out}");
@@ -3348,11 +3643,12 @@ mod tests {
             c.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1950000) INSERT INTO ci_refs SELECT ?1,'src/b.rs','helper','call',x,'helper(2)','caller',2 FROM n", [&scope])?;
             Ok(())
         }).unwrap();
+        forget_loaded(&f.ctx);
         let target = resolve(&f.ctx, &json!({"repo_id":"status"})).unwrap();
         let before = Instant::now();
         let loaded = load(&f.ctx, target, true).await.unwrap();
         let before_time = before.elapsed();
-        assert_eq!(loaded.view.refs.len(), 1_950_000);
+        assert_eq!(loaded.view.refs().count(), 1_950_000);
         drop(loaded);
         let after = Instant::now();
         let status = call(&f.ctx, "status", json!({"repo_id":"status"})).await.unwrap();
@@ -3406,7 +3702,7 @@ mod tests {
         let ctx = fresh_ctx();
         let r = repo();
         let (v, base) = index_target(&ctx, "r1", &r, "main", None, true).unwrap();
-        assert!(v.syms.iter().any(|s| s.name == "helper"));
+        assert!(v.syms().any(|s| s.name == "helper"));
         let (defs, refs) = refs_of(&v, "helper");
         assert_eq!(defs.len(), 1);
         assert!(refs.iter().any(|x| x.r.path == "src/b.rs" && x.r.from == "caller" && x.exact));
@@ -3416,11 +3712,11 @@ mod tests {
         std::fs::write(w.join("src/c.rs"), "pub fn fresh() { crate::a::helper(1); }\n").unwrap();
         let (v2, base2) = index_target(&ctx, "r1", &r, "main", Some(("w1", &w)), true).unwrap();
         assert_eq!(base, base2);
-        assert!(!v2.syms.iter().any(|s| s.name == "other"), "delta shadows a.rs (other removed)");
-        assert!(v2.syms.iter().any(|s| s.name == "fresh"));
-        assert!(v2.syms.iter().any(|s| s.name == "caller"), "unchanged file still from base");
+        assert!(!v2.syms().any(|s| s.name == "other"), "delta shadows a.rs (other removed)");
+        assert!(v2.syms().any(|s| s.name == "fresh"));
+        assert!(v2.syms().any(|s| s.name == "caller"), "unchanged file still from base");
         let (v1, _) = index_target(&ctx, "r1", &r, "main", None, true).unwrap();
-        assert!(v1.syms.iter().any(|s| s.name == "other"), "base untouched by delta");
+        assert!(v1.syms().any(|s| s.name == "other"), "base untouched by delta");
         assert_eq!(ensure_delta(&ctx, "r1", &base, "w1", &w, true).unwrap(), 0, "incremental: nothing to reparse");
 
         let cs = change_set(&w, &base);
@@ -3434,6 +3730,73 @@ mod tests {
         assert!(txt.contains("src/b.rs") && txt.contains("helper"), "{txt}");
     }
 
+    /// Twenty agents on one repo share one copy of the base in memory, see only their own
+    /// changes over it, and drop references to names their changes removed.
+    #[test]
+    fn worktrees_share_the_loaded_base_and_see_their_own_changes() {
+        let ctx = fresh_ctx();
+        let r = repo();
+        let (_, base) = index_target(&ctx, "r1", &r, "main", None, true).unwrap();
+        let a = worktree(&r, "one");
+        let b = worktree(&r, "two");
+        // Worktree one drops `other` and `helper` (and the call to it); two adds a file.
+        std::fs::write(a.join("src/a.rs"), "pub struct Cfg { x: u32 }\n").unwrap();
+        std::fs::write(b.join("src/d.rs"), "pub fn extra() {}\n").unwrap();
+        let (va, _) = index_target(&ctx, "r1", &r, "main", Some(("wa", &a)), true).unwrap();
+        let (vb, _) = index_target(&ctx, "r1", &r, "main", Some(("wb", &b)), true).unwrap();
+        assert!(Arc::ptr_eq(&va.base, &vb.base), "one base in memory for both");
+        assert!(!va.syms().any(|s| s.name == "helper" || s.name == "other"));
+        assert!(!va.refs().any(|x| x.name == "helper"), "no references to a name the worktree removed");
+        assert!(!va.syms().any(|s| s.name == "extra"), "another worktree's file is not seen");
+        assert!(vb.syms().any(|s| s.name == "extra") && vb.syms().any(|s| s.name == "helper"));
+        assert!(vb.refs().any(|x| x.name == "helper" && x.path == "src/b.rs"));
+
+        // A later change is seen on the next look; the cached copy does not hide it.
+        std::fs::write(b.join("src/d.rs"), "pub fn extra2() {}\n").unwrap();
+        let (vb2, _) = index_target(&ctx, "r1", &r, "main", Some(("wb", &b)), true).unwrap();
+        assert!(vb2.syms().any(|s| s.name == "extra2") && !vb2.syms().any(|s| s.name == "extra"));
+        assert!(Arc::ptr_eq(&vb.base, &vb2.base), "the base is not read again");
+
+        // A view built from the cache equals one read fresh from the database.
+        forget_loaded(&ctx);
+        let fresh = load_view(&ctx, "r1", &base, Some("wb")).unwrap();
+        let key = |v: &View| {
+            let mut s: Vec<String> = v.syms().map(|s| format!("{}:{}:{}", s.path, s.name, s.line)).collect();
+            s.extend(v.refs().map(|r| format!("{}:{}:{}:{}", r.path, r.name, r.line, r.from)));
+            s.sort();
+            s
+        };
+        assert_eq!(key(&fresh), key(&vb2));
+
+        // Removing a worktree drops its rows at once.
+        forget_worktree(&ctx, "wa").unwrap();
+        let n = ctx.db.query("SELECT (SELECT count(*) FROM ci_files WHERE scope='w:wa')+(SELECT count(*) FROM ci_syms WHERE scope='w:wa')+(SELECT count(*) FROM ci_wt WHERE wt_id='wa') AS n", []).unwrap();
+        assert_eq!(n[0]["n"].as_i64(), Some(0));
+        for p in [&a, &b] {
+            let _ = std::fs::remove_dir_all(p);
+        }
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// Loading the index reads on its own connection, so a write is never held up by it.
+    #[test]
+    fn loading_the_index_does_not_hold_the_writer() {
+        let dir = crate::ctx::test_dir("ci-read");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.db")).unwrap();
+        db.with(|c| c.execute_batch(SCHEMA)).unwrap();
+        let ctx = Ctx::new(db, dir.clone(), dir.join("root"), crate::gateway::Gateway::new("t".into(), None), "http://127.0.0.1:9".into());
+        let r = repo();
+        let (_, base) = index_target(&ctx, "r1", &r, "main", None, true).unwrap();
+        forget_loaded(&ctx);
+        // With the writer held, a load still finishes: it does not need it.
+        let c2 = ctx.clone();
+        let b2 = base.clone();
+        let v = ctx.db.with(|_| Ok(std::thread::spawn(move || load_view(&c2, "r1", &b2, None).map(|v| v.syms().count())).join().unwrap())).unwrap();
+        assert!(v.unwrap() > 0);
+        let _ = std::fs::remove_dir_all(&r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn graph_weights() {
         let ctx = fresh_ctx();
@@ -3464,14 +3827,18 @@ mod tests {
             ctx.db.exec("INSERT INTO ci_refs(scope,path,name,kind,line,text,from_name,from_line) VALUES(?1,'a.rs','n','call',1,'t','f',1)", [scope]).unwrap();
             ctx.db.exec("INSERT INTO ci_wt(wt_id,repo_id,base_commit,indexed_at) VALUES(?1,'r','c',0) ON CONFLICT DO NOTHING", [scope.trim_start_matches("w:")]).unwrap();
         };
-        for s in ["b:r:c", "w:live", "w:done", "w:gone", "w:ext:r:mine", "w:local:r"] {
+        for s in ["b:r:c", "b:r:old", "b:x:c", "w:live", "w:done", "w:gone", "w:ext:r:mine", "w:local:r"] {
             fill(s);
         }
+        // Repo r's snapshot is commit c; repo x was removed from Philium.
+        ctx.db.exec("INSERT INTO ci_snap(repo_id,commit_id,built_at) VALUES('r','c',0),('x','c',0)", []).unwrap();
         let detail: Vec<String> = (0..500).map(|i| format!("example-app/internal/service/file{i}.go: Symbol{i}")).collect();
         ctx.log_event("code_clash", None, &json!({ "a": "x", "b": "y", "severity": "same_file", "detail": detail }));
         assert_eq!(tidy(&ctx).unwrap(), None, "nothing worth giving back to the disk");
         let scopes: Vec<String> = ctx.db.query("SELECT DISTINCT scope FROM ci_refs ORDER BY scope", []).unwrap().iter().map(|r| r["scope"].as_str().unwrap().to_string()).collect();
-        assert_eq!(scopes, vec!["b:r:c", "w:live"], "only the base and the worktree still running stay");
+        assert_eq!(scopes, vec!["b:r:c", "w:live"], "only the current base of a known repo and the worktree still running stay");
+        let snaps = ctx.db.query("SELECT repo_id FROM ci_snap", []).unwrap();
+        assert_eq!(snaps.len(), 1);
         let wts: Vec<String> = ctx.db.query("SELECT wt_id FROM ci_wt", []).unwrap().iter().map(|r| r["wt_id"].as_str().unwrap().to_string()).collect();
         assert_eq!(wts, vec!["live"]);
         let ev = ctx.db.query("SELECT body FROM events WHERE kind='code_clash'", []).unwrap();
@@ -3524,6 +3891,46 @@ mod tests {
         assert_eq!(target_for_repo(&ctx, "r", None).unwrap().branch, "release/v0.9.0", "with no agent at work, the checkout's own branch");
     }
 
+    /// A configured branch far behind what agents work on is not used to build the index:
+    /// the commit their checkouts differ from least is, and only clearly closer ones move it.
+    #[test]
+    fn the_index_base_is_the_commit_closest_to_the_agents_checkouts() {
+        let ctx = fresh_ctx();
+        let r = repo();
+        let old = git(&r, &["rev-parse", "HEAD"]).unwrap();
+        // The project moved on by many files after the configured branch was set.
+        for i in 0..30 {
+            std::fs::write(r.join(format!("src/m{i}.rs")), format!("pub fn m{i}() {{}}\n")).unwrap();
+        }
+        sh(&r, &["add", "."]);
+        sh(&r, &["commit", "-q", "-m", "later"]);
+        let new = git(&r, &["rev-parse", "HEAD"]).unwrap();
+        sh(&r, &["branch", "old", &old]);
+        ctx.db.exec("INSERT INTO repos(id,name,path,added_at,default_branch) VALUES('r','r',?1,0,'old')", [r.to_string_lossy()]).unwrap();
+        // The agent's checkout is the new code plus one change of its own, started from the old branch.
+        let w = worktree(&r, "pr");
+        std::fs::write(w.join("src/m0.rs"), "pub fn changed() {}\n").unwrap();
+        sh(&w, &["commit", "-qam", "mine"]);
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,created_at,last_active_at) VALUES('a','a','m','running',0,0)", []).unwrap();
+        ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,state,created_at) VALUES('w','r','a',?1,'pr',?2,'active',0)", rusqlite::params![w.to_string_lossy(), old]).unwrap();
+        assert_eq!(target_for_repo(&ctx, "r", None).unwrap().branch, old, "before measuring, where the agent started");
+        sh(&r, &["branch", "next", &new]);
+        sh(&r, &["update-ref", "refs/remotes/origin/next", &new]);
+        sh(&r, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/next"]);
+        assert_eq!(closest_base(&ctx, "r").as_deref(), Some(new.as_str()), "the remote default is one file away, the old branch thirty");
+        measure_bases(&ctx);
+        assert_eq!(target_for_repo(&ctx, "r", None).unwrap().branch, new);
+        // With the index built on that commit, one that is only a file closer does not rebuild it.
+        ctx.db.exec("INSERT INTO ci_snap(repo_id,commit_id,built_at) VALUES('r',?1,0)", [&new]).unwrap();
+        std::fs::write(w.join("src/m1.rs"), "pub fn also() {}\n").unwrap();
+        sh(&w, &["commit", "-qam", "more"]);
+        sh(&r, &["update-ref", "refs/remotes/origin/next", &git(&w, &["rev-parse", "HEAD~1"]).unwrap()]);
+        assert_eq!(closest_base(&ctx, "r").as_deref(), Some(new.as_str()), "one file closer is not worth a rebuild");
+        closest_bases().lk().retain(|k, _| k.0 != ctx.db.id);
+        let _ = std::fs::remove_dir_all(&w);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
     #[test]
     fn clash_detection() {
         let ctx = fresh_ctx();
@@ -3554,7 +3961,7 @@ mod tests {
 
     #[test]
     fn exact_vs_possible() {
-        let mut v = View::default();
+        let (mut syms, mut refs) = (vec![], vec![]);
         for (p, src) in [
             ("src/a.rs", "pub fn load() {}\n"),
             ("src/other.rs", "pub fn load() {}\n"),
@@ -3563,9 +3970,10 @@ mod tests {
             ("src/d.rs", "pub fn z() {\n    a::load();\n}\n"),
         ] {
             let (s, r) = parse(p, src);
-            v.syms.extend(s);
-            v.refs.extend(r);
+            syms.extend(s);
+            refs.extend(r);
         }
+        let v = View::parsed(syms, refs);
         let (_, hits) = refs_of(&v, "load");
         let ex = |p: &str| hits.iter().find(|h| h.r.path == p && h.r.kind != "import").map(|h| h.exact);
         assert_eq!(ex("src/d.rs"), Some(true));
@@ -3610,7 +4018,7 @@ mod tests {
         assert_eq!(count("SELECT count(*) FROM ci_files WHERE scope LIKE 'w:%'") + count("SELECT count(*) FROM ci_syms WHERE scope LIKE 'w:%'"), 0);
         // The next look rebuilds both, and a second start leaves them alone.
         let (v, _) = index_target(&ctx, "r1", &r, "main", Some(("w1", &w)), false).unwrap();
-        assert!(v.syms.iter().any(|s| s.name == "fresh") && v.syms.iter().any(|s| s.name == "helper"));
+        assert!(v.syms().any(|s| s.name == "fresh") && v.syms().any(|s| s.name == "helper"));
         assert!(!reindex_if_parser_changed(&ctx).unwrap());
         assert_eq!(count("SELECT count(*) FROM ci_snap"), 1);
         let _ = std::fs::remove_dir_all(&w);
@@ -3763,10 +4171,10 @@ mod bench {
         let repo = PathBuf::from(repo);
         let br = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
         let (v, _) = index_target(&ctx, "b", &repo, &br, None, true).unwrap();
-        let indexed: HashSet<&str> = v.syms.iter().map(|s| s.path.as_str()).collect();
+        let indexed: HashSet<&str> = v.syms().map(|s| s.path.as_str()).collect();
         let map = render_brief_map(&v, map_tokens(Some(200_000)));
         // The guess that needs no request: the files with the most symbols.
-        let mut big: Vec<(&str, usize)> = indexed.iter().map(|p| (*p, v.syms.iter().filter(|s| s.path == *p).count())).collect();
+        let mut big: Vec<(&str, usize)> = indexed.iter().map(|p| (*p, v.syms().filter(|s| s.path == *p).count())).collect();
         big.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         let big: Vec<&str> = big.into_iter().map(|b| b.0).collect();
         // Files in the order an output first names them.
@@ -3856,12 +4264,13 @@ mod bench {
             if cs.is_empty() || cs.len() > MAX_CLASH_DELTA { return None; }
             let paths: Vec<&String> = cs.keys().collect();
             let specs: Vec<String> = paths.iter().map(|p| format!("{tip}:{p}")).collect();
-            let mut v = View::default();
+            let (mut syms, mut refs) = (vec![], vec![]);
             let _ = read_blobs(&repo, &specs, |i, bytes| {
                 let (s, r) = parse(paths[i], &String::from_utf8_lossy(&bytes));
-                v.syms.extend(s);
-                v.refs.extend(r);
+                syms.extend(s);
+                refs.extend(r);
             });
+            let v = View::parsed(syms, refs);
             Some(wt_change(&v, &cs, label, label))
         };
         let merges = run(&["log", "--merges", "-n", &(n * 4).to_string(), "--format=%H %P"]).1;
@@ -3930,7 +4339,7 @@ mod bench {
         let br = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
         let t = Instant::now();
         let (v, _) = index_target(&ctx, "b", &repo, &br, None, true).unwrap();
-        println!("index: {} files-syms {} refs {} in {:?}", v.syms.len(), v.syms.len(), v.refs.len(), t.elapsed());
+        println!("index: {} syms {} refs in {:?}", v.syms().count(), v.refs().count(), t.elapsed());
         let map = render_map(&v, None, 2, 60000);
         println!("MAP tokens {}", map.len() / 4);
         let (mut tp, mut tr, mut tn) = (0usize, 0usize, 0usize);

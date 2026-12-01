@@ -354,6 +354,14 @@ export default function Repos() {
             </section>
             <section class="rp-sec">
               <div class="rp-sec-head"><h3>Branch settings</h3></div>
+              <Show when={r().remote_default && (r().default_missing || (r().default_behind ?? 0) > 0)}>
+                <p class="ws-alert" role="status">
+                  {r().default_missing
+                    ? `Agents start from ${r().default_branch}, which this checkout no longer has. The remote's default branch is ${r().remote_default}.`
+                    : `${r().default_branch} is ${r().default_behind} commits behind ${r().remote_default}, the remote's default branch. New agents start from the older code.`}
+                  {" "}<Button busy={busy()} onClick={() => act(() => rpc("workspace.repo_set", { id: r().id, default_branch: r().remote_default }))}>Use {r().remote_default}</Button>
+                </p>
+              </Show>
               <div class="rp-settings">
                 <Field label="Default branch"><Select value={r().default_branch} options={branches().filter(b => b?.name && !b.name.startsWith("origin/")).map(b => b.name)} onValue={value => act(() => rpc("workspace.repo_set", { id: r().id, default_branch: value }))} /></Field>
                 <Field label="Integration branch" hint="New worktrees start here, or from the default branch"><Select value={r().integration_branch ?? ""} options={[{ value: "", label: "Use default branch" }, ...branches().filter(b => b?.name).map(b => ({ value: b.name, label: b.name }))]} onValue={value => act(() => rpc("workspace.repo_set", { id: r().id, integration_branch: value || null }))} /></Field>
