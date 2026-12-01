@@ -263,7 +263,9 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
     let invalid = |e: String| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":"invalid","error":e});
     let (mut eff, touches) = match repo_path(ctx, repo) {
         Ok(dir) => {
-            match changed_files(&dir, base, head).await {
+            let remote = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo]).ok().and_then(|r| r.first().and_then(|v| v["remote_url"].as_str().map(str::to_string))).unwrap_or_default();
+            let env = crate::agents::account_git_env(ctx, &remote);
+            match changed_files(&dir, base, head, &env).await {
                 // Without the changed files the rules cannot be matched: never resolve on [].
                 Err(e) => (invalid(format!("could not list the PR's changed files: {e}")), false),
                 Ok(changed) => {
@@ -283,7 +285,8 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
 
 /// Files changed between the merge base and head, NUL-separated so any path is literal.
 /// A shallow checkout may lack the merge base: fetch more history once and retry.
-async fn changed_files(dir: &std::path::Path, base: &str, head: &str) -> Result<Vec<String>, String> {
+/// The fetch authenticates as the repository's chosen account (`env`), not the global helper.
+async fn changed_files(dir: &std::path::Path, base: &str, head: &str, env: &[(String, String)]) -> Result<Vec<String>, String> {
     let range = format!("{base}...{head}");
     let args = ["-c", "core.quotepath=off", "diff", "--name-only", "-z", range.as_str()];
     let out = match git(dir, &args).await {
@@ -291,7 +294,7 @@ async fn changed_files(dir: &std::path::Path, base: &str, head: &str) -> Result<
         Err(_) => {
             let shallow = git(dir, &["rev-parse", "--is-shallow-repository"]).await.is_ok_and(|s| s.trim() == "true");
             let fetch: &[&str] = if shallow { &["fetch", "--quiet", "--unshallow", "origin"] } else { &["fetch", "--quiet", "--deepen=1000", "origin"] };
-            let _ = git(dir, fetch).await;
+            let _ = tokio::process::Command::new("git").args(fetch).current_dir(dir).envs(env.iter().map(|(k, v)| (k, v))).env("GIT_TERMINAL_PROMPT", "0").output().await;
             git(dir, &args).await?
         }
     };
