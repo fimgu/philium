@@ -57,8 +57,10 @@ export function useScreenVisible() {
  * Subscribe to a backend event while respecting screen visibility.
  * When visible, invokes `fn` (optionally debounced by `debounceMs`).
  * When hidden, coalesces events into a single `dirty` flag and invokes `fn` once when visible again.
+ * Coalescing keeps only the last payload. Topics whose payloads are increments (new transcript
+ * events) must pass `onResume`, which is called instead so it can refetch what was missed.
  */
-export function useVisibleEvent(topic, fn, { debounceMs = 0 } = {}) {
+export function useVisibleEvent(topic, fn, { debounceMs = 0, onResume } = {}) {
   const visible = useScreenVisible();
   let dirty = false;
   let lastPayload = {};
@@ -99,7 +101,8 @@ export function useVisibleEvent(topic, fn, { debounceMs = 0 } = {}) {
     if (visible() && dirty) {
       clearTimer();
       dirty = false;
-      fn(lastPayload);
+      if (onResume) onResume(lastPayload);
+      else fn(lastPayload);
     }
   });
 

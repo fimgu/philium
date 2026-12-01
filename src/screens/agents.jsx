@@ -20,6 +20,10 @@ import { steerKey } from "../lib/steer.js";
 import { planLabel, approveLabel } from "../lib/plan-mode.js";
 import { matchShortcut, shortcutLabel, cycle } from "../lib/shortcuts.js";
 import { useStore, activeRepoId, agentEventsCache } from "../lib/store.js";
+import { catchUpEvents } from "../lib/event-catchup.js";
+
+const catchUp = (id, events, setEvents, stillCurrent) =>
+  catchUpEvents({ id, events, setEvents, stillCurrent, merge: mergeEvents, fetch: rpc, onMerged: (next) => agentEventsCache.set(id, next) });
 import { useScreenVisible, useVisibleEvent, useClock } from "../lib/visibility.js";
 import { liveTps, sampleLiveTps } from "../lib/live-tps.js";
 import "../styles/agents.css";
@@ -599,7 +603,7 @@ function AgentView(props) {
       agentEventsCache.set(props.id, next);
       return next;
     });
-  });
+  }, { onResume: () => catchUp(props.id, events, setEvents, () => historyId === props.id) });
   useVisibleEvent("agents:changed", (p) => { if (p.id === props.id) refetch(); });
   useVisibleEvent("library", () => refetch(), { debounceMs: 250 });
 
@@ -1213,7 +1217,7 @@ function AgentGridCard(props) {
       agentEventsCache.set(id, next);
       return next;
     });
-  });
+  }, { onResume: () => { const id = a()?.id; if (id) catchUp(id, events, setEvents, () => a()?.id === id); } });
 
   const live = () => !!a()?.live;
   const busy = () => ["running", "waiting"].includes(a()?.state);
