@@ -17,3 +17,15 @@ test("elapsed", () => {
   assert.equal(turnElapsed({ phase: "idle", turn_started_at: 1, turn_ended_at: 3_001 }), "3s");
   assert.equal(turnElapsed({ phase: "working", turn_started_at: 1000 }, 7_200_000), "1h 59m");
 });
+test("plan view: intent, phase dots, current item and count", async () => {
+  const { planView } = await import("./agent-progress.js");
+  assert.equal(planView(null), null);
+  assert.equal(planView({ phases: [] }), null, "no intent, no plan");
+  const v = planView({ intent: "Fix login", done: 1, total: 3, current: { phase: "Fix", text: "Patch handler", status: "active" },
+    phases: [{ name: "Find", state: "done", done: 1, total: 1 }, { name: "Fix", state: "active", done: 0, total: 2 }] });
+  assert.deepEqual(v.dots.map((d) => d.state), ["done", "active"]);
+  assert.equal(v.current, "Patch handler");
+  assert.equal(v.count, "1/3");
+  assert.equal(planView({ intent: "x", done: 0, total: 1, current: { text: "Need creds", status: "blocked" }, phases: [] }).current, "Blocked: Need creds");
+  assert.equal(planView({ intent: "x", done: 2, total: 2, current: null, phases: [] }).current, "All steps done");
+});

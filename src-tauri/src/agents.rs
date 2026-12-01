@@ -246,6 +246,7 @@ fn shared_instructions(strict: bool) -> String {
          - Do what was asked with the most direct tool. Do not inspect Philium itself (its source, config, env or proxy) unless the task is about Philium.\n\
          - If a tool returns an error you cannot fix from your side, tell the person the exact error in one line and stop. Do not work around Philium's limits.\n\
          - Report changed files, the checks you actually ran with their results, and what is still open. Idle is not proof that a task succeeded.\n\
+         - Keep your plan current with `plan_update`: one intent line (the end goal), phases with items, and each item's status. Call it when you start, when an item starts or finishes, and when the plan changes. It is how the person sees where you are.\n\
          - Never add Co-authored-by trailers, \"Generated with\" lines or agent signatures to commits or PRs.\n\
          - Servers use the 20 ports starting at $PHILIUM_PORT_BASE. Throwaway files go in $TMPDIR.\n\
          - Register anything you create outside Philium's tools (containers, clusters, processes) with `resource_register` so it is cleaned up.\n"
@@ -1260,6 +1261,84 @@ fn track_progress(id: &str, ev: &Value) {
     }
 }
 
+/// The plan an agent publishes with `plan_update`: one intent line, then phases of items with a
+/// status each. Kept in kv (`agent_workplan.<id>`) so it survives restarts and shows on its card.
+pub fn set_work_plan(ctx: &Ctx, id: &str, a: &Value) -> Result<Value, String> {
+    let clip = |v: &Value, n: usize| v.as_str().map(|s| s.trim().chars().take(n).collect::<String>()).filter(|s| !s.is_empty());
+    let intent = clip(&a["intent"], 200).ok_or("intent is required: one line saying what you are trying to achieve")?;
+    let status = |v: &Value| match v.as_str().unwrap_or("pending") {
+        "done" | "completed" => "done",
+        "active" | "in_progress" | "doing" => "active",
+        "blocked" => "blocked",
+        _ => "pending",
+    };
+    let mut phases = vec![];
+    for ph in a["phases"].as_array().map(|v| v.as_slice()).unwrap_or_default().iter().take(12) {
+        let items: Vec<Value> = ph["items"].as_array().map(|v| v.as_slice()).unwrap_or_default().iter().take(30)
+            .filter_map(|it| {
+                let text = clip(&it["text"], 160).or_else(|| clip(it, 160))?;
+                Some(json!({ "text": text, "status": status(&it["status"]) }))
+            })
+            .collect();
+        let name = clip(&ph["name"], 80).unwrap_or_else(|| format!("Phase {}", phases.len() + 1));
+        if !items.is_empty() {
+            phases.push(json!({ "name": name, "items": items }));
+        }
+    }
+    let plan = json!({ "intent": intent, "phases": phases, "updated_at": crate::db::now() });
+    ctx.db.kv_set(&format!("agent_workplan.{id}"), &plan.to_string())?;
+    ctx.emit("agents:changed", json!({ "id": id }));
+    Ok(plan_summary(&plan))
+}
+
+pub fn get_work_plan(ctx: &Ctx, id: &str) -> Value {
+    ctx.db.kv_get(&format!("agent_workplan.{id}")).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
+}
+
+/// Intent, per-phase state, and the item in progress (or the next one).
+pub fn plan_summary(plan: &Value) -> Value {
+    if plan.is_null() {
+        return Value::Null;
+    }
+    let mut current = Value::Null;
+    let mut next = Value::Null;
+    let (mut done, mut total) = (0, 0);
+    let phases: Vec<Value> = plan["phases"].as_array().map(|v| v.as_slice()).unwrap_or_default().iter().map(|ph| {
+        let items = ph["items"].as_array().map(|v| v.as_slice()).unwrap_or_default();
+        let n_done = items.iter().filter(|i| i["status"] == "done").count();
+        done += n_done;
+        total += items.len();
+        for i in items {
+            if current.is_null() && (i["status"] == "active" || i["status"] == "blocked") {
+                current = json!({ "phase": ph["name"], "text": i["text"], "status": i["status"] });
+            }
+            if next.is_null() && i["status"] == "pending" {
+                next = json!({ "phase": ph["name"], "text": i["text"], "status": "pending" });
+            }
+        }
+        let state = if n_done == items.len() { "done" } else if items.iter().any(|i| i["status"] == "blocked") { "blocked" } else if n_done > 0 || items.iter().any(|i| i["status"] == "active") { "active" } else { "pending" };
+        json!({ "name": ph["name"], "state": state, "done": n_done, "total": items.len() })
+    }).collect();
+    json!({
+        "intent": plan["intent"],
+        "phases": phases,
+        "current": if current.is_null() { next } else { current },
+        "done": done,
+        "total": total,
+        "updated_at": plan["updated_at"],
+        "items": plan["phases"],
+    })
+}
+
+/// A lead's view: its own plan, plus one line per helper (intent and current item, or state).
+/// `plans` maps agent id to its `plan_summary`.
+fn rollup_rows(helpers: &[Value], plans: &HashMap<String, Value>) -> Value {
+    json!(helpers.iter().map(|h| {
+        let s = h["id"].as_str().and_then(|id| plans.get(id)).cloned().unwrap_or(Value::Null);
+        json!({ "id": h["id"], "name": h["name"], "state": h["state"], "intent": s["intent"], "current": s["current"], "done": s["done"], "total": s["total"] })
+    }).collect::<Vec<_>>())
+}
+
 fn progress_json(id: &str) -> Value {
     let map = progress_map().lk();
     let Some(p) = map.get(id) else { return Value::Null };
@@ -1722,6 +1801,8 @@ struct LiveSnapshot {
     retries: HashMap<String, Value>,
     memory_counts: HashMap<String, i64>,
     working_note_scopes: HashSet<String>,
+    plans: HashMap<String, Value>,
+    helpers: HashMap<String, Vec<Value>>,
 }
 
 impl LiveSnapshot {
@@ -1735,8 +1816,9 @@ impl LiveSnapshot {
         let clashes = crate::codeindex::cached_clashes();
         let mut errors = HashMap::new();
         let mut retries = HashMap::new();
+        let mut plans = HashMap::new();
         if let Ok(kv_rows) = ctx.db.query(
-            "SELECT k, v FROM kv WHERE k LIKE 'agent_error.%' OR k LIKE 'agent.retry.%'",
+            "SELECT k, v FROM kv WHERE k LIKE 'agent_error.%' OR k LIKE 'agent.retry.%' OR k LIKE 'agent_workplan.%'",
             [],
         ) {
             for r in kv_rows {
@@ -1747,6 +1829,10 @@ impl LiveSnapshot {
                 } else if let Some(id) = k.strip_prefix("agent.retry.") {
                     if let Ok(parsed) = serde_json::from_str::<Value>(v) {
                         retries.insert(id.to_string(), parsed);
+                    }
+                } else if let Some(id) = k.strip_prefix("agent_workplan.") {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(v) {
+                        plans.insert(id.to_string(), plan_summary(&parsed));
                     }
                 }
             }
@@ -1773,7 +1859,13 @@ impl LiveSnapshot {
                 }
             }
         }
-        Self { runtimes, stats, clashes, errors, retries, memory_counts, working_note_scopes }
+        let mut helpers: HashMap<String, Vec<Value>> = HashMap::new();
+        for h in ctx.db.query("SELECT id,name,state,parent_id FROM agents WHERE parent_id IS NOT NULL AND parent_id!='' ORDER BY created_at", []).unwrap_or_default() {
+            if let Some(p) = h["parent_id"].as_str() {
+                helpers.entry(p.to_string()).or_default().push(h);
+            }
+        }
+        Self { runtimes, stats, clashes, errors, retries, memory_counts, working_note_scopes, plans, helpers }
     }
 }
 
@@ -1894,6 +1986,8 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
         }
     };
     row["progress"] = progress_json(&id);
+    row["plan"] = snap.plans.get(&id).cloned().unwrap_or(Value::Null);
+    row["helpers_plan"] = snap.helpers.get(&id).map(|hs| rollup_rows(hs, &snap.plans)).unwrap_or(Value::Null);
     row["memory_count"] = json!(memory_count);
     row["has_working_note"] = json!(has_working_note);
     row["kv"] = kv;
@@ -2541,7 +2635,7 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     crate::board::unassign_removed_agent(ctx, &id);
     ctx.db.exec("DELETE FROM agents WHERE id=?1", [&id])?;
     let _ = ctx.db.exec("DELETE FROM agent_queue WHERE agent_id=?1", [&id]);
-    for k in ["agent_error", "agent_seq", "agent.retry"] {
+    for k in ["agent_error", "agent_seq", "agent.retry", "agent_workplan"] {
         let _ = ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("{k}.{id}")]);
     }
     ctx.log_event("agent_removed", Some(&id), &report);
@@ -2659,6 +2753,29 @@ mod tests {
         ctx.db.kv_set("agent_error.f1", INTERRUPTED).unwrap();
         apply_event(&ctx, "f1", &json!({"type": "turn.started"}), &mut current, &mut dirty);
         assert_eq!(ctx.db.kv_get("agent_error.f1").as_deref(), Some(INTERRUPTED));
+    }
+
+    #[test]
+    fn published_plan_shows_on_the_card_and_rolls_up_to_the_lead() {
+        let ctx = Ctx::test();
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,created_at,last_active_at) VALUES('lead','lead','p/m','running',0,0)", []).unwrap();
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,parent_id,created_at,last_active_at) VALUES('h1','helper','p/m','running','lead',1,1)", []).unwrap();
+        assert!(set_work_plan(&ctx, "h1", &json!({"phases": []})).is_err(), "intent is required");
+        let s = set_work_plan(&ctx, "h1", &json!({"intent": "Fix the login redirect", "phases": [
+            {"name": "Find", "items": [{"text": "Reproduce", "status": "done"}]},
+            {"name": "Fix", "items": [{"text": "Patch handler", "status": "in_progress"}, "Add test"]},
+            {"name": "Empty", "items": []},
+        ]})).unwrap();
+        assert_eq!(s["current"]["text"], "Patch handler");
+        assert_eq!((s["done"].as_u64(), s["total"].as_u64()), (Some(1), Some(3)));
+        let states: Vec<&str> = s["phases"].as_array().unwrap().iter().map(|p| p["state"].as_str().unwrap()).collect();
+        assert_eq!(states, vec!["done", "active"], "empty phases are dropped");
+        let rows = list(&ctx).unwrap();
+        let row = |id: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap();
+        assert_eq!(row("h1")["plan"]["intent"], "Fix the login redirect");
+        let roll = &row("lead")["helpers_plan"][0];
+        assert_eq!((roll["name"].as_str(), roll["current"]["text"].as_str()), (Some("helper"), Some("Patch handler")));
+        assert!(row("h1")["helpers_plan"].is_null());
     }
 
     #[test]

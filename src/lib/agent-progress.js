@@ -57,3 +57,22 @@ export function turnElapsed(p, now = Date.now()) {
   const end = p.phase === "idle" && p.turn_ended_at ? p.turn_ended_at : now;
   return fmtDuration(end - p.turn_started_at);
 }
+
+/**
+ * The plan an agent published with `plan_update` (agents.list `plan`), reduced to what a card shows:
+ * the intent, one dot per phase, the item in progress (or next) and a done/total count.
+ */
+export function planView(plan) {
+  if (!plan?.intent) return null;
+  const phases = plan.phases ?? [];
+  const cur = plan.current;
+  const current = cur?.text ? `${cur.status === "blocked" ? "Blocked: " : ""}${cur.text}` : (plan.total > 0 && plan.done === plan.total ? "All steps done" : "");
+  return {
+    intent: plan.intent,
+    dots: phases.map((p) => ({ name: p.name, state: p.state, label: `${p.name}: ${p.done}/${p.total}` })),
+    phase: cur?.phase ?? "",
+    current,
+    count: plan.total > 0 ? `${plan.done}/${plan.total}` : "",
+    phasesDetail: plan.items ?? [],
+  };
+}

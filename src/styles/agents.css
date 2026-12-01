@@ -455,6 +455,19 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .agent-progress-list { list-style: none; margin: 0; padding: 0 0 2px; max-height: 160px; overflow: auto; }
 .agent-progress-list li { padding: 1px 0; }
 .agent-progress-list li.done { opacity: .55; text-decoration: line-through; }
+.agent-plan { display: flex; flex-direction: column; gap: 2px; }
+.agent-plan-intent { font-weight: 600; min-width: 0; }
+.agent-plan-phases { margin: 0; padding: 0 0 2px 0; list-style: none; max-height: 200px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.agent-progress-list li.active { color: var(--accent, currentColor); }
+.agent-progress-list li.blocked { color: var(--danger, currentColor); }
+.plan-dots { display: inline-flex; gap: 3px; flex: none; align-items: center; }
+.plan-dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid color-mix(in srgb, currentColor 45%, transparent); box-sizing: border-box; }
+.plan-dot.done { background: var(--accent, currentColor); border-color: var(--accent, currentColor); }
+.plan-dot.active { border-color: var(--accent, currentColor); box-shadow: inset 0 0 0 2px var(--accent, currentColor); background: transparent; }
+.plan-dot.blocked { background: var(--danger, currentColor); border-color: var(--danger, currentColor); }
+.agent-plan-helpers { list-style: none; margin: 2px 0 0; padding: 4px 0 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); display: flex; flex-direction: column; gap: 2px; }
+.agent-plan-helpers li { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.agent-plan-helper-name { flex: none; font-weight: 500; }
 
 /* Conversation search (U5) */
 .history-hits { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line, rgba(127,127,127,.2)); max-height: 40vh; overflow: auto; }

@@ -223,6 +223,10 @@ pub fn tool_list() -> Vec<Value> {
         t("agent_spawn", "Start a helper agent. It gets its own worktree of the same repo and its own session.",
           json!({ "name": s, "brief": s, "model": s, "role": s, "task_id": s,
                   "job": { "type": "string", "enum": ["explore", "code", "verify"], "description": "explore: search, read, run tests. code: write code (default). verify: confirm another agent's finding (default for reviewer/verifier roles). Philium may pick the helper's model from it." } }), &["brief"]),
+        t("plan_update", "Publish your plan so the person (and your lead) can see where you are. Send the whole plan each time: `intent` is one line with the end goal; `phases` are ordered, each with `name` and `items` of `{text, status}` where status is pending, active, done or blocked. Returns the summary shown on your card.",
+          json!({ "intent": s, "phases": { "type": "array", "items": { "type": "object", "properties": {
+              "name": s, "items": { "type": "array", "items": { "type": "object", "properties": {
+                  "text": s, "status": { "type": "string", "enum": ["pending", "active", "done", "blocked"] } }, "required": ["text"] } } }, "required": ["items"] } } }), &["intent", "phases"]),
         t("agent_status", "Status of workspace agents, or agents in a granted external repo (`repo`, requires `communicate` scope), or one by name.", json!({ "name": s, "repo": s }), &[]),
         t("agent_stop", "Stop a helper agent you spawned.", json!({ "name": s }), &["name"]),
         t("shell_run", "Run a command in your persistent interactive shell (bash), visible live to the human. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id and wait_s: 60 until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
@@ -491,11 +495,16 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             } else {
                 repo()?.to_string()
             };
-            let all = json!(ctx.db.query("SELECT a.name,a.state,a.role,a.model_ref,t.title AS task_title,w.branch FROM agents a LEFT JOIN tasks t ON t.id=a.task_id AND t.repo_id=a.repo_id LEFT JOIN worktrees w ON w.agent_id=a.id AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
+            let all = json!(ctx.db.query("SELECT a.id,a.name,a.state,a.role,a.model_ref,t.title AS task_title,w.branch FROM agents a LEFT JOIN tasks t ON t.id=a.task_id AND t.repo_id=a.repo_id LEFT JOIN worktrees w ON w.agent_id=a.id AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
             let pick = |r: &Value| {
+                let plan = crate::agents::plan_summary(&crate::agents::get_work_plan(ctx, r["id"].as_str().unwrap_or_default()));
                 json!({
                     "name": r["name"],
                     "state": r["state"],
+                    "intent": plan["intent"],
+                    "current": plan["current"]["text"],
+                    "plan_done": plan["done"],
+                    "plan_total": plan["total"],
                     "role": r["role"],
                     "model": r["model_ref"],
                     "task": r["task_title"],
@@ -510,6 +519,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                 None => Ok(Value::Array(all.as_array().map(|v| v.iter().map(pick).collect()).unwrap_or_default())),
             }
         }
+        "plan_update" => crate::agents::set_work_plan(ctx, agent, &a),
         "agent_stop" => {
             let target = crate::agents::get_row(ctx, arg(&a, "name")?).ok_or("no such agent")?;
             if target["parent_id"].as_str() != Some(agent) {
