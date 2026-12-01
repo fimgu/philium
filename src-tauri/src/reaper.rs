@@ -837,12 +837,15 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
     let mut found = Vec::new();
     let mut errors = Vec::new();
     let root = ctx.root.join("worktrees");
+    // Philium's own spare checkout per repo, kept ready for the next agent: never an orphan.
+    let standby = |p: &Path| p.file_name().is_some_and(|n| n == crate::workspace::STANDBY);
     if let Ok(repos) = std::fs::read_dir(&root) {
         for repo in repos.flatten() {
             if repo.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 if let Ok(entries) = std::fs::read_dir(repo.path()) {
                     for e in entries.flatten() {
                         if e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                            && !standby(&e.path())
                             && !known("worktree", &e.path().to_string_lossy())
                         {
                             found.push(json!({"kind":"worktree","handle":e.path(),"unsaved":true,"action":"Inspect and recover registration before removing"}));
@@ -852,7 +855,8 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
             }
         }
     }
-    if resolve_bin("docker").is_some() && docker_up() {
+    let docker = resolve_bin("docker").is_some() && docker_up();
+    if docker {
         match command(
             "docker",
             &[
@@ -879,7 +883,8 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
             Err(e) => errors.push(e),
         }
     }
-    if resolve_bin("kind").is_some() {
+    // kind lists clusters through Docker, so with Docker stopped it can only fail.
+    if docker && resolve_bin("kind").is_some() {
         match command("kind", &["get", "clusters"]) {
             Ok(s) => {
                 for name in s.lines().filter(|n| n.starts_with("philium-")) {
@@ -900,6 +905,7 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
             Ok(s) => {
                 for line in s.lines().filter_map(|l| l.strip_prefix("worktree ")) {
                     if Path::new(line).starts_with(&root)
+                        && !standby(Path::new(line))
                         && !known("worktree", line)
                         && !found.iter().any(|f| f["handle"] == line)
                     {
@@ -1167,6 +1173,17 @@ mod tests {
         let next = sweep(&ctx).unwrap();
         assert!(next["proposals"].as_array().unwrap().is_empty());
         assert_eq!(next["kept"][0], id);
+        std::fs::remove_dir_all(ctx.root.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn the_spare_worktree_is_not_an_orphan_but_an_unknown_one_is() {
+        let ctx = Ctx::test();
+        schema(&ctx).unwrap();
+        let dir = ctx.root.join("worktrees").join("repo");
+        std::fs::create_dir_all(dir.join(crate::workspace::STANDBY)).unwrap();
+        std::fs::create_dir_all(dir.join("left-behind")).unwrap();
+        let found: Vec<String> = orphans(&ctx).unwrap()["resources"].as_array().unwrap().iter().map(|r| r["handle"].as_str().unwrap().to_string()).collect();
+        assert_eq!(found, vec![dir.join("left-behind").to_string_lossy().to_string()]);
         std::fs::remove_dir_all(ctx.root.parent().unwrap()).unwrap();
     }
     #[test]

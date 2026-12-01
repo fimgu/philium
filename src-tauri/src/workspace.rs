@@ -437,7 +437,7 @@ pub fn create_worktree(
         json!({"worktree_id":id,"repo_id":repo_id,"branch":branch,"creating":true}),
     );
     // Try claiming a pre-warmed detached standby worktree at the exact base_commit (~20ms vs 3-6s).
-    let standby = parent.join("_standby");
+    let standby = parent.join(STANDBY);
     let standby_str = standby.to_string_lossy().to_string();
     let claimed_standby = standby.is_dir()
         && git(&standby, &["rev-parse", "HEAD"]).ok().as_deref() == Some(base_commit.as_str())
@@ -506,6 +506,10 @@ pub fn create_worktree(
     })
 }
 
+/// Folder name of the spare worktree Philium keeps ready in each repo's worktree folder.
+/// It belongs to Philium, not to an agent, so the reaper must not treat it as an orphan.
+pub const STANDBY: &str = "_standby";
+
 /// Best-effort background refill of one detached-HEAD standby worktree per repo so the next
 /// agent spawn can claim it via `git worktree move` (~20ms) instead of a full checkout.
 #[cfg(not(test))]
@@ -533,7 +537,7 @@ fn warm_standby_async(ctx: Arc<Ctx>, repo_id: String) {
         if std::fs::create_dir_all(&parent).is_err() {
             return;
         }
-        let standby = parent.join("_standby");
+        let standby = parent.join(STANDBY);
         let standby_str = standby.to_string_lossy().to_string();
         if standby.is_dir() {
             if git(&standby, &["rev-parse", "HEAD"]).ok().as_deref() == Some(base_commit.as_str())
