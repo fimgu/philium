@@ -353,7 +353,31 @@ fn philium_root() -> std::path::PathBuf {
     std::path::PathBuf::from(home).join("Philium")
 }
 
+/// macOS starts apps with a 256 open-file soft limit. Twenty agents with gateway connections,
+/// MCP streams and PTY terminals exceed it, and the gateway then silently stops accepting.
+#[cfg(unix)]
+fn raise_fd_limit() {
+    unsafe {
+        let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
+            return;
+        }
+        // macOS rejects RLIM_INFINITY for NOFILE; OPEN_MAX-style caps apply.
+        let want = r.rlim_max.min(65_536);
+        if r.rlim_cur < want {
+            r.rlim_cur = want;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &r) != 0 {
+                r.rlim_cur = 10_240;
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+            }
+        }
+    }
+}
+#[cfg(not(unix))]
+fn raise_fd_limit() {}
+
 fn main() {
+    raise_fd_limit();
     // `philium run|replay|simulate|land|enroll`: the pipeline, without the window.
     if let Some(code) = pipeline::cli::dispatch() {
         std::process::exit(code);

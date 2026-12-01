@@ -56,7 +56,7 @@ export function GitHubAccountPicker(props) {
   </span>;
 
   const settings = () => <div>
-    <p class="small faint">Run <code>gh auth login --hostname github.com</code> for each account, then reload the list. No <code>gh auth switch</code> is needed. This choice does not change Git push authentication.</p>
+    <p class="small faint">Run <code>gh auth login --hostname github.com</code> for each account, then reload the list. No <code>gh auth switch</code> is needed. This choice also sets Git fetch and push authentication for agents.</p>
     <div class="row" style={{ 'flex-wrap': 'wrap', gap: '8px' }}>
       <select class="select" aria-label="GitHub account" value={choice()} disabled={disabled() || accounts.loading || !available()?.length} onChange={e => setSelected(e.currentTarget.value)}>
         <option value="" selected={!choice()}>Choose a GitHub account</option>

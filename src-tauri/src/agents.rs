@@ -803,6 +803,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         if let Ok(origin) = crate::release::release_intake::origin_of(&remote_url) {
             if let Some(login) = crate::release::release_intake::selected_login(&origin) {
                 env.push(("PHILIUM_GH_USER".into(), login));
+                env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh")));
             }
         }
     }
@@ -2525,6 +2526,21 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     crate::attention::refresh(ctx);
     ctx.emit("agents:changed", json!({ "id": id, "removed": true }));
     Ok(report)
+}
+
+/// Git config (via env, no file writes) so git fetch/push on github.com authenticate as the
+/// repository's selected account. The first empty helper drops the person's global helpers,
+/// which call the real `gh` with its active account and bypass the shim.
+fn git_credential_env(gh_shim: &std::path::Path) -> Vec<(String, String)> {
+    let shim = gh_shim.to_string_lossy().replace('\'', "'\\''");
+    let key = "credential.https://github.com.helper".to_string();
+    vec![
+        ("GIT_CONFIG_COUNT".into(), "2".into()),
+        ("GIT_CONFIG_KEY_0".into(), key.clone()),
+        ("GIT_CONFIG_VALUE_0".into(), String::new()),
+        ("GIT_CONFIG_KEY_1".into(), key),
+        ("GIT_CONFIG_VALUE_1".into(), format!("!'{shim}' auth git-credential")),
+    ]
 }
 
 #[cfg(test)]

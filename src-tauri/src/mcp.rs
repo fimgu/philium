@@ -905,7 +905,9 @@ async fn shell_run(ctx: &Arc<Ctx>, agent: &str, me: &str, a: &Value) -> Result<V
         let dir = a["cwd"].as_str().filter(|s| !s.is_empty()).map(|_| cwd);
         return crate::agentshell::run(ctx, agent, &shell, &command, dir, std::time::Duration::from_secs(timeout)).await;
     }
-    let argv = crate::sandbox::wrap_argv(rt.policy.as_ref(), vec!["/bin/sh".to_string(), "-lc".to_string(), command.clone()]);
+    // Not a login shell: /etc/profile (path_helper) and ~/.profile reorder PATH and push Philium's
+    // shims (go build slots, gh account) behind the real tools. rt.env already carries the login PATH.
+    let argv = crate::sandbox::wrap_argv(rt.policy.as_ref(), vec!["/bin/sh".to_string(), "-c".to_string(), command.clone()]);
     let title = a["title"].as_str().map(str::to_string).unwrap_or_else(|| {
         let c: String = command.chars().take(40).collect();
         format!("{me}: {c}")

@@ -229,7 +229,7 @@ if [ -z "$REAL_GH" ]; then
   echo "gh: command not found" >&2
   exit 127
 fi
-if [ -n "${PHILIUM_GH_USER:-}" ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ] && [ "${1:-}" != "auth" ]; then
+if [ -n "${PHILIUM_GH_USER:-}" ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ] && { [ "${1:-}" != "auth" ] || [ "${2:-}" = "git-credential" ]; }; then
   TOK="$("$REAL_GH" auth token --hostname github.com --user "$PHILIUM_GH_USER" 2>/dev/null || true)"
   if [ -n "$TOK" ]; then
     GH_TOKEN="$TOK" exec "$REAL_GH" "$@"
@@ -1483,6 +1483,28 @@ mod tests {
         std::fs::write(&log, "").unwrap();
         let mut nested = run(&["build", "./n"], &[("PHILIUM_GO_SLOT", "1")]);
         assert_eq!(nested.wait().unwrap().code(), Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_shim_uses_selected_account_for_git_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        let real = ctx.data_dir.join("fake-gh");
+        std::fs::create_dir_all(&real).unwrap();
+        // Fake real gh: `auth token --user U` prints a token for U; anything else echoes the token it got.
+        std::fs::write(real.join("gh"), "#!/bin/sh\nif [ \"$1 $2\" = 'auth token' ]; then echo \"tok-$6\"; exit 0; fi\necho \"${GH_TOKEN:-none} $*\"\n").unwrap();
+        std::fs::set_permissions(real.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}:/usr/bin:/bin", shim_bin_dir(&ctx).display(), real.display());
+        let run = |args: &[&str]| {
+            let out = Command::new(shim_bin_dir(&ctx).join("gh")).args(args).env("PATH", &path).env("PHILIUM_GH_USER", "work").env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(run(&["pr", "list"]), "tok-work pr list");
+        assert_eq!(run(&["auth", "git-credential", "get"]), "tok-work auth git-credential get");
+        // Other auth subcommands keep the person's own gh state.
+        assert_eq!(run(&["auth", "status"]), "none auth status");
     }
 
     #[test]
