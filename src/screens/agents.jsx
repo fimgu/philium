@@ -1432,6 +1432,14 @@ export default function Agents() {
   const scoped = createMemo(() => workspaceAgents(list() ?? [], activeRepoId(), store.repos() ?? []));
   // Stopped or failed agents in the active workspace scope: what they found stays in Review and Board after they go.
   const finished = createMemo(() => scoped().filter((a) => a.state === "stopped" || a.state === "failed"));
+  // Matches agents::INTERRUPTED: agents that were mid-turn when Philium quit.
+  const interruptedCount = () => finished().filter((a) => /^Philium quit while this agent was working/.test(a.error || "")).length;
+  async function resumeInterrupted() {
+    const r = await rpc("agents.resume_interrupted", {}, { action: true }).catch((e) => ({ error: String(e) }));
+    if (r?.error) return toast(r.error, "danger");
+    toast(`Resuming ${r.resuming} agent${r.resuming === 1 ? "" : "s"}, a few at a time`, "good");
+    refetch?.();
+  }
   // One bulk removal, shared by "Remove finished" and a picked selection. Agents the backend
   // could not clean up are explained with the real reason, and a confirmed retry also takes
   // the leads their helpers were blocking.
@@ -1868,6 +1876,9 @@ export default function Agents() {
                           <Icon name={showDone() ? "chevronDown" : "chevronRight"} size={11} />
                           <span>Finished ({doneRows().length})</span>
                         </button>
+                        <Show when={interruptedCount() > 0}>
+                          <Button size="sm" onClick={resumeInterrupted} title="Restart every agent that was interrupted and tell it to continue">Resume interrupted ({interruptedCount()})</Button>
+                        </Show>
                         <Button size="sm" variant="ghost" onClick={removeFinished} title="Remove all finished agents in this workspace">Clear</Button>
                       </div>
                       <Show when={showDone()}>

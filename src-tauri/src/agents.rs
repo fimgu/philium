@@ -1687,7 +1687,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // pipe closes, so a crashed Philium leaves no live HALs behind).
     for r in ctx.db.query("SELECT id FROM agents WHERE state IN ('provisioning','running','waiting')", [])? {
         if let Some(id) = r["id"].as_str() {
-            let _ = ctx.db.kv_set(&format!("agent_error.{id}"), "Philium quit while this agent was working. Press Resume to continue.");
+            let _ = ctx.db.kv_set(&format!("agent_error.{id}"), INTERRUPTED);
         }
     }
     ctx.db.exec(
@@ -2346,6 +2346,9 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             Ok(Value::Null)
         }
         "remove" => remove_one(ctx, &id()?, args["force"].as_bool().unwrap_or(false)).await,
+        // Every agent that was working when Philium quit or lost its connection: restart it and
+        // tell it to continue. Started a few at a time so a fleet does not restart all at once.
+        "resume_interrupted" => resume_interrupted(ctx).await,
         // Several at once, helpers before their lead. `scope: "finished"` is every stopped or
         // failed agent; `scope: "tree"` is `root` and its helpers, unless one is still working or
         // waiting for the person. Agents with unsaved files are listed, not deleted, unless `force`.
@@ -2528,6 +2531,47 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     Ok(report)
 }
 
+const CONTINUE_AFTER_INTERRUPT: &str = "Philium: your last turn was interrupted (Philium restarted or lost its connection). Continue where you left off. Check the state of anything you were running before starting it again, and do not repeat work that is already recorded.";
+const INTERRUPTED: &str = "Philium quit while this agent was working. Press Resume to continue.";
+
+fn interrupted_ids(ctx: &Ctx) -> Vec<String> {
+    let Ok(rows) = ctx.db.query("SELECT id FROM agents WHERE state IN ('stopped','failed') ORDER BY last_active_at DESC", []) else { return vec![] };
+    rows.iter()
+        .filter_map(|r| r["id"].as_str())
+        .filter(|id| ctx.db.kv_get(&format!("agent_error.{id}")).as_deref() == Some(INTERRUPTED))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
+    let ids = interrupted_ids(ctx);
+    let c = ctx.clone();
+    let list = ids.clone();
+    tokio::spawn(async move {
+        let gate = Arc::new(tokio::sync::Semaphore::new(3));
+        let mut tasks = Vec::new();
+        for id in list {
+            let Ok(admission) = ProvisionAdmission::acquire(&id) else { continue };
+            let permit = gate.clone().acquire_owned().await;
+            let c = c.clone();
+            tasks.push(tokio::spawn(async move {
+                let _permit = permit;
+                let _admission = admission;
+                let _ = c.db.kv_set(&format!("agent_error.{id}"), "");
+                set_state(&c, &id, "provisioning");
+                if let Err(e) = provision(&c, &id, false, Some(CONTINUE_AFTER_INTERRUPT.into())).await {
+                    let _ = c.db.kv_set(&format!("agent_error.{id}"), &e);
+                    set_state(&c, &id, "failed");
+                }
+            }));
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    });
+    Ok(json!({ "resuming": ids.len() }))
+}
+
 /// Git config (via env, no file writes) so git fetch/push on github.com authenticate as the
 /// repository's selected account. The first empty helper drops the person's global helpers,
 /// which call the real `gh` with its active account and bypass the shim.
@@ -2545,6 +2589,18 @@ fn git_credential_env(gh_shim: &std::path::Path) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_interrupted_picks_only_agents_cut_off_mid_turn() {
+        let ctx = crate::ctx::Ctx::test();
+        for (id, state) in [("was_running", "running"), ("was_waiting", "waiting"), ("was_idle", "idle"), ("done", "stopped")] {
+            ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,created_at,last_active_at) VALUES(?1,?1,'m',?2,0,0)", rusqlite::params![id, state]).unwrap();
+        }
+        super::init(&ctx).unwrap();
+        let mut ids = super::interrupted_ids(&ctx);
+        ids.sort();
+        assert_eq!(ids, vec!["was_running", "was_waiting"], "idle and already-stopped agents were not mid-turn");
+    }
+
     #[test]
     fn plan_lock_holds_until_the_current_revision_is_approved() {
         let ctx = Ctx::test();
