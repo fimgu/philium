@@ -215,8 +215,8 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "id": s, "lease_secs": i }), &["id"]),
         t("board_update", "Update a task you own: note progress, change status, set the current playbook step or PR URL.",
           json!({ "id": s, "status": s, "note": s, "step": s, "pr_url": s, "detail": s }), &["id"]),
-        t("board_submit", "Submit a claimed task for review with a summary and the PR URL. Playbook checks run.",
-          json!({ "id": s, "summary": s, "pr_url": s }), &["id", "summary"]),
+        t("board_submit", "Submit a claimed task for review with a summary, the PR URL and `verified`: what you actually ran or checked and the result. Without a PR URL or `verified` the task is flagged as needing attention. Playbook checks run.",
+          json!({ "id": s, "summary": s, "pr_url": s, "verified": s }), &["id", "summary"]),
         t("mail_send", "Message a named agent in your workspace (same model and trust level, or your own Standard helper family: lead, helpers and their siblings), a Standard agent in another repo you hold a `communicate` grant for, or \"you\" for the human. No broadcasts.",
           json!({ "to": s, "body": s }), &["to", "body"]),
         t("mail_read", "Read your inbox (marks messages read). To wait for helpers, pass `wait_s` (max 300): it returns as soon as unread mail arrives or the time passes. Use it instead of sleeping with other tools.", json!({ "unread_only": b, "wait_s": i }), &[]),
@@ -389,8 +389,11 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             crate::board::update(ctx, agent, arg(&a, "id")?, &patch).map(|r| json!({"id":r["id"],"status":r["status"]}))
         }
         "board_submit" => {
-            let r = crate::board::submit(ctx, agent, arg(&a, "id")?, arg(&a, "summary")?, a["pr_url"].as_str())?;
+            let r = crate::board::submit_verified(ctx, agent, arg(&a, "id")?, arg(&a, "summary")?, a["pr_url"].as_str(), a["verified"].as_str())?;
             let mut out = json!({"id": r["id"], "status": r["status"]});
+            if !r["needs_attention"].is_null() {
+                out["needs_attention"] = r["needs_attention"].clone();
+            }
             if row["strict"].as_i64() != Some(1) {
                 if let Some(rems) = r.get("reminders").filter(|v| v.as_array().is_some_and(|arr| !arr.is_empty())) {
                     out["reminders"] = rems.clone();

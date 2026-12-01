@@ -43,6 +43,8 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         "ALTER TABLE tasks ADD COLUMN review_origin TEXT",
         // How bad a finding is: 0 (P0) to 5 (P5). P0 and P1 block the release.
         "ALTER TABLE tasks ADD COLUMN review_severity INTEGER",
+        // What the submitter says it checked. Without it, or without a PR, a review needs attention.
+        "ALTER TABLE tasks ADD COLUMN verified TEXT",
     ] {
         if let Err(e) = ctx.db.exec(sql, []) {
             if !e.contains("duplicate column") {
@@ -57,6 +59,13 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     for t in ctx.db.query("SELECT id,owner FROM tasks WHERE status='claimed' AND owner_agent_id IS NOT NULL", [])? {
         if let Some(id) = t["id"].as_str() {
             reopen(ctx, id, t["owner"].as_str().unwrap_or("system"), "agent_interrupted")?;
+        }
+    }
+    // Handovers to agents that were removed (before removal cleaned up after itself) go back
+    // to unassigned, so nothing looks owned by an agent that is gone.
+    for t in ctx.db.query("SELECT DISTINCT assigned_agent_id AS a FROM tasks WHERE status='open' AND assigned_agent_id IS NOT NULL AND assigned_agent_id NOT IN (SELECT id FROM agents)", [])? {
+        if let Some(a) = t["a"].as_str() {
+            unassign_removed_agent(ctx, a);
         }
     }
     let weak = Arc::downgrade(ctx);
@@ -191,6 +200,7 @@ fn decorate(ctx: &Arc<Ctx>, mut t: Value, history: bool) -> Result<Value, String
         let path = repo_path(ctx, t["repo_id"].as_str())?;
         t["playbook_progress"] = playbook(ctx, job, path.as_deref()).unwrap_or(Value::Null);
     }
+    t["needs_attention"] = needs_attention(&t);
     if let Some(agent) = t["assigned_agent_id"].as_str() {
         let state = ctx.db.query("SELECT state FROM agents WHERE id=?1", [agent])?.pop();
         t["assigned_state"] = state.map(|r| r["state"].clone()).unwrap_or(json!("removed"));
@@ -311,6 +321,7 @@ pub fn list(ctx: &Arc<Ctx>, filter: &Value) -> Result<Value, String> {
             };
             t["playbook_progress"] = pb;
         }
+        t["needs_attention"] = needs_attention(&t);
         if let Some(agent) = t["assigned_agent_id"].as_str() {
             t["assigned_state"] = agents_map.get(agent).cloned().unwrap_or_else(|| json!("removed"));
         }
@@ -500,9 +511,45 @@ pub fn submit(
     summary: &str,
     pr_url: Option<&str>,
 ) -> Result<Value, String> {
+    submit_verified(ctx, agent_id, task_id, summary, pr_url, None)
+}
+
+/// Submit with a note of what the submitter verified. A review counts as reported only with a
+/// PR link and that note; otherwise the task is flagged as needing attention.
+pub fn submit_verified(
+    ctx: &Arc<Ctx>,
+    agent_id: &str,
+    task_id: &str,
+    summary: &str,
+    pr_url: Option<&str>,
+    verified: Option<&str>,
+) -> Result<Value, String> {
     let _lock = WRITE.lk();
     expire(ctx)?;
-    submit_inner(ctx, agent_id, task_id, summary, pr_url)
+    let pr_url = pr_url.map(str::trim).filter(|s| !s.is_empty());
+    let verified = verified.map(str::trim).filter(|s| !s.is_empty());
+    let out = submit_inner(ctx, agent_id, task_id, summary, pr_url)?;
+    if verified.is_some() {
+        ctx.db.exec("UPDATE tasks SET verified=?2 WHERE id=?1", rusqlite::params![task_id, verified])?;
+    }
+    let mut out = out;
+    out["verified"] = json!(verified);
+    out["needs_attention"] = needs_attention(&out);
+    Ok(out)
+}
+
+/// Why a submitted task cannot be taken as reported, or null. Accepting it stays the person's call.
+fn needs_attention(t: &Value) -> Value {
+    if t["status"] != "in_review" {
+        return Value::Null;
+    }
+    let empty = |k: &str| t[k].as_str().map_or(true, |s| s.trim().is_empty());
+    match (empty("pr_url"), empty("verified")) {
+        (true, true) => json!("Submitted without a PR link or a note of what was verified"),
+        (true, false) => json!("Submitted without a PR link"),
+        (false, true) => json!("Submitted without a note of what was verified"),
+        _ => Value::Null,
+    }
 }
 fn submit_inner(
     ctx: &Arc<Ctx>,
@@ -1251,6 +1298,29 @@ mod tests {
         submit(&c, "a1", &sub, "done", None).unwrap();
         unassign_removed_agent(&c, "a1");
         assert_eq!(get(&c, &sub).unwrap()["status"], "in_review");
+        // Stale handovers from before this fix are swept at startup.
+        let stale = task(&c, &[], None);
+        assign(&c, "you", &stale, "a2").unwrap();
+        c.db.exec("DELETE FROM agents WHERE id='a2'", []).unwrap();
+        init(&c).unwrap();
+        assert!(get(&c, &stale).unwrap()["assigned"].is_null());
+    }
+    #[test]
+    fn a_submission_without_pr_or_verification_needs_attention() {
+        let c = ctx();
+        let bare = task(&c, &[], None);
+        claim(&c, "alice", &bare, 900).unwrap();
+        let t = submit(&c, "alice", &bare, "done", None).unwrap();
+        assert_eq!(t["needs_attention"], "Submitted without a PR link or a note of what was verified");
+        let full = task(&c, &[], None);
+        claim(&c, "alice", &full, 900).unwrap();
+        let t = submit_verified(&c, "alice", &full, "done", Some("https://example.invalid/pr/1"), Some("go test ./... passed")).unwrap();
+        assert!(t["needs_attention"].is_null(), "{t}");
+        assert!(get(&c, &full).unwrap()["needs_attention"].is_null());
+        assert!(!get(&c, &bare).unwrap()["needs_attention"].is_null());
+        // Accepted work no longer needs attention.
+        update(&c, "you", &bare, &json!({"status":"done"})).unwrap();
+        assert!(get(&c, &bare).unwrap()["needs_attention"].is_null());
     }
     #[test]
     fn lifecycle_and_owner_enforcement() {
