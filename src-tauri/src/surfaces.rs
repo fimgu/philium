@@ -118,8 +118,10 @@ pub fn open_shim_path(ctx: &Ctx) -> PathBuf {
     shim_bin_dir(ctx).join("open")
 }
 
-/// Local Go admission control for trusted agents. `-trimpath` is opt-in because it
-/// changes paths seen by debuggers, binaries and tests using `runtime.Caller`.
+/// Local Go admission control for trusted agents. `-trimpath` lets every worktree of a repo
+/// reuse one cache; Philium turns it on for tests only when the repo's tests do not locate
+/// files through `runtime.Caller` (see `agents::go_env`). `go test` and `go run` queue only
+/// their compiler and linker processes, through `COMPILE_GATE`, so a running test holds nothing.
 const GO_SHIM: &str = r#"#!/bin/sh
 # Philium Go concurrency limit and optional cross-worktree cache reuse.
 SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -155,14 +157,27 @@ fi
 sub="${1:-}"
 queue=0
 trim=0
+gate=0
 case "$sub" in
-  build|install|vet) queue=1; [ "${PHILIUM_GO_TRIMPATH:-0}" = "1" ] && trim=1 ;;
-  test) queue=1; [ "${PHILIUM_GO_TRIMPATH_TESTS:-0}" = "1" ] && trim=1 ;;
+  build|install|vet) queue=1; gate=1; [ "${PHILIUM_GO_TRIMPATH:-0}" = "1" ] && trim=1 ;;
+  test) gate=1
+    case "${PHILIUM_GO_TRIMPATH_TESTS:-0}" in
+      1) trim=1 ;;
+      # Tests that find files through runtime.Caller need real paths.
+      auto) git -C "${cd_value:-.}" grep -q -F 'runtime.Caller' -- '*_test.go' 2>/dev/null || trim=1 ;;
+    esac ;;
+  run) gate=1 ;;
 esac
 case " ${GOFLAGS:-} $* " in *" -trimpath"*) trim=0 ;; esac
-if [ "$trim" = "1" ]; then
+case " ${GOFLAGS:-} $* " in *" -toolexec"*) gate=0 ;; esac
+{ [ -x "$SELF_DIR/philium-compile-gate" ] && [ -n "${PHILIUM_BUILD_SLOT_DIR:-}" ] && [ -n "${PHILIUM_COMPILE_SLOTS:-}" ]; } || gate=0
+# The compile gate already bounds the machine; the whole-build queue is only its fallback.
+[ "$gate" = "1" ] && queue=0
+if [ "$trim" = "1" ] || [ "$gate" = "1" ]; then
   shift
-  set -- "$sub" -trimpath "$@"
+  [ "$gate" = "1" ] && set -- "-toolexec=\"$SELF_DIR/philium-compile-gate\"" "$@"
+  [ "$trim" = "1" ] && set -- -trimpath "$@"
+  set -- "$sub" "$@"
 fi
 case "${cd_flag:-}" in
   -C) set -- "$cd_flag" "$cd_value" "$@" ;;
@@ -202,6 +217,34 @@ while :; do
 done
 "#;
 
+/// `go -toolexec` wrapper: holds one of PHILIUM_COMPILE_SLOTS machine-wide slots only while a
+/// compiler or linker runs. Everything else (the test binary itself, `-V=full` probes) runs free.
+const COMPILE_GATE: &str = r#"#!/bin/sh
+case "${1##*/}" in compile|link|asm|cgo) ;; *) exec "$@" ;; esac
+case " $* " in *" -V=full "*|*" -V=full") exec "$@" ;; esac
+n="${PHILIUM_COMPILE_SLOTS:-}"
+case "$n" in ''|*[!0-9]*|0) exec "$@" ;; esac
+dir="${PHILIUM_BUILD_SLOT_DIR:-}"
+{ [ -n "$dir" ] && [ -x /usr/bin/lockf ] && mkdir -p "$dir"; } || exec "$@"
+# Take the first free slot; when all are busy, wait on one picked by pid. lockf exits 75
+# on contention; a tool that itself exits 75 is just run again, which is harmless.
+start=$(( $$ % n ))
+i=0
+while [ "$i" -lt "$n" ]; do
+  k=$(( (start + i) % n + 1 ))
+  /usr/bin/lockf -s -k -t 0 "$dir/compile-$k" "$@"
+  rc=$?
+  [ "$rc" = "75" ] || exit "$rc"
+  i=$((i + 1))
+done
+exec /usr/bin/lockf -s -k "$dir/compile-$(( start + 1 ))" "$@"
+"#;
+
+/// Machine-wide compiler processes for all agents together: one per core.
+pub fn compile_slots() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
 /// Per-profile build slots. Start conservatively: one Go invocation can use all cores.
 pub fn build_slots(ctx: &Ctx) -> usize {
     let fallback = std::thread::available_parallelism().map(|n| (n.get() / 4).clamp(1, 4)).unwrap_or(2);
@@ -229,8 +272,8 @@ if [ -z "$REAL_GH" ]; then
   echo "gh: command not found" >&2
   exit 127
 fi
-if [ -n "${PHILIUM_GH_USER:-}" ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ] && { [ "${1:-}" != "auth" ] || [ "${2:-}" = "git-credential" ]; }; then
-  TOK="$("$REAL_GH" auth token --hostname github.com --user "$PHILIUM_GH_USER" 2>/dev/null || true)"
+if [ -n "${PHILIUM_GH_USER:-}" ] && [ -n "${PHILIUM_GH_HOST:-}" ] && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ] && { [ "${1:-}" != "auth" ] || [ "${2:-}" = "git-credential" ]; }; then
+  TOK="$("$REAL_GH" auth token --hostname "$PHILIUM_GH_HOST" --user "$PHILIUM_GH_USER" 2>/dev/null || true)"
   if [ -n "$TOK" ]; then
     GH_TOKEN="$TOK" exec "$REAL_GH" "$@"
   fi
@@ -241,7 +284,7 @@ exec "$REAL_GH" "$@"
 pub fn ensure_shims(ctx: &Ctx) -> Result<PathBuf, String> {
     let dir = shim_bin_dir(ctx);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create shim dir: {e}"))?;
-    for (name, body) in [("open", OPEN_SHIM), ("xdg-open", OPEN_SHIM), ("gh", GH_SHIM), ("go", GO_SHIM)] {
+    for (name, body) in [("open", OPEN_SHIM), ("xdg-open", OPEN_SHIM), ("gh", GH_SHIM), ("go", GO_SHIM), ("philium-compile-gate", COMPILE_GATE)] {
         let p = dir.join(name);
         let needs_write = std::fs::read_to_string(&p).map(|s| s != body).unwrap_or(true);
         if needs_write {
@@ -1483,6 +1526,67 @@ mod tests {
         std::fs::write(&log, "").unwrap();
         let mut nested = run(&["build", "./n"], &[("PHILIUM_GO_SLOT", "1")]);
         assert_eq!(nested.wait().unwrap().code(), Some(3));
+        // With the compile gate: builds and tests get -toolexec instead of a whole-build slot,
+        // and tests are trimmed only when no test file uses runtime.Caller.
+        std::fs::write(&log, "").unwrap();
+        let gate = format!("-toolexec=\"{}\"", shim_bin_dir(&ctx).join("philium-compile-gate").display());
+        let repo = ctx.data_dir.join("gate-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("a_test.go"), "package a\n").unwrap();
+        git(&["add", "."]);
+        let on = [("PHILIUM_COMPILE_SLOTS", "2"), ("PHILIUM_GO_TRIMPATH", "1"), ("PHILIUM_GO_TRIMPATH_TESTS", "auto")];
+        let r = repo.to_str().unwrap();
+        assert_eq!(run(&["-C", r, "test", "./plain"], &on).wait().unwrap().code(), Some(3));
+        std::fs::write(repo.join("a_test.go"), "package a\nvar _, f, _, _ = runtime.Caller(0)\n").unwrap();
+        assert_eq!(run(&["-C", r, "test", "./caller"], &on).wait().unwrap().code(), Some(3));
+        let a = run(&["build", "./g1"], &on);
+        let b = run(&["build", "./g2"], &on);
+        for mut ch in [a, b] {
+            ch.wait().unwrap();
+        }
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains(&format!("start -C {r} test -trimpath {gate} ./plain\n")), "{text}");
+        assert!(text.contains(&format!("start -C {r} test {gate} ./caller\n")), "{text}");
+        assert!(text.contains(&format!("start build -trimpath {gate} ./g1")), "{text}");
+        // No whole-build queue: the two builds overlap.
+        let order: Vec<&str> = text.lines().filter(|l| l.contains("./g")).map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(order, ["start", "start", "end", "end"], "{text}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn compile_gate_bounds_only_compilers() {
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        let gate = shim_bin_dir(&ctx).join("philium-compile-gate");
+        let tools = ctx.data_dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let log = tools.join("log");
+        for name in ["compile", "testbin"] {
+            std::fs::write(tools.join(name), format!("#!/bin/sh\necho \"start {name}\" >> '{l}'\nsleep 0.5\necho \"end {name}\" >> '{l}'\nexit 4\n", l = log.display())).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = |tool: &str| {
+            Command::new(&gate).arg(tools.join(tool)).arg("-o").arg("x.a")
+                .env("PHILIUM_COMPILE_SLOTS", "1").env("PHILIUM_BUILD_SLOT_DIR", ctx.data_dir.join("gate-slots")).spawn().unwrap()
+        };
+        let mut kids = vec![run("compile"), run("compile")];
+        for mut k in kids.drain(..) {
+            assert_eq!(k.wait().unwrap().code(), Some(4), "exit code passes through");
+        }
+        let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
+        assert_eq!(lines, ["start compile", "end compile", "start compile", "end compile"], "one slot: compilers never overlap");
+        // Anything that is not a compiler or linker runs free.
+        std::fs::write(&log, "").unwrap();
+        let mut kids = vec![run("testbin"), run("testbin")];
+        for mut k in kids.drain(..) {
+            k.wait().unwrap();
+        }
+        let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
+        assert_eq!(lines, ["start testbin", "start testbin", "end testbin", "end testbin"]);
     }
 
     #[cfg(unix)]
@@ -1498,7 +1602,7 @@ mod tests {
         std::fs::set_permissions(real.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}:/usr/bin:/bin", shim_bin_dir(&ctx).display(), real.display());
         let run = |args: &[&str]| {
-            let out = Command::new(shim_bin_dir(&ctx).join("gh")).args(args).env("PATH", &path).env("PHILIUM_GH_USER", "work").env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN").output().unwrap();
+            let out = Command::new(shim_bin_dir(&ctx).join("gh")).args(args).env("PATH", &path).env("PHILIUM_GH_USER", "work").env("PHILIUM_GH_HOST", "github.com").env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN").output().unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         assert_eq!(run(&["pr", "list"]), "tok-work pr list");

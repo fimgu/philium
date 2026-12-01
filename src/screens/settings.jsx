@@ -817,8 +817,8 @@ export default function Settings() {
                   <For each={[1, 2, 3, 4, 5, 6, 7, 8]}>{(n) => <option value={n}>{n} at a time</option>}</For>
                 </select>
               </Field>
-              <Field inline label="Share Go build cache between agents" hint="Only matters for Go repos. Each agent works in its own copy of the repo, so builds normally start cold. This lets agents reuse each other's compiled output. Applies to newly started agents.">
-                <Toggle on={value("build.go_trimpath", "false") === "true"} disabled={busy()} label="Share Go build cache" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
+              <Field inline label="Share Go build cache between agents" hint="Only matters for Go repos. Each agent works in its own copy of the repo, so builds normally start cold. This lets agents reuse each other's compiled output (Go's -trimpath). Tests keep real file paths when a test file uses runtime.Caller. Applies to newly started agents.">
+                <Toggle on={value("build.go_trimpath", "true") === "true"} disabled={busy()} label="Share Go build cache" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
               </Field>
             </section>
           </Show>

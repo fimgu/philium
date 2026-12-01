@@ -362,16 +362,26 @@ fn raise_fd_limit() {
         if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
             return;
         }
-        // macOS rejects RLIM_INFINITY for NOFILE; OPEN_MAX-style caps apply.
-        let want = r.rlim_max.min(65_536);
+        // Up to what this machine allows one process: macOS rejects RLIM_INFINITY for NOFILE
+        // and caps it at kern.maxfilesperproc, so ask the kernel rather than guess.
+        let want = r.rlim_max.min(max_files_per_process().unwrap_or(r.rlim_max));
         if r.rlim_cur < want {
             r.rlim_cur = want;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &r) != 0 {
-                r.rlim_cur = 10_240;
-                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &r);
-            }
+            let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &r);
         }
     }
+}
+#[cfg(target_os = "macos")]
+fn max_files_per_process() -> Option<libc::rlim_t> {
+    let mut v: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: reads one int into a correctly sized buffer.
+    let rc = unsafe { libc::sysctlbyname(c"kern.maxfilesperproc".as_ptr(), &mut v as *mut _ as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0) };
+    (rc == 0 && v > 0).then_some(v as libc::rlim_t)
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn max_files_per_process() -> Option<libc::rlim_t> {
+    None
 }
 #[cfg(not(unix))]
 fn raise_fd_limit() {}

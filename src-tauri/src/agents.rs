@@ -780,8 +780,10 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     if !strict && cfg!(target_os = "macos") {
         env.push(("PHILIUM_BUILD_SLOTS".into(), crate::surfaces::build_slots(ctx).to_string()));
         env.push(("PHILIUM_BUILD_SLOT_DIR".into(), ctx.data_dir.join("build-slots").to_string_lossy().into()));
-        if ctx.setting("build.go_trimpath", "false") == "true" {
+        env.push(("PHILIUM_COMPILE_SLOTS".into(), crate::surfaces::compile_slots().to_string()));
+        if ctx.setting("build.go_trimpath", "true") == "true" {
             env.push(("PHILIUM_GO_TRIMPATH".into(), "1".into()));
+            env.push(("PHILIUM_GO_TRIMPATH_TESTS".into(), "auto".into()));
         }
     }
     // Agent worktrees of one repo share a target dir so each new worktree does not compile cold.
@@ -802,8 +804,11 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         // shim uses that account automatically without leaking secrets into env or requiring `gh auth switch`.
         if let Ok(origin) = crate::release::release_intake::origin_of(&remote_url) {
             if let Some(login) = crate::release::release_intake::selected_login(&origin) {
-                env.push(("PHILIUM_GH_USER".into(), login));
-                env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh")));
+                if let Some(host) = remote_host(&remote_url) {
+                    env.push(("PHILIUM_GH_USER".into(), login));
+                    env.push(("PHILIUM_GH_HOST".into(), host.clone()));
+                    env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh"), &host));
+                }
             }
         }
     }
@@ -2568,7 +2573,8 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
     let c = ctx.clone();
     let list = ids.clone();
     tokio::spawn(async move {
-        let gate = Arc::new(tokio::sync::Semaphore::new(3));
+        // Starting an agent is heavy (worktree, HAL, first turn): as many at once as builds.
+        let gate = Arc::new(tokio::sync::Semaphore::new(crate::surfaces::build_slots(&c)));
         let mut tasks = Vec::new();
         for id in list {
             let Ok(admission) = ProvisionAdmission::acquire(&id) else { continue };
@@ -2595,9 +2601,9 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
 /// Git config (via env, no file writes) so git fetch/push on github.com authenticate as the
 /// repository's selected account. The first empty helper drops the person's global helpers,
 /// which call the real `gh` with its active account and bypass the shim.
-fn git_credential_env(gh_shim: &std::path::Path) -> Vec<(String, String)> {
+fn git_credential_env(gh_shim: &std::path::Path, host: &str) -> Vec<(String, String)> {
     let shim = gh_shim.to_string_lossy().replace('\'', "'\\''");
-    let key = "credential.https://github.com.helper".to_string();
+    let key = format!("credential.https://{host}.helper");
     vec![
         ("GIT_CONFIG_COUNT".into(), "2".into()),
         ("GIT_CONFIG_KEY_0".into(), key.clone()),
@@ -2607,8 +2613,26 @@ fn git_credential_env(gh_shim: &std::path::Path) -> Vec<(String, String)> {
     ]
 }
 
+/// Host of a Git remote (`https://host/...`, `ssh://git@host/...`, `git@host:...`).
+fn remote_host(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = u.split_once("://").map(|x| x.1).unwrap_or(u);
+    let rest = rest.rsplit_once('@').map(|x| x.1).unwrap_or(rest);
+    let host = rest.split(|c| c == '/' || c == ':').next()?.to_ascii_lowercase();
+    (!host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))).then_some(host)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_host_is_read_from_every_url_form() {
+        for (u, h) in [("https://github.com/o/r.git", "github.com"), ("git@ghe.corp.example:o/r.git", "ghe.corp.example"), ("ssh://git@GitHub.com/o/r", "github.com"), ("https://user@ghe.example:8443/o/r", "ghe.example")] {
+            assert_eq!(super::remote_host(u).as_deref(), Some(h), "{u}");
+        }
+        assert_eq!(super::remote_host("/local/path"), None);
+        let env = super::git_credential_env(std::path::Path::new("/s/gh"), "ghe.example");
+        assert!(env.iter().any(|(k, v)| k == "GIT_CONFIG_KEY_1" && v == "credential.https://ghe.example.helper"));
+    }
     #[test]
     fn resume_interrupted_picks_only_agents_cut_off_mid_turn() {
         let ctx = crate::ctx::Ctx::test();
