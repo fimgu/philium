@@ -1332,8 +1332,18 @@ fn apply_event(
             }
             if rate_limited(&error) {
                 schedule_continue(ctx, id);
+            } else {
+                // Without this a failed turn only showed as "idle": the agent looked finished.
+                let _ = ctx.db.kv_set(&format!("agent_error.{id}"), &turn_failed_message(&error));
+                ctx.emit("agents:changed", json!({ "id": id }));
             }
             flush_now = true;
+        }
+        "turn.started" => {
+            if ctx.db.kv_get(&format!("agent_error.{id}")).is_some_and(|e| e.starts_with(TURN_FAILED_PREFIX)) {
+                let _ = ctx.db.kv_set(&format!("agent_error.{id}"), "");
+                ctx.emit("agents:changed", json!({ "id": id }));
+            }
         }
         "context.compacted" => {
             if let Some(arow) = get_row(ctx, id) {
@@ -1684,7 +1694,8 @@ pub fn shutdown(ctx: &Arc<Ctx>) {
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // A previous run's agents have no HAL any more (HAL exits when our stdin
-    // pipe closes, so a crashed Philium leaves no live HALs behind).
+    // pipe closes, so a crashed Philium leaves no live HALs behind). Only agents cut off
+    // mid-turn are interrupted: an idle agent had finished and must not be resumed.
     for r in ctx.db.query("SELECT id FROM agents WHERE state IN ('provisioning','running','waiting')", [])? {
         if let Some(id) = r["id"].as_str() {
             let _ = ctx.db.kv_set(&format!("agent_error.{id}"), INTERRUPTED);
@@ -2533,6 +2544,12 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
 
 const CONTINUE_AFTER_INTERRUPT: &str = "Philium: your last turn was interrupted (Philium restarted or lost its connection). Continue where you left off. Check the state of anything you were running before starting it again, and do not repeat work that is already recorded.";
 const INTERRUPTED: &str = "Philium quit while this agent was working. Press Resume to continue.";
+const TURN_FAILED_PREFIX: &str = "The last turn failed: ";
+
+fn turn_failed_message(error: &str) -> String {
+    let e: String = error.trim().chars().take(600).collect();
+    format!("{TURN_FAILED_PREFIX}{e}. Send a message to continue.")
+}
 
 fn interrupted_ids(ctx: &Ctx) -> Vec<String> {
     let Ok(rows) = ctx.db.query("SELECT id FROM agents WHERE state IN ('stopped','failed') ORDER BY last_active_at DESC", []) else { return vec![] };
@@ -2599,6 +2616,22 @@ mod tests {
         let mut ids = super::interrupted_ids(&ctx);
         ids.sort();
         assert_eq!(ids, vec!["was_running", "was_waiting"], "idle and already-stopped agents were not mid-turn");
+    }
+
+    #[test]
+    fn failed_turn_is_shown_on_the_agent_and_cleared_by_the_next_turn() {
+        let ctx = Ctx::test();
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,created_at,last_active_at) VALUES('f1','fox','p/m','running',0,0)", []).unwrap();
+        let (mut current, mut dirty) = ("running".to_string(), false);
+        apply_event(&ctx, "f1", &json!({"type": "turn.failed", "error": "error sending request"}), &mut current, &mut dirty);
+        let err = ctx.db.kv_get("agent_error.f1").unwrap_or_default();
+        assert!(err.starts_with(TURN_FAILED_PREFIX) && err.contains("error sending request"), "{err}");
+        apply_event(&ctx, "f1", &json!({"type": "turn.started"}), &mut current, &mut dirty);
+        assert_eq!(ctx.db.kv_get("agent_error.f1").unwrap_or_default(), "");
+        // Other errors (crash, interrupted) are not cleared by a turn starting.
+        ctx.db.kv_set("agent_error.f1", INTERRUPTED).unwrap();
+        apply_event(&ctx, "f1", &json!({"type": "turn.started"}), &mut current, &mut dirty);
+        assert_eq!(ctx.db.kv_get("agent_error.f1").as_deref(), Some(INTERRUPTED));
     }
 
     #[test]
