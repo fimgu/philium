@@ -423,7 +423,8 @@ function PendingAgentPermissions(props) {
     try {
       await rpc("agents.permission", { id: agent, request_id: request.request_id, decision, scope }, { action: true });
     } catch (e) {
-      toast(String(e), "danger");
+      // Another path (auto-allow, bulk approve, a second window) already answered it.
+      if (!/no pending permission request/.test(String(e))) toast(String(e), "danger");
     } finally {
       await store.refetchAgentApprovals();
       setDeciding(null);
@@ -432,6 +433,9 @@ function PendingAgentPermissions(props) {
   const alwaysAllowSession = async (request) => {
     const agentId = props.agent?.id;
     if (!agentId) return;
+    // Turning auto-allow on runs the effect below synchronously, which would approve
+    // this same request a second time. Claim it first so only decide() answers it.
+    autoApproved.add(request.request_id);
     setAgentAutoAllow(agentId, true);
     toast(`Always allowing tool calls for ${props.agent?.name ?? "this agent"} for this session`, "info");
     await decide(request, "approve", "session");
