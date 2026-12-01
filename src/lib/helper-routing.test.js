@@ -19,6 +19,9 @@ test("default is off and malformed config fails closed", () => {
   assert.deepEqual(n.jobs, { explore: "a/m", code: null, verify: null });
   assert.equal(n.avoid_above_pct, 85);
   assert.equal(n.verify_elsewhere, false);
+  assert.equal(n.lead_picks, false, "only a real true turns lead picking on");
+  assert.equal(normaliseConfig({ lead_picks: "yes" }).lead_picks, false);
+  assert.equal(normaliseConfig({ lead_picks: true }).lead_picks, true);
 });
 
 test("validate", () => {

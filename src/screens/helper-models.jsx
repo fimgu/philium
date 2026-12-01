@@ -97,6 +97,11 @@ export function HelperModelsSection(props) {
           }</For>
         </div>
       </Field>
+      <Field inline label="Who picks a helper's model" hint={cfg().lead_picks
+        ? "The lead agent picks each helper's model from the providers ticked above, seeing their live usage. The job models below apply when it does not pick. Strict agents always keep their own provider."
+        : "The job models and usage rules below pick. Strict agents always keep their own provider."}>
+        <Select value={cfg().lead_picks ? "lead" : "rules"} options={[{ value: "rules", label: "Rules below" }, { value: "lead", label: "Orchestrator decides" }]} disabled={off()} onValue={(v) => patch({ lead_picks: v === "lead" })} />
+      </Field>
       <div class="ws-row">
         <For each={JOBS}>{(j) =>
           <Field label={j.label} hint={j.hint}>

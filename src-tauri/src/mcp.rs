@@ -223,6 +223,7 @@ pub fn tool_list() -> Vec<Value> {
         t("agent_spawn", "Start a helper agent. It gets its own worktree of the same repo and its own session.",
           json!({ "name": s, "brief": s, "model": s, "role": s, "task_id": s,
                   "job": { "type": "string", "enum": ["explore", "code", "verify"], "description": "explore: search, read, run tests. code: write code (default). verify: confirm another agent's finding (default for reviewer/verifier roles). Philium may pick the helper's model from it." } }), &["brief"]),
+        t("helper_models", "Models you may give a helper in agent_spawn, with each provider's current usage and whether it is busy, plus who picks in this workspace (you, the workspace rules, or nobody). Disabled and untrusted providers never appear.", json!({}), &[]),
         t("plan_update", "Publish your plan so the person (and your lead) can see where you are. Send the whole plan each time: `intent` is one line with the end goal; `phases` are ordered, each with `name` and `items` of `{text, status}` where status is pending, active, done or blocked. Returns the summary shown on your card.",
           json!({ "intent": s, "phases": { "type": "array", "items": { "type": "object", "properties": {
               "name": s, "items": { "type": "array", "items": { "type": "object", "properties": {
@@ -520,6 +521,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             }
         }
         "plan_update" => crate::agents::set_work_plan(ctx, agent, &a),
+        "helper_models" => crate::routing::options(ctx, row["repo_id"].as_str(), row["model_ref"].as_str().unwrap_or_default(), row["strict"].as_i64() == Some(1)),
         "agent_stop" => {
             let target = crate::agents::get_row(ctx, arg(&a, "name")?).ok_or("no such agent")?;
             if target["parent_id"].as_str() != Some(agent) {

@@ -25,13 +25,15 @@ Stored in kv as JSON. `routing` is the global default; `routing:<repo_id>` is an
     "verify": null
   },
   "avoid_above_pct": 85,
-  "verify_elsewhere": true
+  "verify_elsewhere": true,
+  "lead_picks": false
 }
 ```
 
 - `jobs.<job>`: a `provider/model` ref, or `null` = same as the parent. A ref whose provider is not allowed, not trusted or not enabled is ignored (reason says so).
 - `avoid_above_pct`: skip a provider whose busiest usage window is at or above this percent, or which reports `limit_reached`.
 - `verify_elsewhere`: for `verify` helpers, prefer an allowed provider different from the parent's, for a real second opinion.
+- `lead_picks` (Settings: "Orchestrator decides"): the lead picks each helper's model. The `helper_models` MCP tool lists the models it may use (allowed + trusted + enabled providers, plus its own) with live usage and a busy flag. A pick outside that set is refused exactly like any explicit `model`. When the lead leaves `model` out, the job rules below still choose. Strict leads never pick across providers; `helper_models` lists their own provider only.
 
 ## Jobs
 

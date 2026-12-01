@@ -11,7 +11,7 @@ export const PRIVACY_LINE = "Helpers may send this workspace's code to the provi
 const GLOBAL_LINE = "Uses the global setting";
 
 export function defaultConfig() {
-  return { enabled: false, allowed: [], jobs: { explore: null, code: null, verify: null }, avoid_above_pct: 85, verify_elsewhere: true };
+  return { enabled: false, allowed: [], jobs: { explore: null, code: null, verify: null }, avoid_above_pct: 85, verify_elsewhere: true, lead_picks: false };
 }
 
 const REF = /^[^/\s]+\/\S+$/;
@@ -32,6 +32,7 @@ export function normaliseConfig(raw) {
     jobs,
     avoid_above_pct: Number.isInteger(pct) && pct >= 1 && pct <= 100 ? pct : d.avoid_above_pct,
     verify_elsewhere: raw.verify_elsewhere !== false,
+    lead_picks: raw.lead_picks === true,
   };
 }
 

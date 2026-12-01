@@ -40,6 +40,10 @@ pub struct Config {
     pub avoid_above_pct: f64,
     #[serde(default = "default_true")]
     pub verify_elsewhere: bool,
+    /// The lead picks each helper's model (from `options`) instead of the job rules. The rules
+    /// still apply when it leaves `model` out; the allowed list still bounds what it may pick.
+    #[serde(default)]
+    pub lead_picks: bool,
 }
 
 fn default_pct() -> f64 {
@@ -51,7 +55,7 @@ fn default_true() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { enabled: false, allowed: vec![], jobs: Jobs::default(), avoid_above_pct: 85.0, verify_elsewhere: true }
+        Config { enabled: false, allowed: vec![], jobs: Jobs::default(), avoid_above_pct: 85.0, verify_elsewhere: true, lead_picks: false }
     }
 }
 
@@ -160,7 +164,8 @@ pub fn choose(
             let d = provs.iter().find(|x| x.id == p).and_then(|x| x.default_model.clone()).ok_or_else(|| format!("no default model for {p}"))?;
             format!("{p}/{d}")
         };
-        return Ok(Route { model_ref, reason: "Asked for by the agent".into() });
+        let why = if cfg.lead_picks { "Chosen by the lead" } else { "Asked for by the agent" };
+        return Ok(Route { model_ref, reason: why.into() });
     }
 
     let default_of = |id: &str| -> Option<String> {
@@ -323,6 +328,49 @@ pub fn enabled(ctx: &Ctx, repo: Option<&str>) -> bool {
 pub fn route_for_spawn(ctx: &Ctx, repo: Option<&str>, parent: &str, job: Job, explicit: Option<&str>) -> Result<(String, Option<String>), String> {
     let r = route(ctx, repo, parent, false, job, explicit, &[])?;
     Ok((r.model_ref, enabled(ctx, repo).then_some(r.reason)))
+}
+
+/// Pure: the models a lead may give its helpers, with live usage. Routing off or a Strict parent
+/// means its own provider only (Strict) or exactly its own model (off).
+pub fn options_from(cfg: Option<&Config>, parent: &str, parent_strict: bool, provs: &[Prov], models: &[(String, String)], usage: &HashMap<String, Usage>) -> Value {
+    let on = cfg.filter(|c| c.enabled && !parent_strict);
+    let ok = |p: &str| match on {
+        Some(c) => pickable(c, parent, provs, p).is_some(),
+        None => parent_strict && p == pid(parent),
+    };
+    let mut list: Vec<Value> = models
+        .iter()
+        .filter(|(p, _)| ok(p))
+        .map(|(p, m)| {
+            let u = usage.get(p).copied();
+            let busy = on.is_some_and(|c| u.is_some_and(|u| u.limit_reached || u.pct >= c.avoid_above_pct));
+            json!({ "model": format!("{p}/{m}"), "provider": provs.iter().find(|x| &x.id == p).map(|x| x.name.clone()).unwrap_or_else(|| p.clone()),
+                    "usage_pct": u.map(|u| u.pct.round()), "busy": busy, "same_as_you": format!("{p}/{m}") == parent })
+        })
+        .collect();
+    if list.is_empty() {
+        list.push(json!({ "model": parent, "same_as_you": true, "busy": false }));
+    }
+    let lead_picks = on.is_some_and(|c| c.lead_picks);
+    let guidance = if lead_picks {
+        "You pick: pass one of these as `model` in agent_spawn. Match the model to the helper's work (a fast model for exploring, a strong one for code and verification) and skip busy providers. Leave `model` out to use the workspace's job rules."
+    } else if on.is_some() {
+        "Workspace rules pick: set `job` and leave `model` out. Pass `model` only when a helper truly needs a specific one."
+    } else if parent_strict {
+        "You are Strict: helpers stay on your provider. Pass one of these as `model`, or leave it out to keep yours."
+    } else {
+        "Helpers keep your model: leave `model` out."
+    };
+    json!({ "lead_picks": lead_picks, "guidance": guidance, "models": list })
+}
+
+pub fn options(ctx: &Ctx, repo: Option<&str>, parent: &str, parent_strict: bool) -> Result<Value, String> {
+    let (cfg, _) = load(ctx, repo);
+    let models: Vec<(String, String)> = crate::providers::models(ctx, None)?
+        .iter()
+        .filter_map(|r| Some((r["provider_id"].as_str()?.to_string(), r["model_id"].as_str()?.to_string())))
+        .collect();
+    Ok(options_from(cfg.as_ref(), parent, parent_strict, &providers(ctx), &models, &usage(ctx)))
 }
 
 /// Enforcement: may a helper of `parent` in `repo` run on `model`?
@@ -580,6 +628,29 @@ mod tests {
         assert!(may_switch(None, 0));
         assert!(!may_switch(Some(1_000), 1_000 + SWITCH_COOLDOWN_MS - 1));
         assert!(may_switch(Some(1_000), 1_000 + SWITCH_COOLDOWN_MS));
+    }
+
+    #[test]
+    fn lead_picks_only_from_allowed_trusted_enabled_and_strict_stays_home() {
+        let models: Vec<(String, String)> = ["a", "b", "c", "u", "d"].iter().map(|p| (p.to_string(), "m1".to_string())).collect();
+        let mut c = cfg(&["b", "u", "d"]);
+        c.lead_picks = true;
+        let use_b = u(&[("b", 95.0, false)]);
+        let o = options_from(Some(&c), "a/m1", false, &provs(), &models, &use_b);
+        let got: Vec<&str> = o["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
+        assert_eq!(got, vec!["a/m1", "b/m1"], "untrusted u, disabled d and unticked c are never offered");
+        assert_eq!(o["models"][1]["busy"], true);
+        assert_eq!(o["lead_picks"], true);
+        assert_eq!(choose(Some(&c), "a/m1", false, Job::Code, Some("b/m1"), &provs(), &none(), &[]).unwrap().reason, "Chosen by the lead");
+        assert!(choose(Some(&c), "a/m1", false, Job::Code, Some("c/m1"), &provs(), &none(), &[]).is_err(), "the lead cannot pick outside the allowed list");
+        // Strict: own provider only, and the lead does not get to pick.
+        let s = options_from(Some(&c), "a/m1", true, &provs(), &models, &none());
+        let got: Vec<&str> = s["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
+        assert_eq!((got, s["lead_picks"].as_bool()), (vec!["a/m1"], Some(false)));
+        // Routing off: the parent's model only.
+        let off = options_from(None, "a/m1", false, &provs(), &models, &none());
+        assert_eq!(off["models"].as_array().unwrap().len(), 1);
+        assert_eq!(off["models"][0]["model"], "a/m1");
     }
 
     #[test]
