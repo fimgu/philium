@@ -845,6 +845,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     })
     .await
     .map_err(|e| e.to_string())??;
+    crate::util::lower_priority(Some(hal.pid), crate::util::agent_nice(ctx));
     let hal = Arc::new(hal);
     // Every start gets a ledger row (resume too), and the previous HAL's row
     // is released: that process is gone, and its PID may be reused.

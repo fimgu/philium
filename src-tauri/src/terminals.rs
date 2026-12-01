@@ -204,6 +204,9 @@ fn open_in_repo(ctx: &Arc<Ctx>, o: Opts, repo_id: Option<&str>) -> Result<String
     let id = db::new_id();
     if let Err(e) = ctx.db.exec("INSERT INTO terminals(id,agent_id,title,command,cwd,pid,created_at,repo_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", rusqlite::params![id,o.agent_id,o.title,serde_json::to_string(&command).unwrap(),o.cwd.to_string_lossy(),child.process_id(),db::now(),repo_id]) { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     let pid = child.process_id();
+    if o.agent_id.is_some() {
+        crate::util::lower_priority(pid, crate::util::agent_nice(ctx));
+    }
     let killer = child.clone_killer();
     // Personal shells are owned by the user, not orphaned agent resources.
     let resource = pid.filter(|_| o.agent_id.is_some()).map(|pid| {

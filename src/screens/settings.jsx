@@ -801,6 +801,15 @@ export default function Settings() {
                   onChange={(v) => save("release_engineering_tools", v ? "true" : "false")}
                 />
               </Field>
+              <h3 class="ws-sub">Agent load</h3>
+              <Field inline label="Agent priority" hint="Agents, and every build or test they start, run below your own apps so the Mac stays responsive. Applies to newly started agents and shells.">
+                <select aria-label="Agent priority" value={value("agents.nice", "10")} disabled={busy()} onChange={(e) => save("agents.nice", e.currentTarget.value)}>
+                  <option value="0">Same as your apps</option>
+                  <option value="5">Slightly lower</option>
+                  <option value="10">Lower (default)</option>
+                  <option value="20">Lowest</option>
+                </select>
+              </Field>
               <h3 class="ws-sub">Agent builds (Go projects)</h3>
               <Field inline label="Parallel Go builds" hint="Only matters for repos written in Go. Limits how many agents can compile at once so your Mac stays responsive. Auto picks a safe number for this machine.">
                 <select aria-label="Parallel Go builds" value={value("build.slots", "")} disabled={busy()} onChange={(e) => save("build.slots", e.currentTarget.value)}>
