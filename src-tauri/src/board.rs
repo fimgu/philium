@@ -613,6 +613,24 @@ pub fn release_agent(ctx: &Arc<Ctx>, agent_id: &str) {
     changed(ctx);
 }
 
+/// The agent is being removed: release what it held, and clear the handover so the task shows
+/// as unassigned (with a history entry) instead of staying "handed to" an agent that is gone.
+/// Tasks it already submitted keep their review state.
+pub fn unassign_removed_agent(ctx: &Arc<Ctx>, agent_id: &str) {
+    release_agent(ctx, agent_id);
+    let _lock = WRITE.lk();
+    let name = identity(ctx, agent_id).map(|x| x.0).unwrap_or(agent_id.into());
+    let rows = ctx.db.query("SELECT id FROM tasks WHERE assigned_agent_id=?1 AND status='open'", [agent_id]).unwrap_or_default();
+    for t in &rows {
+        let Some(id) = t["id"].as_str() else { continue };
+        let _ = ctx.db.exec("UPDATE tasks SET assigned=NULL,assigned_agent_id=NULL,updated_at=?2 WHERE id=?1", rusqlite::params![id, now()]);
+        let _ = event(ctx, id, "system", "agent_removed", &json!({ "agent": name }));
+    }
+    if !rows.is_empty() {
+        changed(ctx);
+    }
+}
+
 /// Root of an agent's helper family: follow parent_id to the top (bounded against cycles).
 fn family_root(ctx: &Ctx, name: &str) -> Option<(String, Value)> {
     let mut row = ctx.db.query("SELECT id,parent_id,repo_id,strict FROM agents WHERE name=?1", [name]).ok()?.pop()?;
@@ -1206,6 +1224,33 @@ mod tests {
         assign(&c, "you", &id, "a1").unwrap();
         c.db.exec("DELETE FROM agents WHERE id='a1'", []).unwrap();
         assert_eq!(get(&c, &id).unwrap()["assigned_state"], "removed");
+    }
+    #[test]
+    fn removing_an_agent_unassigns_its_open_tasks_and_keeps_submitted_ones() {
+        let c = ctx();
+        c.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r1','r','/fixture/a','main',0)", []).unwrap();
+        c.db.exec("UPDATE agents SET repo_id='r1'", []).unwrap();
+        let task = |_: &Ctx, _: &[&str], _: Option<&str>| create(&c, "you", "T", "", None, Some("r1"), &[], None).unwrap()["id"].as_str().unwrap().to_owned();
+        let open = task(&c, &[], None);
+        assign(&c, "you", &open, "a1").unwrap();
+        reclaim_assigned(&c, "a1");
+        assert_eq!(get(&c, &open).unwrap()["owner"], "alice");
+        unassign_removed_agent(&c, "a1");
+        let t = get(&c, &open).unwrap();
+        assert_eq!((t["status"].as_str(), t["owner"].is_null(), t["assigned"].is_null()), (Some("open"), true, true), "{t}");
+        let kinds: Vec<_> = t["history"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_owned()).collect();
+        assert!(kinds.contains(&"agent_removed".to_string()), "{kinds:?}");
+        // Other agents' handovers are untouched.
+        let other = task(&c, &[], None);
+        assign(&c, "you", &other, "a2").unwrap();
+        unassign_removed_agent(&c, "a1");
+        assert_eq!(get(&c, &other).unwrap()["assigned_agent_id"], "a2");
+        // A task the agent already submitted stays in review.
+        let sub = task(&c, &[], None);
+        claim(&c, "a1", &sub, 900).unwrap();
+        submit(&c, "a1", &sub, "done", None).unwrap();
+        unassign_removed_agent(&c, "a1");
+        assert_eq!(get(&c, &sub).unwrap()["status"], "in_review");
     }
     #[test]
     fn lifecycle_and_owner_enforcement() {
