@@ -162,7 +162,8 @@ pub(crate) fn git(path: &Path, args: &[&str]) -> Result<String, String> {
         .trim_end_matches('\n')
         .to_string())
 }
-fn refresh_branches(path: &Path, timeout: Duration) -> Result<String, String> {
+/// `env` carries the repository's GitHub account (see `agents::account_git_env`).
+fn refresh_branches(path: &Path, timeout: Duration, env: &[(String, String)]) -> Result<String, String> {
     let branch = git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
     let configured = git(path, &["config", "--get", &format!("branch.{branch}.remote")]).ok();
     let remotes = git(path, &["remote"])?;
@@ -182,6 +183,7 @@ fn refresh_branches(path: &Path, timeout: Duration) -> Result<String, String> {
         .args(["-c", "credential.interactive=false", "fetch", "--prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remote, &refspec])
         .env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never")
         .env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
@@ -998,7 +1000,8 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             let lock = repo_lock(&id);
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let dir = repo_dir(&r)?;
-            let remote = refresh_branches(&dir, Duration::from_secs(30))?;
+            let account = crate::agents::account_git_env(ctx, r["remote_url"].as_str().unwrap_or(""));
+            let remote = refresh_branches(&dir, Duration::from_secs(30), &account)?;
             // Best-effort sync of `<remote>/HEAD` so worktrees don't stay stuck on a retired default branch.
             if git(&dir, &["remote", "set-head", &remote, "--auto"]).is_ok() {
                 if let Ok(sym) = git(&dir, &["symbolic-ref", "--quiet", "--short", &format!("refs/remotes/{remote}/HEAD")]) {
@@ -1119,7 +1122,10 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                     let paths: Vec<String> = args["paths"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect()).unwrap_or_default();
                     crate::publish::commit(path, &paths, &arg_str(&args, "message")?, args["expect_head"].as_str())
                 }
-                "push" => crate::publish::push(path),
+                "push" => {
+                    let url = repo(ctx, text(&w, "repo_id")?).and_then(|r| r["remote_url"].as_str().map(str::to_string)).unwrap_or_default();
+                    crate::publish::push(path, &crate::agents::account_git_env(ctx, &url))
+                }
                 _ => unreachable!(),
             }?;
             changed(ctx);
@@ -1579,7 +1585,7 @@ esac
         git(&path, &["remote", "add", "origin", "ext::sleep 30"]).unwrap();
         git(&path, &["config", "protocol.ext.allow", "always"]).unwrap();
         let start = Instant::now();
-        assert!(refresh_branches(&path, Duration::from_millis(50)).unwrap_err().contains("timed out"));
+        assert!(refresh_branches(&path, Duration::from_millis(50), &[]).unwrap_err().contains("timed out"));
         assert!(start.elapsed() < Duration::from_secs(3));
     }
 

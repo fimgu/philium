@@ -18,15 +18,16 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 fn run(bin: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
-    run_raw(bin, dir, args).map(|s| s.trim().to_string())
+    run_raw(bin, dir, args, &[]).map(|s| s.trim().to_string())
 }
 
-fn run_raw(bin: &str, dir: &Path, args: &[&str]) -> Result<String, String> {
+fn run_raw(bin: &str, dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String, String> {
     let mut child = Command::new(bin)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -57,7 +58,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 pub(crate) fn state(dir: &Path) -> Result<Value, String> {
     let branch = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
     let head = git(dir, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let status = run_raw("git", dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+    let status = run_raw("git", dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], &[])?;
     let files: Vec<Value> = status
         .split('\0')
         .filter(|l| l.len() > 3)
@@ -110,11 +111,12 @@ pub(crate) fn commit(dir: &Path, paths: &[String], message: &str, expect_head: O
     Ok(json!({"head": git(dir, &["rev-parse", "HEAD"])?}))
 }
 
-pub(crate) fn push(dir: &Path) -> Result<Value, String> {
+/// `env` carries the repository's GitHub account (see `agents::account_git_env`).
+pub(crate) fn push(dir: &Path, env: &[(String, String)]) -> Result<Value, String> {
     let branch = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .map_err(|_| "Not on a branch, so there is nothing to push.".to_string())?;
     let remote = remote_for(dir, &branch)?;
-    git(dir, &["push", "--set-upstream", "--", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")])?;
+    run_raw("git", dir, &["push", "--set-upstream", "--", &remote, &format!("refs/heads/{branch}:refs/heads/{branch}")], env)?;
     Ok(json!({"remote": remote, "branch": branch}))
 }
 
@@ -206,7 +208,7 @@ mod tests {
         let left = state(p).unwrap();
         assert_eq!(left["files"][0]["path"], "other.txt");
 
-        let r = push(p).unwrap();
+        let r = push(p, &[]).unwrap();
         assert_eq!(r["remote"], "origin");
         assert_eq!(git(&remote.0, &["log", "-1", "--format=%s", "feature"]).unwrap(), "Add keep");
         assert_eq!(state(p).unwrap()["ahead"], "0");

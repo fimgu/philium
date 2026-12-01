@@ -810,17 +810,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         .and_then(|rid| crate::workspace::repo(ctx, rid))
         .and_then(|r| r["remote_url"].as_str().map(str::to_string))
     {
-        // Pass the repository's selected GitHub account username (not a token) so the Philium `gh`
-        // shim uses that account automatically without leaking secrets into env or requiring `gh auth switch`.
-        if let Ok(origin) = crate::release::release_intake::origin_of(&remote_url) {
-            if let Some(login) = crate::release::release_intake::selected_login(&origin) {
-                if let Some(host) = remote_host(&remote_url) {
-                    env.push(("PHILIUM_GH_USER".into(), login));
-                    env.push(("PHILIUM_GH_HOST".into(), host.clone()));
-                    env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh"), &host));
-                }
-            }
-        }
+        env.extend(account_git_env(ctx, &remote_url));
     }
     let mut launch_env = env.clone();
     launch_env.extend(setup.env);
@@ -2702,6 +2692,18 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
         }
     });
     Ok(json!({ "resuming": ids.len() }))
+}
+
+/// Environment that makes `gh` and Git talk to `remote_url` as the GitHub account chosen for
+/// that repository: the account name (never a token) for Philium's `gh` shim, and Git config
+/// that sends credential requests through the shim. Empty when no account is chosen, so Git
+/// then behaves as the person configured it.
+pub(crate) fn account_git_env(ctx: &Ctx, remote_url: &str) -> Vec<(String, String)> {
+    let Ok(origin) = crate::release::release_intake::origin_of(remote_url) else { return vec![] };
+    let (Some(login), Some(host)) = (crate::release::release_intake::selected_login(&origin), remote_host(remote_url)) else { return vec![] };
+    let mut env = vec![("PHILIUM_GH_USER".into(), login), ("PHILIUM_GH_HOST".into(), host.clone())];
+    env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh"), &host));
+    env
 }
 
 /// Git config (via env, no file writes) so git fetch/push on github.com authenticate as the
