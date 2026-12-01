@@ -788,10 +788,19 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         }
     }
     // Agent worktrees of one repo share a target dir so each new worktree does not compile cold.
+    // Strict agents cannot reach Philium's data folder and must not share build output with
+    // trusted agents, so theirs stays in their private home.
     if let Some(rid) = row["repo_id"].as_str() {
-        let t = ctx.data_dir.join("cargo-target").join(rid);
+        let t = if strict { scratch.join("home/.cache/philium/cargo-target") } else { ctx.data_dir.join("cargo-target").join(rid) };
         if worktree.as_ref().is_some_and(|w| w.join("Cargo.toml").exists() || w.join("src-tauri/Cargo.toml").exists()) && std::fs::create_dir_all(&t).is_ok() {
             env.push(("CARGO_TARGET_DIR".into(), t.to_string_lossy().into()));
+        }
+        // Caches the repository declares for any tool (`.philium/pipeline.yaml` `caches:`).
+        if let Some(r) = crate::workspace::repo(ctx, rid) {
+            if let (Some(path), Some(branch)) = (r["path"].as_str(), r["default_branch"].as_str()) {
+                let strict_home = strict.then(|| scratch.join("home"));
+                env.extend(crate::storage::repo_cache_env(ctx, rid, Path::new(path), branch, strict_home.as_deref()));
+            }
         }
     }
     if strict {
@@ -2496,6 +2505,9 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         "pending_permissions" => {
             use futures_util::StreamExt;
             let ids: Vec<_> = runtimes().lk().keys().cloned().collect();
+            // Local calls with a short timeout: ask every agent at once so one slow agent
+            // never delays the rest by a round.
+            let width = ids.len().max(1);
             let results: serde_json::Map<String, Value> = futures_util::stream::iter(ids)
                 .map(|id| async move {
                     let requests = tokio::time::timeout(
@@ -2504,7 +2516,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                     ).await.ok()?.ok()?;
                     requests.is_array().then_some((id, requests))
                 })
-                .buffer_unordered(8)
+                .buffer_unordered(width)
                 .filter_map(std::future::ready)
                 .collect()
                 .await;

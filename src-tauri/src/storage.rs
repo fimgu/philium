@@ -153,7 +153,9 @@ fn parts(ctx: &Ctx) -> Vec<Part> {
             rule: "Agents, reviews, checks and the code index. Space is given back at start when much of it is free.",
         },
         Part { key: "worktrees", label: "Agent worktrees", paths: vec![ctx.root.join("worktrees")], rule: "One per agent, removed with the agent (Agents, Remove finished)." },
-        Part { key: "agents", label: "Agent folders", paths: vec![d.join("agents")], rule: "Each agent's own folder. Its temp folder is emptied when Philium starts; the folder goes with the agent." },
+        Part { key: "agents", label: "Agent folders", paths: vec![d.join("agents")], rule: "Each agent's own folder. Its temp folder is emptied when Philium starts; the folder goes with the agent. A Strict agent's private Go build cache is kept under the budget." },
+        Part { key: "cargo_target", label: "Shared Rust builds", paths: vec![d.join("cargo-target")], rule: "One build folder per repository, shared by its agents. Removed with the repository." },
+        Part { key: "repo_caches", label: "Repo build caches", paths: vec![d.join(REPO_CACHES)], rule: "Caches a repository lists in .philium/pipeline.yaml, shared by its agents. Whole caches not used lately go first once over the budget; removed with the repository." },
         Part { key: "check_runs", label: "Check runs", paths: vec![checks.join("runs")], rule: "Each run's own copy of the repo, deleted when the run ends." },
         Part { key: "check_caches", label: "Check caches", paths: vec![checks.join("caches")], rule: "Build caches for repo checks. Go's are kept under the budget, oldest files first." },
         Part { key: "mirrors", label: "Repo mirrors", paths: vec![checks.join("mirrors")], rule: "One copy of each repo's history for checks, fetched as needed." },
@@ -392,7 +394,132 @@ fn cache_roots(ctx: &Ctx) -> Vec<PathBuf> {
         v.push(h.join("Library/Caches"));
         v.push(h.join(".cache"));
     }
+    // Strict agents build in a private HOME (sandbox::env). Their caches stay private, since a
+    // shared one would let one sandboxed agent plant build output another agent then links,
+    // but they count toward the same budget.
+    if let Ok(rd) = std::fs::read_dir(ctx.data_dir.join("agents")) {
+        for e in rd.flatten() {
+            let h = e.path().join("scratch/home");
+            v.push(h.join("Library/Caches"));
+            v.push(h.join(".cache"));
+        }
+    }
     v
+}
+
+/// Shared Rust build folders (`cargo-target/<repo_id>`) of repositories no longer registered.
+fn orphan_build_dirs(ctx: &Ctx, freed: &mut u64, steps: &mut Vec<String>) {
+    let repos: std::collections::HashSet<String> = ctx.db.query("SELECT id FROM repos", []).unwrap_or_default().iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+    for (dir, what) in [("cargo-target", "shared Rust build folder"), (REPO_CACHES, "shared build cache")] {
+        let Ok(rd) = std::fs::read_dir(ctx.data_dir.join(dir)) else { continue };
+        let mut n = 0;
+        for e in rd.flatten() {
+            if repos.contains(&*e.file_name().to_string_lossy()) {
+                continue;
+            }
+            match remove(&e.path(), freed) {
+                Ok(()) => n += 1,
+                Err(e) => steps.push(format!("Could not remove a {what}: {e}")),
+            }
+        }
+        if n > 0 {
+            steps.push(format!("Removed {n} {what}{} of removed repositories", if n == 1 { "" } else { "s" }));
+        }
+    }
+}
+
+/// Build caches a repository declares in `.philium/pipeline.yaml` (`caches: {ENV_VAR: folder}`),
+/// given to its agents as well as its checks. Any tool, no language knowledge here.
+const REPO_CACHES: &str = "build-caches";
+
+/// The `caches:` mapping from the repository's default branch. Read from there, not from an
+/// agent's worktree, so an agent cannot point its peers' caches somewhere else.
+fn declared_caches(repo: &Path, branch: &str) -> Vec<(String, String)> {
+    for rev in [format!("refs/remotes/origin/{branch}"), branch.to_string()] {
+        if let Ok(text) = crate::workspace::git(repo, &["show", &format!("{rev}:{}", crate::pipeline::config::FILE)]) {
+            return crate::pipeline::config::Pipeline::parse(&text).map(|p| p.caches.into_iter().collect()).unwrap_or_default();
+        }
+    }
+    vec![]
+}
+
+/// Env for an agent's declared caches. Trusted agents of one repository share one folder per
+/// cache; a Strict agent gets its own under its private home, so the two never share output.
+pub fn repo_cache_env(ctx: &Ctx, repo_id: &str, repo: &Path, branch: &str, strict_home: Option<&Path>) -> Vec<(String, String)> {
+    declared_caches(repo, branch)
+        .into_iter()
+        .filter_map(|(var, name)| {
+            let dir = match strict_home {
+                Some(h) => h.join(".cache/philium").join(&name),
+                None => ctx.data_dir.join(REPO_CACHES).join(repo_id).join(&name),
+            };
+            std::fs::create_dir_all(&dir).ok()?;
+            Some((var, dir.to_string_lossy().into_owned()))
+        })
+        .collect()
+}
+
+/// Bytes and newest change under `p`, walking at most `left` entries. A folder's own time counts
+/// only when it is empty, so making a folder does not make its old contents look recent.
+fn size_and_newest(p: &Path, left: &mut u32) -> (u64, std::time::SystemTime) {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return (0, std::time::UNIX_EPOCH) };
+    let at = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+    if !md.is_dir() || *left == 0 {
+        return (used(&md), at);
+    }
+    *left -= 1;
+    let (mut bytes, mut newest, mut any) = (0, std::time::UNIX_EPOCH, false);
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        let (b, t) = size_and_newest(&e.path(), left);
+        bytes += b;
+        newest = newest.max(t);
+        any = true;
+    }
+    (bytes, if any { newest } else { at })
+}
+
+/// Hold declared repo caches to the budget by removing whole cache folders, least recently
+/// changed first. Whole folders because Philium does not know each tool's format: a cache
+/// is rebuildable by definition, a half-deleted one may not be. A repository with a live agent
+/// (anything but stopped or failed) keeps all of its caches, and so does anything changed in
+/// the last two hours.
+fn trim_repo_caches(ctx: &Ctx, budget: u64, freed: &mut u64, steps: &mut Vec<String>) {
+    let busy: std::collections::HashSet<String> = ctx
+        .db
+        .query("SELECT DISTINCT repo_id FROM agents WHERE state NOT IN ('stopped','failed') AND repo_id IS NOT NULL", [])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r["repo_id"].as_str().map(str::to_string))
+        .collect();
+    let mut all = vec![];
+    for repo in std::fs::read_dir(ctx.data_dir.join(REPO_CACHES)).into_iter().flatten().flatten() {
+        let rid = repo.file_name().to_string_lossy().to_string();
+        for c in std::fs::read_dir(repo.path()).into_iter().flatten().flatten() {
+            let mut left = WALK_LIMIT;
+            let (bytes, at) = size_and_newest(&c.path(), &mut left);
+            all.push((at, bytes, c.path(), busy.contains(&rid)));
+        }
+    }
+    let total: u64 = all.iter().map(|c| c.1).sum();
+    if total <= budget {
+        return;
+    }
+    all.sort_by_key(|c| c.0);
+    let (goal, recent) = (budget / 10 * 8, std::time::SystemTime::now() - RECENT);
+    let (mut now, mut n) = (total, 0);
+    for (at, bytes, path, in_use) in all {
+        if now <= goal {
+            break;
+        }
+        if in_use || at > recent {
+            continue;
+        }
+        if remove(&path, freed).is_ok() {
+            now -= bytes;
+            n += 1;
+        }
+    }
+    steps.push(format!("Removed {n} unused repo build cache{} ({} of {} budget {})", if n == 1 { "" } else { "s" }, gb(now), gb(total), gb(budget)));
 }
 
 /// Apply every rule. `daily` limits the cache trim to once a day (at start).
@@ -400,11 +527,13 @@ pub fn clean(ctx: &Ctx, daily: bool) -> Value {
     let (mut freed, mut steps) = (0u64, vec![]);
     leftover_runs(&places(ctx).0.join("runs"), &mut freed, &mut steps);
     agent_folders(ctx, &mut freed, &mut steps);
+    orphan_build_dirs(ctx, &mut freed, &mut steps);
     let last_trim = ctx.db.kv_get("storage.trimmed_at").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
     if daily && crate::db::now() - last_trim < DAY_MS {
         // Trimmed today already.
     } else {
         trim_go_caches(&cache_roots(ctx), budget(ctx) << 30, &mut freed, &mut steps);
+        trim_repo_caches(ctx, budget(ctx) << 30, &mut freed, &mut steps);
         let _ = ctx.db.kv_set("storage.trimmed_at", &crate::db::now().to_string());
     }
     let text = if freed == 0 && steps.is_empty() { "Nothing to clean up".to_string() } else { format!("Freed {}", gb(freed)) };
@@ -423,9 +552,21 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         if out["freed"].as_u64().unwrap_or(0) > 0 || out["steps"].as_array().is_some_and(|s| !s.is_empty()) {
             c.log_event("storage_cleaned", None, &out);
         }
+        // A long session with many agents grows caches far past the budget before the next
+        // start, so the same rules run again while Philium is open. Safe for the same reason.
+        loop {
+            std::thread::sleep(PERIODIC);
+            let out = clean(&c, false);
+            if out["freed"].as_u64().unwrap_or(0) > 0 {
+                c.log_event("storage_cleaned", None, &out);
+            }
+        }
     });
     Ok(())
 }
+
+/// How often the rules run again while Philium is open.
+const PERIODIC: Duration = Duration::from_secs(3 * 3600);
 
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     match method {
@@ -517,6 +658,16 @@ mod tests {
         assert!(agents.join("stopper/scratch/keep").exists(), "only temp is emptied");
         assert!(agents.join("worker/tmp/in-use").exists(), "a working agent's temp is left alone");
         assert_eq!(steps.len(), 2, "{steps:?}");
+
+        // Shared Rust build folders go with their repository; a registered one stays.
+        ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('r1','r1','/x',0)", []).unwrap();
+        write(&ctx.data_dir.join("cargo-target/r1/debug/a"), 10);
+        write(&ctx.data_dir.join("cargo-target/gone/debug/a"), 10_000);
+        let (mut freed, mut steps) = (0, vec![]);
+        orphan_build_dirs(&ctx, &mut freed, &mut steps);
+        assert!(ctx.data_dir.join("cargo-target/r1/debug/a").exists() && !ctx.data_dir.join("cargo-target/gone").exists(), "{steps:?}");
+        // A Strict agent's private caches count toward the budget.
+        assert!(cache_roots(&ctx).contains(&agents.join("stopper/scratch/home/Library/Caches")));
         std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).ok();
     }
 
@@ -550,6 +701,41 @@ mod tests {
         let (mut freed2, mut steps2) = (0, vec![]);
         trim_go_caches(&[root.clone()], 100 << 20, &mut freed2, &mut steps2);
         assert_eq!((freed2, steps2.len()), (0, 0));
+        std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn declared_repo_caches_are_shared_by_trust_and_trimmed_whole() {
+        let ctx = Ctx::test();
+        let repo = ctx.data_dir.join("src-repo");
+        std::fs::create_dir_all(repo.join(".philium")).unwrap();
+        let g = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(crate::pipeline::config::FILE), "version: 1\nbranch: main\ncaches: { TOOL_CACHE: tool }\ntiers: { fast: [ { id: t, run: \"true\" } ] }\n").unwrap();
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        // An uncommitted edit (as an agent's worktree would have) does not count.
+        std::fs::write(repo.join(crate::pipeline::config::FILE), "caches: { TOOL_CACHE: elsewhere }\n").unwrap();
+
+        let trusted = repo_cache_env(&ctx, "r1", &repo, "main", None);
+        assert_eq!(trusted, vec![("TOOL_CACHE".to_string(), ctx.data_dir.join("build-caches/r1/tool").to_string_lossy().into_owned())]);
+        let home = ctx.data_dir.join("agents/fox/scratch/home");
+        let strict = repo_cache_env(&ctx, "r1", &repo, "main", Some(&home));
+        assert_eq!(strict[0].1, home.join(".cache/philium/tool").to_string_lossy(), "Strict agents never share a trusted cache");
+        assert!(repo_cache_env(&ctx, "r1", &repo, "no-such-branch", None).is_empty());
+
+        // Over budget: the old cache of an idle repo goes whole; a live agent's repo keeps its own.
+        ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r2','r2','/r2','main',0)", []).unwrap();
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,repo_id,created_at,last_active_at) VALUES('a1','a1','m','idle','r2',0,0)", []).unwrap();
+        let old = ctx.data_dir.join("build-caches/r1/tool/blob");
+        write(&old, 3_000_000);
+        set_mtime(&old, 5 * 3600);
+        write(&ctx.data_dir.join("build-caches/r2/tool/blob"), 3_000_000);
+        set_mtime(&ctx.data_dir.join("build-caches/r2/tool/blob"), 5 * 3600);
+        let (mut freed, mut steps) = (0, vec![]);
+        trim_repo_caches(&ctx, 4_000_000, &mut freed, &mut steps);
+        assert!(!ctx.data_dir.join("build-caches/r1/tool").exists(), "{steps:?}");
+        assert!(ctx.data_dir.join("build-caches/r2/tool/blob").exists(), "a live agent's repo keeps its caches");
         std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).ok();
     }
 

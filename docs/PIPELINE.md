@@ -85,6 +85,7 @@ platforms: [linux/amd64]              # where checks may run, others become not_
 services:                             # any compose service, kind cluster, or command
   <name>: { compose: <file>, service: <svc> } | { kind: { manifests: <dir> } } | { run: <cmd>, ready: <probe> }
 secrets: [<NAME>]                     # names only, values from Keychain, never in logs
+caches: { <ENV_VAR>: <folder> }       # build caches for any tool, see below
 fixtures: { <key>: "<template using ${port.x}, ${run}>" }
 tiers:
   fast:    [ { id, run, needs?, timeout, platform? } ]
@@ -98,6 +99,8 @@ environments:                         # read-only observation targets, enrolled 
 ```
 
 Philium code knows only these concepts. Repo names, branches, kind contexts, namespaces, verifier repos, URLs and ports all come from this file.
+
+`caches` names a build cache for any tool: an environment variable the tool reads and a plain folder name, for example `{ GRADLE_USER_HOME: gradle, SCCACHE_DIR: sccache }`. Checks get them in their container. Agents get them too, read from the default branch so an agent's own edits cannot redirect them: Trusted agents of one repo share one folder per cache, and each Strict agent gets its own under its private home, so the two never share output. Once all caches pass the storage budget, whole caches not changed for two hours go first, oldest first, and never while an agent of that repo is live. They go with the repo.
 
 ## Proving the gate works ("simulation")
 
