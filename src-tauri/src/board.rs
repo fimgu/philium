@@ -63,7 +63,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     }
     // Handovers to agents that were removed (before removal cleaned up after itself) go back
     // to unassigned, so nothing looks owned by an agent that is gone.
-    for t in ctx.db.query("SELECT DISTINCT assigned_agent_id AS a FROM tasks WHERE status='open' AND assigned_agent_id IS NOT NULL AND assigned_agent_id NOT IN (SELECT id FROM agents)", [])? {
+    for t in ctx.db.query("SELECT DISTINCT assigned_agent_id AS a FROM tasks WHERE status IN ('open','in_review') AND assigned_agent_id IS NOT NULL AND assigned_agent_id NOT IN (SELECT id FROM agents)", [])? {
         if let Some(a) = t["a"].as_str() {
             unassign_removed_agent(ctx, a);
         }
@@ -662,12 +662,12 @@ pub fn release_agent(ctx: &Arc<Ctx>, agent_id: &str) {
 
 /// The agent is being removed: release what it held, and clear the handover so the task shows
 /// as unassigned (with a history entry) instead of staying "handed to" an agent that is gone.
-/// Tasks it already submitted keep their review state.
+/// Tasks it already submitted stay in review, but no longer show as handed to it.
 pub fn unassign_removed_agent(ctx: &Arc<Ctx>, agent_id: &str) {
     release_agent(ctx, agent_id);
     let _lock = WRITE.lk();
     let name = identity(ctx, agent_id).map(|x| x.0).unwrap_or(agent_id.into());
-    let rows = ctx.db.query("SELECT id FROM tasks WHERE assigned_agent_id=?1 AND status='open'", [agent_id]).unwrap_or_default();
+    let rows = ctx.db.query("SELECT id FROM tasks WHERE assigned_agent_id=?1 AND status IN ('open','in_review')", [agent_id]).unwrap_or_default();
     for t in &rows {
         let Some(id) = t["id"].as_str() else { continue };
         let _ = ctx.db.exec("UPDATE tasks SET assigned=NULL,assigned_agent_id=NULL,updated_at=?2 WHERE id=?1", rusqlite::params![id, now()]);
@@ -1297,13 +1297,21 @@ mod tests {
         claim(&c, "a1", &sub, 900).unwrap();
         submit(&c, "a1", &sub, "done", None).unwrap();
         unassign_removed_agent(&c, "a1");
-        assert_eq!(get(&c, &sub).unwrap()["status"], "in_review");
+        let s = get(&c, &sub).unwrap();
+        assert_eq!((s["status"].as_str(), s["assigned"].is_null()), (Some("in_review"), true), "{s}");
+        // A stale handover on a task in review is swept at startup too, and stays in review.
+        let rev = task(&c, &[], None);
+        claim(&c, "a2", &rev, 900).unwrap();
+        submit(&c, "a2", &rev, "done", None).unwrap();
+        c.db.exec("UPDATE tasks SET assigned='bob',assigned_agent_id='a2' WHERE id=?1", [&rev]).unwrap();
         // Stale handovers from before this fix are swept at startup.
         let stale = task(&c, &[], None);
         assign(&c, "you", &stale, "a2").unwrap();
         c.db.exec("DELETE FROM agents WHERE id='a2'", []).unwrap();
         init(&c).unwrap();
         assert!(get(&c, &stale).unwrap()["assigned"].is_null());
+        let r = get(&c, &rev).unwrap();
+        assert_eq!((r["status"].as_str(), r["assigned"].is_null()), (Some("in_review"), true), "{r}");
     }
     #[test]
     fn a_submission_without_pr_or_verification_needs_attention() {
