@@ -416,7 +416,7 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
         let lease = ctx.db.query("SELECT id,agent,expires,ready FROM native_leases WHERE runner=?1 AND state='active'", [id])?.pop();
         let live = match Runner::load(ctx, id) {
             Ok(run) => match run.get("/v1/info").await {
-                Ok(i) => json!({"reachable": true, "gui": i["gui"], "busy": !i["lease"].is_null(), "os": i["os"], "arch": i["arch"]}),
+                Ok(i) => json!({"reachable": true, "gui": i["gui"], "busy": !i["lease"].is_null(), "os": i["os"], "arch": i["arch"], "reset_paths": i["reset_paths"]}),
                 Err(e) => json!({"reachable": false, "error": e}),
             },
             Err(e) => json!({"reachable": false, "error": e}),
@@ -443,6 +443,12 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
             missing.push(format!("{label} is registered but unreachable: check the runner process and the tunnel"));
         } else if !runners.iter().any(|r| r["os"].as_str() == Some(os) && r["live"]["gui"]["session"] == true) {
             missing.push(format!("{label} has no interactive GUI session: log the test user in and keep the desktop unlocked"));
+        }
+        // Without reset paths a lease cannot give the app a clean profile, so tests would share state.
+        for r in runners.iter().filter(|r| r["os"].as_str() == Some(os) && r["live"]["reachable"] == true) {
+            if r["live"]["reset_paths"].as_array().map_or(true, |a| a.is_empty()) {
+                missing.push(format!("{} resets no app folders between leases: run `node runner.mjs init --reset-path=...` there with the app's settings and sign-in folders (README)", r["name"].as_str().unwrap_or(label)));
+            }
         }
     }
     if workspaces.is_empty() {

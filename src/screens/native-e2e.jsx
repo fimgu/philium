@@ -102,7 +102,7 @@ export function NativeE2ESection() {
         <summary>Add the test workspace</summary>
         <div class="ws-row">
           <Field label="Name"><Input mono value={ws().name} onValue={upd(ws, setWs, "name")} placeholder="adaptive-test" /></Field>
-          <Field label="Workspace URL"><Input mono value={ws().url} onValue={upd(ws, setWs, "url")} placeholder="https://test.adaptive.live" /></Field>
+          <Field label="Workspace URL"><Input mono value={ws().url} onValue={upd(ws, setWs, "url")} placeholder="https://your-test-workspace" /></Field>
           <Field label="Test user email"><Input mono value={ws().test_user_email} onValue={upd(ws, setWs, "test_user_email")} /></Field>
         </div>
         <Field label="Service token" hint="A workspace admin token for the Terraform API. Test workspace only."><Input mono type="password" autocomplete="off" value={ws().service_token} onValue={upd(ws, setWs, "service_token")} /></Field>

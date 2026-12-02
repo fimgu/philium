@@ -20,7 +20,9 @@ An agent cannot do these steps: each one hands over a machine or a credential.
 1. **Each runner** (a dedicated macOS ARM64 machine and a dedicated Windows machine, each
    logged in as a dedicated test user with the desktop unlocked and the screen kept awake):
    - Install Node and git.
-   - Copy `scripts/native-runner/runner.mjs` and run `node runner.mjs init`. It writes
+   - Copy `scripts/native-runner/runner.mjs` and run `node runner.mjs init --reset-path=DIR ...`,
+     one flag per folder where the app under test keeps settings or sign-in (for Adaptive
+     Desktop: its settings folder and `~/.adaptive`; see the runner README). It writes
      `runner.json` next to itself and prints a token once. Only the token's SHA-256 is stored.
    - macOS: give the program that runs `node` Accessibility and Screen Recording permission
      (System Settings, Privacy & Security). Windows: start it from a logon task in the
@@ -28,11 +30,10 @@ An agent cannot do these steps: each one hands over a machine or a credential.
    - Optional: add approved, version-pinned installers to `runner.json` under `installers`.
    - Start `node runner.mjs serve`. It listens on `127.0.0.1:7381` by default. Reach it
      from Philium through an SSH tunnel or a private network, never the open internet.
-2. **Register each runner in Philium**: `native.runner_register {name, base_url, token,
-   allowed_repos}`. The token goes to Philium's secret vault and is never shown again.
-3. **Register the test workspace**: `native.workspace_register {name, url, service_token,
-   desktop_contexts, test_user_email, backends, allowed_repos}`. Then approve it with
-   `native.workspace_approve {id}`.
+2. **Add each runner in Philium** (Settings, Native testing, or `native.runner_register {name,
+   base_url, token, allowed_repos}`). The token goes to Philium's secret vault and is never shown again.
+3. **Add the test workspace** (same page, or `native.workspace_register {name, url, service_token,
+   desktop_contexts, test_user_email, backends, allowed_repos}`), then approve it.
    - `service_token`: an Adaptive service token created by a workspace admin of a
      *test-only* workspace.
    - `desktop_contexts`: the content of `~/.adaptive/token` for the test user.
@@ -40,7 +41,7 @@ An agent cannot do these steps: each one hands over a machine or a credential.
      database, ssl_mode}` for test database servers that the workspace can reach. Philium
      creates and drops its own databases on them, never anything else.
 
-Only a person can register or approve, through RPC. Agents have no tool for it.
+Only a person can register or approve, in Settings or through RPC. Agents have no tool for it.
 `native_status` shows exactly which of these steps are still missing.
 
 ## Leases
@@ -48,7 +49,7 @@ Only a person can register or approve, through RPC. Agents have no tool for it.
 - **Exclusive:** a lease gives one agent sole use of one runner. A second acquire gets
   `busy`, not a shared session.
 - **Isolated:** each lease gets its own work, profile and artifact folders. The runner moves
-  its configured `reset_paths` (app settings, `~/.adaptive`) aside when the lease starts
+  its configured `reset_paths` aside when the lease starts
   and puts them back when it ends, so every lease starts from clean app state.
 - **Timed out:** each lease has a timeout (default 60 minutes, at most 4 hours). Two
   watchdogs end expired leases, one in Philium and one in the runner, so a lease ends even

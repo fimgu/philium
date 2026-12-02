@@ -31,11 +31,6 @@ const sha256hex = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ---------------------------------------------------------------- config
 
-function defaultResetPaths() {
-  if (IS_WIN) return ['%APPDATA%/AdaptiveDesktop', '%APPDATA%/adaptive', '~/.adaptive'];
-  return ['~/Library/Application Support/AdaptiveDesktop', '~/Library/Application Support/adaptive', '~/.adaptive'];
-}
-
 function expandPath(p) {
   let s = String(p);
   s = s.replace(/%([A-Za-z_][A-Za-z0-9_]*)%/g, (m, n) => process.env[n] ?? m);
@@ -43,19 +38,22 @@ function expandPath(p) {
   return path.resolve(s);
 }
 
-function cmdInit(configPath = DEFAULT_CONFIG) {
+// Folders reset on every lease come only from runner.json (`init --reset-path=...`). The runner knows
+// nothing about any particular app; the person decides what each test machine isolates.
+function cmdInit(configPath = DEFAULT_CONFIG, flags = {}) {
   const token = crypto.randomBytes(32).toString('hex');
   let prev = {};
   try { prev = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch {}
   const cfg = {
-    listen: prev.listen || '127.0.0.1:7381',
+    listen: flags.listen || prev.listen || '127.0.0.1:7381',
     token_sha256: sha256hex(token),
-    reset_paths: prev.reset_paths || defaultResetPaths(),
+    reset_paths: flags.resetPaths.length ? flags.resetPaths : prev.reset_paths || [],
     installers: prev.installers || {},
     max_timeout_s: prev.max_timeout_s || 14400,
   };
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  process.stdout.write(`Wrote ${configPath}\nRunner token (shown once, store it in Philium now):\n${token}\n`);
+  const note = cfg.reset_paths.length ? `Reset on every lease: ${cfg.reset_paths.join(', ')}` : 'No reset paths yet: add the app\'s settings and sign-in folders with --reset-path=... (see README)';
+  process.stdout.write(`Wrote ${configPath}\n${note}\nRunner token (shown once, store it in Philium now):\n${token}\n`);
 }
 
 function loadConfig(configPath = DEFAULT_CONFIG) {
@@ -775,6 +773,7 @@ class Runner {
       lease: this.lease ? { id: this.lease.id, expires_at: new Date(this.lease.expiresAt).toISOString() } : null,
       tools: { node: process.version, git: tool('git', ['--version']), npm: tool('npm', ['--version']) },
       installers: Object.keys(this.cfg.installers || {}),
+      reset_paths: this.cfg.reset_paths || [],
     };
   }
 
@@ -1196,8 +1195,12 @@ async function cmdSelftest() {
 
 const [cmd, ...rest] = process.argv.slice(2);
 const cfgArg = rest.find((a) => a.startsWith('--config='))?.slice(9);
+const initFlags = {
+  listen: rest.find((a) => a.startsWith('--listen='))?.slice(9),
+  resetPaths: rest.filter((a) => a.startsWith('--reset-path=')).map((a) => a.slice(13)).filter(Boolean),
+};
 if (Number(process.versions.node.split('.')[0]) < 20) { console.error('Node >= 20 required'); process.exit(1); }
-if (cmd === 'init') cmdInit(cfgArg || DEFAULT_CONFIG);
+if (cmd === 'init') cmdInit(cfgArg || DEFAULT_CONFIG, initFlags);
 else if (cmd === 'serve') cmdServe(cfgArg || DEFAULT_CONFIG).catch((e) => { console.error(e.message); process.exit(1); });
 else if (cmd === 'selftest') cmdSelftest().catch((e) => { console.error(e.stack); process.exit(1); });
-else { console.error('usage: node runner.mjs init|serve|selftest [--config=path]'); process.exit(2); }
+else { console.error('usage: node runner.mjs init [--reset-path=DIR ...] [--listen=HOST:PORT] | serve | selftest  [--config=path]'); process.exit(2); }

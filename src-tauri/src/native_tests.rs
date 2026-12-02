@@ -122,6 +122,7 @@ async fn env() -> Env {
 async fn register(e: &Env) {
     let r = call(&e.ctx, "runner_register", json!({"name": "mac-1", "base_url": e.runner.base, "token": e.runner.token})).await.unwrap();
     assert_eq!(r["info"]["os"], std::env::consts::OS.replace("macos", "darwin"));
+    assert_eq!(r["info"]["reset_paths"], json!(["~/.adaptive"]), "reset paths come from the runner's own config");
 }
 
 async fn tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Result<Value, String> {
@@ -168,6 +169,8 @@ async fn lease_isolation_checkout_and_release_on_a_real_runner() {
     let bad = call(&e.ctx, "runner_register", json!({"name": "mac-2", "base_url": e.runner.base, "token": "f".repeat(64)})).await;
     assert!(bad.unwrap_err().contains("401"));
 
+    let s = status(&e.ctx, None).await.unwrap();
+    assert!(!s["missing"].to_string().contains("resets no app folders"), "{s}");
     let l = tool(&e.ctx, "a1", "native_lease", json!({"action": "acquire", "os": "macos", "timeout_min": 30})).await.unwrap();
     let lease = l["lease_id"].as_str().unwrap().to_string();
     let run = l["run_id"].as_str().unwrap().to_string();

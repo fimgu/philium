@@ -17,6 +17,11 @@ use crate::native::{redact_with, step};
 
 const ENGINES: [&str; 2] = ["postgres", "mysql"];
 
+/// Where Adaptive's desktop app and CLI read the signed-in contexts. This is part of the Adaptive
+/// recipe itself (other recipes would write their own sign-in); the runner only allows it when the
+/// test machine lists that folder as a reset path, so it is restored after every lease.
+const ADAPTIVE_SIGNIN_PATH: &str = "~/.adaptive/token";
+
 /// Tests: a folder holding fake `psql`/`mysql` scripts, used instead of PATH.
 #[cfg(test)]
 pub(crate) static TEST_CLIENT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
@@ -127,12 +132,12 @@ fn which(prog: &str) -> Option<std::path::PathBuf> {
     if let Some(p) = TEST_CLIENT.lock().ok().and_then(|g| g.clone()) {
         return Some(p.join(prog)).filter(|x| x.is_file());
     }
-    let extra = ["/opt/homebrew/bin", "/opt/homebrew/opt/libpq/bin", "/opt/homebrew/opt/mysql-client/bin", "/usr/local/bin", "/usr/bin"];
+    // PATH is the person's login-shell PATH (main.rs adopts it at startup), so no install
+    // locations are guessed here.
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .chain(extra.iter().map(std::path::PathBuf::from))
         .map(|d| d.join(prog))
         .find(|p| p.is_file())
 }
@@ -334,8 +339,9 @@ async fn build(ctx: &Arc<Ctx>, fid: &str, px: &str, ws: &Value, backends: &Value
     }
     // 5. Desktop sign-in for the test user, on the lease only (a reset path, restored on release).
     let contexts = crate::secrets::get(&format!("native.workspace.{wsid}.desktop_contexts")).ok_or("desktop contexts missing from the vault")?;
-    crate::native::write_lease_file(ctx, lease, "~/.adaptive/token", contexts.as_bytes()).await?;
-    record(ctx, fid, json!({"type": "lease_file", "lease": lease["id"], "path": "~/.adaptive/token"}))?;
+    crate::native::write_lease_file(ctx, lease, ADAPTIVE_SIGNIN_PATH, contexts.as_bytes()).await
+        .map_err(|e| format!("Could not sign the desktop in on the lease ({e}). The test machine must list the folder of {ADAPTIVE_SIGNIN_PATH} as a reset path: runner.mjs init --reset-path=..."))?;
+    record(ctx, fid, json!({"type": "lease_file", "lease": lease["id"], "path": ADAPTIVE_SIGNIN_PATH}))?;
     Ok(json!({"prefix": px, "workspace": ws["name"], "test_user": email, "endpoints": endpoints, "engines": engines_out,
         "note": "Endpoints may take a minute to start. The desktop on your lease is signed in as the test user."}))
 }
@@ -380,7 +386,7 @@ pub async fn destroy(ctx: &Arc<Ctx>, fid: &str) -> Result<Value, String> {
                 // The runner restores reset paths on release; if the lease is still active,
                 // blank the file now so the sign-in does not outlive the fixture.
                 match crate::native::lease_of_run(ctx, f["run"].as_str().unwrap_or("")).filter(|l| l["state"].as_str() == Some("active")) {
-                    Some(l) => crate::native::write_lease_file(ctx, &l, "~/.adaptive/token", b"").await.map(|_| ()),
+                    Some(l) => crate::native::write_lease_file(ctx, &l, o["path"].as_str().unwrap_or(ADAPTIVE_SIGNIN_PATH), b"").await.map(|_| ()),
                     None => Ok(()),
                 }
             }

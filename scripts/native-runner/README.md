@@ -11,11 +11,18 @@ A single-file HTTP agent for native desktop end-to-end tests. The protocol is in
 ## Init
 
 ```sh
-node runner.mjs init
+node runner.mjs init --reset-path=DIR [--reset-path=DIR ...]
 ```
 
+Each `--reset-path` is a folder where the app under test keeps its settings or sign-in. The
+runner moves these aside when a lease starts and puts them back when it ends, so every test
+starts clean and nothing leaks between agents. The runner itself knows no app; pick the folders
+for what you test. For Adaptive Desktop that is its settings folder and `~/.adaptive`, e.g.
+macOS `--reset-path="~/Library/Application Support/AdaptiveDesktop" --reset-path=~/.adaptive`,
+Windows `--reset-path=%APPDATA%/AdaptiveDesktop --reset-path=~/.adaptive`.
+
 This writes `runner.json` next to the script and prints a token once. Only its SHA-256 is
-stored. Register the token in Philium (`native.runner_register`). Running `init` again rotates
+stored. Add the runner in Philium under Settings, Native testing. Running `init` again rotates
 the token and keeps the other settings. Optional: add pinned installers:
 
 ```json
