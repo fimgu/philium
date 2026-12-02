@@ -572,3 +572,14 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .agent-row-name { font-weight: 500; color: var(--text); min-width: 3ch; flex: 0 1 auto; }
 .agent-row-flag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--strict); }
 .agents-page-head .fleet-sub-telemetry { color: var(--text-faint); }
+
+/* Changes tab: the diff fills the tab, like `git diff` through delta. */
+.changes-body { display: flex; flex-direction: column; min-height: 0; }
+.changes-body > div[aria-label="Read-only Delta diff"] { flex: 1 1 auto; min-height: 320px; border-radius: 6px; overflow: hidden; }
+.plain-diff { max-height: none; flex: 1 1 auto; white-space: pre; overflow: auto; color: var(--text); }
+.plain-diff .pd-add { background: #9ece6a16; color: #b5e08a; }
+.plain-diff .pd-del { background: #f7768e16; color: #f7a0b0; }
+.plain-diff .pd-hunk { color: var(--accent); }
+.plain-diff .pd-file { color: var(--text); font-weight: 600; }
+.changes-tools { margin-top: 10px; }
+.changes-tools > summary { cursor: pointer; padding: 4px 0; }

@@ -9,8 +9,10 @@ export function AnsiDiff(props) {
   let el, term, observer;
   const write = () => {
     if (!term) return;
+    // A live update keeps the reader's place; a new diff starts at the top.
+    const y = props.keepScroll ? term.buffer.active.viewportY : 0;
     term.reset();
-    term.write(safeAnsi(props.text).replace(/\r?\n/g, "\r\n"), () => term?.scrollToTop());
+    term.write(safeAnsi(props.text).replace(/\r?\n/g, "\r\n"), () => (y ? term?.scrollToLine(y) : term?.scrollToTop()));
   };
   onMount(() => {
     term = new Terminal({ disableStdin: true, cursorBlink: false, cursorInactiveStyle: "none", fontSize: 12,

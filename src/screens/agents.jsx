@@ -17,6 +17,7 @@ import { rpc, fmt, sendError, useEvent } from "../lib/rpc.js";
 import { route, go, paramsFor, registerCommands } from "../lib/nav.js";
 const params = paramsFor("agents");
 import HunkReview from "../ui/hunk-review.jsx";
+import { AnsiDiff } from "../ui/ansi-diff.jsx";
 import { steerKey } from "../lib/steer.js";
 import { planLabel, approveLabel } from "../lib/plan-mode.js";
 import { matchShortcut, shortcutLabel, cycle } from "../lib/shortcuts.js";
@@ -212,34 +213,52 @@ function Checkpoints(props) {
 }
 
 function Changes(props) {
-  const [diff, { refetch }] = createResource(() => props.id, (id) => rpc("agents.diff", { id }).catch((e) => ({ error: String(e) })));
+  const [diff, { refetch }] = createResource(() => props.id, (id) => rpc("agents.diff", { id, render: "delta" }).catch((e) => ({ error: String(e) })));
   const a = () => props.agent;
+  const [toolsOpen, setToolsOpen] = createSignal(false);
+  // Live: redraw after each tool call the agent finishes, while this tab is on screen.
+  const visible = useScreenVisible();
+  let timer;
+  let stale = false;
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => (visible() ? refetch() : (stale = true)), 600); };
+  useEvent("agents:events", (p) => {
+    if (p?.id === props.id && p.events?.some((e) => e.type === "tool.finished" || /^turn\./.test(e.type ?? ""))) later();
+  });
+  createEffect(() => { if (visible() && stale) { stale = false; refetch(); } });
+  onCleanup(() => clearTimeout(timer));
+  const summary = () => (diff()?.stat ?? "").trim().split("\n").filter((l) => /files? changed/.test(l)).pop() ?? "";
+  const lineClass = (l) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "pd-file" : l.startsWith("@@") ? "pd-hunk" : l.startsWith("+") ? "pd-add" : l.startsWith("-") ? "pd-del" : "");
   return (
-    <div class="page-body">
+    <div class="page-body changes-body">
       <div class="row" style={{ "margin-bottom": "8px", "flex-wrap": "wrap" }}>
-        <span class="small dim grow">Worktree diff against base.</span>
+        <span class="small dim grow">{summary() || "Changes since this agent started"}</span>
         <Show when={a()?.repo_id}>
-          <Button size="sm" variant="primary" onClick={() => go("code", { repo_id: a().repo_id, ...(a().worktree_id ? { worktree_id: a().worktree_id } : {}) })}>
-            <Icon name="graph" size={12} /> Inspect & comment in Code
+          <Button size="sm" variant="ghost" onClick={() => go("code", { repo_id: a().repo_id, ...(a().worktree_id ? { worktree_id: a().worktree_id } : {}) })}>
+            <Icon name="graph" size={12} /> Open in Code
           </Button>
         </Show>
-        <Button size="sm" onClick={() => props.onOpenShell ? props.onOpenShell() : go("terminals")}>
-          <Icon name="terminal" size={12} /> Open terminal
+        <Button size="sm" variant="ghost" onClick={() => props.onOpenShell ? props.onOpenShell() : go("terminals")}>
+          <Icon name="terminal" size={12} /> Terminal
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => go("review")}>
-          <Icon name="pr" size={12} /> Review
-        </Button>
-        <Button size="sm" onClick={refetch}><Icon name="refresh" size={12} /> Refresh</Button>
       </div>
-      <Impact id={props.id} />
-      <Checkpoints id={props.id} onRestored={refetch} />
       <Show when={diff()?.error}><div class="err small">{diff().error}</div></Show>
-      <Show when={diff() && !diff().error && !(diff().patch || diff().stat)}><Empty title="No changes yet" /></Show>
-      <Show when={(diff()?.untracked || []).length}><p class="small" aria-label="New files not added yet">{diff().untracked.length} new file(s) not added yet: {diff().untracked.slice(0, 12).join(", ")}{diff().untracked.length > 12 ? " …" : ""}</p></Show>
-      <Show when={diff()?.truncated}><p class="small dim">Some changes are too large to show here. Open the worktree to inspect everything.</p></Show>
-      <Show when={a()?.worktree_id}><HunkReview worktreeId={a().worktree_id} onChanged={refetch} /></Show>
-      <Show when={diff()?.stat}><pre class="conv-pre">{diff().stat}</pre></Show>
-      <Show when={diff()?.patch}><pre class="conv-pre diff">{diff().patch}</pre></Show>
+      <Show when={diff() && !diff().error && !diff().patch}><Empty title="No changes yet" /></Show>
+      <Show when={diff()?.truncated || diff()?.delta_truncated}><p class="small dim">Too large to show in full. Open in Code or a terminal for the rest.</p></Show>
+      <Show when={diff()?.patch}>
+        <Show when={diff().delta} fallback={
+          <pre class="conv-pre plain-diff">{(diff().patch ?? "").split("\n").map((l) => <div class={lineClass(l)}>{l || " "}</div>)}</pre>
+        }>
+          <AnsiDiff text={diff().delta} keepScroll />
+        </Show>
+      </Show>
+      <details class="changes-tools" onToggle={(e) => setToolsOpen(e.currentTarget.open)}>
+        <summary class="small dim">Stage, revert, undo turns, impact</summary>
+        <Show when={toolsOpen()}>
+          <Show when={a()?.worktree_id}><HunkReview worktreeId={a().worktree_id} onChanged={refetch} /></Show>
+          <Checkpoints id={props.id} onRestored={refetch} />
+          <Impact id={props.id} />
+        </Show>
+      </details>
     </div>
   );
 }

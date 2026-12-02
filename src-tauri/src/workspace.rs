@@ -1070,7 +1070,8 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                 stat.push_str(&format!("{}{name} (new, not added)\n", if stat.is_empty() || stat.ends_with('\n') { " " } else { "\n " }));
                 match shown {
                     Some(text) if patch.len() + text.len() < 200_000 => {
-                        patch.push_str(&format!("{}diff --git a/{name} b/{name}\nnew file (not added)\n--- /dev/null\n+++ b/{name}\n", if patch.is_empty() || patch.ends_with('\n') { "" } else { "\n" }));
+                        let n = text.lines().count();
+                        patch.push_str(&format!("{}diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{n} @@\n", if patch.is_empty() || patch.ends_with('\n') { "" } else { "\n" }));
                         for line in text.lines() {
                             patch.push('+');
                             patch.push_str(line);
@@ -1080,9 +1081,15 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                     _ => cut = true,
                 }
             }
-            Ok(
-                json!({"stat":stat,"patch":patch,"truncated":cut,"untracked":untracked,"note":"New files that are not added yet are listed. Small text files are shown in full."}),
-            )
+            let mut out = json!({"stat":stat,"patch":patch,"truncated":cut,"untracked":untracked,"note":"New files that are not added yet are listed. Small text files are shown in full."});
+            // The same patch as `git diff` piped through delta, when delta is installed.
+            if args["render"] == "delta" && !patch.is_empty() {
+                match crate::codeindex::render_delta(&patch) {
+                    Ok((ansi, capped)) => { out["delta"] = json!(ansi); out["delta_truncated"] = json!(capped); }
+                    Err(notice) => out["delta_notice"] = json!(notice),
+                }
+            }
+            Ok(out)
         }
         "hunks" => {
             let w = worktree(ctx, &arg_str(&args, "worktree_id")?)?;
@@ -1806,6 +1813,15 @@ esac
         std::fs::write(w.path.join("file"), "changed\n").unwrap();
         let diff = dispatch(&ctx, "diff", json!({"worktree_id":w.id})).unwrap();
         assert!(diff["patch"].as_str().unwrap().contains("+changed"));
+        // A file the agent has not added yet is a well-formed hunk, so delta and other diff
+        // tools show its lines, and the delta view comes only when asked for.
+        std::fs::write(w.path.join("fresh.txt"), "one\ntwo\n").unwrap();
+        let diff = dispatch(&ctx, "diff", json!({"worktree_id":w.id})).unwrap();
+        assert!(diff["patch"].as_str().unwrap().contains("+++ b/fresh.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n"), "{}", diff["patch"]);
+        assert!(diff["delta"].is_null() && diff["delta_notice"].is_null());
+        let shown = dispatch(&ctx, "diff", json!({"worktree_id":w.id,"render":"delta"})).unwrap();
+        assert!(shown["delta"].as_str().is_some_and(|d| d.contains("two")) || shown["delta_notice"].is_string(), "{shown}");
+        std::fs::remove_file(w.path.join("fresh.txt")).unwrap();
         assert!(
             dispatch(&ctx, "branches", json!({"repo_id":id}))
                 .unwrap()

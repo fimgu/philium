@@ -137,6 +137,10 @@ pub(super) fn bounded_output(command: Command, cap: usize, timeout: Duration) ->
 }
 
 // main adopts the login PATH before RPC dispatch. Resolve afresh, without a shell.
+pub(super) fn render_delta(patch: &str) -> Result<(String, bool), String> {
+    delta_patch(delta_on_path(std::env::var_os("PATH")), patch)
+}
+
 fn delta_on_path(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
     std::env::split_paths(&path?).map(|p| p.join(if cfg!(windows) { "delta.exe" } else { "delta" })).find(|p| {
         let Ok(m) = std::fs::metadata(p) else { return false };

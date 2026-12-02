@@ -49,6 +49,11 @@ use crate::workspace::git;
 #[path = "codeinspect.rs"]
 mod inspect;
 
+/// A unified patch rendered by delta, the way `git diff` shows it with delta as pager.
+pub fn render_delta(patch: &str) -> Result<(String, bool), String> {
+    inspect::render_delta(patch)
+}
+
 const MAX_FILE: u64 = 400 * 1024;
 const MAX_FILES: usize = 20000;
 /// What `code_find` searches by content: the languages the index parses and the files

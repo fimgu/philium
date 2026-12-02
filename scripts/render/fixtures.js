@@ -199,7 +199,10 @@ export const POPULATED = {
     { type: "tool.started", seq: 1001 + i * 2, call_id: `browser-call-${i}`, tool: `mcp_philium_${tool}`, arguments: tool === "browser_snapshot" ? {} : { url: "https://example.com/permission-test" } },
     { type: "permission.requested", seq: 1002 + i * 2, request_id: `browser-perm-${i}`, call_id: `browser-call-${i}`, action: "mcp", resource: `philium/${tool}` },
   ])],
-  "agents.diff": { diff: "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n" },
+  "agents.diff": {
+    stat: " src/lib/rate-limit.ts | 6 ++++--\n 1 file changed, 4 insertions(+), 2 deletions(-)",
+    patch: "diff --git a/src/lib/rate-limit.ts b/src/lib/rate-limit.ts\n--- a/src/lib/rate-limit.ts\n+++ b/src/lib/rate-limit.ts\n@@ -1,6 +1,8 @@\n export function limit(key, max) {\n-  const n = hits.get(key) ?? 0;\n-  return n < max;\n+  const now = Date.now();\n+  const n = (hits.get(key) ?? []).filter((t) => now - t < WINDOW).length;\n+  hits.set(key, [...(hits.get(key) ?? []), now]);\n+  return n < max;\n }\n",
+  },
   "board.list": tasks,
   "board.get": { ...tasks[1], check_results: [], playbook_progress: null },
   "board.playbooks": [],
