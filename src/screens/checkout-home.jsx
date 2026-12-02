@@ -1,4 +1,5 @@
-import { For, Show, createResource, createSignal, createMemo } from 'solid-js';
+import { For, Show, createSignal, createMemo } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { SpawnModal } from '../ui/spawn-modal.jsx';
 import { AgentChip } from '../ui/agent-chip.jsx';
 import { Page, Button, Badge, Dot, Card, Stat, toast } from '../ui/kit.jsx';

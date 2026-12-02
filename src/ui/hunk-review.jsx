@@ -1,6 +1,7 @@
 // Per-hunk stage, unstage and revert for an agent worktree. The backend issues
 // hunk ids and rejects any id whose content changed since it was listed.
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { rpc } from "../lib/rpc.js";
 import { useVisibleEvent } from "../lib/visibility.js";
 import { Button, confirm } from "./kit.jsx";

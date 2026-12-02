@@ -1,6 +1,7 @@
 // Commit chosen files, push the branch, open a pull request. Three separate,
 // confirmed steps that run the user's own git and gh on this machine.
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Modal, Button, Input, Field, toast } from "./kit.jsx";
 import { rpc, useEvent } from "../lib/rpc.js";
 import { publishSteps } from "../lib/publish-steps.js";

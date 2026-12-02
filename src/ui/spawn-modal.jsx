@@ -1,4 +1,5 @@
-import { Show, createSignal, createResource, createMemo, createEffect, on } from "solid-js";
+import { Show, createSignal, createMemo, createEffect, on } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Modal, Button, Field, Input, TextArea, Select, Toggle, ModelPicker, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { rpc } from "../lib/rpc.js";

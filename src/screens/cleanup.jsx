@@ -1,6 +1,7 @@
 // What agents left on this machine, and the actions to clean it up. One list, one place:
 // Environments shows it, Home links to it.
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Badge, Dot, confirm, toast } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { activeRepoId } from "../lib/store.js";

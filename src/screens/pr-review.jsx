@@ -1,7 +1,8 @@
 // PR reviewer: paste a URL, Philium builds a checklist, agents verify it, and the review
 // shows a verdict, a tally and the checklist grouped by kind, worst first. Notes are visible
 // before and during a review. Earlier heads (superseded reviews) collapse under history.
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { rpc } from '../lib/rpc.js';
 import { go } from '../lib/nav.js';
 import { useGitHubConnection } from '../ui/github-account.jsx';

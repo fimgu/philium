@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { rpc, useEvent, fmt } from '../lib/rpc.js';
 
 // How well the repo's checks catch real bugs: each listed past bug is rerun, and its

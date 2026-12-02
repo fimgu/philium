@@ -1,5 +1,6 @@
 // Agent Apps side panel: open KiCad, DBeaver, Chromium etc. directly beside chat.
-import { For, Show, createSignal, createResource, createEffect, onCleanup } from "solid-js";
+import { For, Show, createSignal, createEffect, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Badge, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { rpc } from "../lib/rpc.js";

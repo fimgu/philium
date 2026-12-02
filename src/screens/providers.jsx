@@ -1,5 +1,6 @@
 // Providers: accounts, trust level, guard mode, live model lists.
-import { For, Show, createResource, createSignal, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button, Card, Badge, Empty, Field, Input, Select, Toggle, Modal, Shield, Menu, toast, confirm } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc, useEvent, fmt } from "../lib/rpc.js";

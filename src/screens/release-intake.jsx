@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { rpc } from '../lib/rpc.js';
 import { go } from '../lib/nav.js';
 import { useVisibleEvent } from '../lib/visibility.js';

@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { rpc, useEvent } from '../lib/rpc.js';
 import { Button } from './kit.jsx';
 

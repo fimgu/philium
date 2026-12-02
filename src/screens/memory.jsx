@@ -1,5 +1,6 @@
 // Memory: clean, self-explanatory workspace memory, notes, procedures, and maintenance.
-import { For, Show, createSignal, createResource, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button, Badge, Segmented, Empty, Input, TextArea, Select, Meter, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc } from "../lib/rpc.js";

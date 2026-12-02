@@ -1,7 +1,8 @@
 // Skills: Philium's own skill store plus the open-standard shared folders.
 // Global: ~/Philium/skills, repo: <repo>/.philium/skills, shared (read in place): ~/.agents/skills
 // and <repo>/.agents/skills. Agents see enabled skills via skill_list / skill_get.
-import { For, Show, createSignal, createResource } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button, Badge, Empty, Input, TextArea, Select, Toggle, Modal, Field, Menu, confirm, toast, cleanError } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc } from "../lib/rpc.js";

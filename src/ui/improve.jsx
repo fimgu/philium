@@ -1,6 +1,7 @@
 // "Improve Philium": ask for a change from any screen, an agent builds it in
 // a worktree of the Philium source, you test, preview, accept or roll back.
-import { For, Show, createSignal, createResource, onCleanup } from "solid-js";
+import { For, Show, createSignal, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Modal, Button, Field, Input, TextArea, Badge, Dot, Empty, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc, useEvent, fmt } from "../lib/rpc.js";

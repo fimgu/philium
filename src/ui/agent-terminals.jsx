@@ -1,6 +1,7 @@
 // Right-hand side panel of an agent: its live browser and its terminals.
 // The human sees exactly what the agent does and can take over at any time.
-import { For, Show, createSignal, createResource, createMemo, createEffect, on } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Empty, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { TermView } from "./termview.jsx";

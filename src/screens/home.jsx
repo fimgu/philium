@@ -1,5 +1,6 @@
 // Home: what is running, what needs you, and how much it costs.
-import { For, Show, createResource, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button, Badge, Dot, Empty, Stat, Card, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { AgentChip } from "../ui/agent-chip.jsx";

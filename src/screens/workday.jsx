@@ -1,5 +1,6 @@
 // Workday: what you did in Philium, and each time you had to leave it.
-import { For, Show, createResource, createSignal } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { useVisibleEvent } from "../lib/visibility.js";

@@ -1,5 +1,6 @@
 // Inline Access Request approval cards and proactive Access Grant modal.
-import { For, Show, createSignal, createResource, createMemo, createEffect, on } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Badge, Modal, Field, Input, Select, Segmented, Toggle, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { rpc, fmt } from "../lib/rpc.js";

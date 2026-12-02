@@ -1,5 +1,6 @@
 // Agent Memory side panel: quiet, immediate memory & notes right next to chat.
-import { For, Show, createSignal, createResource, createEffect, on } from "solid-js";
+import { For, Show, createSignal, createEffect, on } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Badge, Meter, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { AccessGrantModal } from "./access-requests.jsx";

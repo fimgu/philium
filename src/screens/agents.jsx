@@ -3,7 +3,8 @@
 import { workspaceAgents, selectedAgentId, spawnRepoDefault } from "../lib/agent-workspace.js";
 import { repoLabels } from "../lib/repo-labels.js";
 import { kindResources } from "../lib/kind-resources.js";
-import { For, Show, createSignal, createResource, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { NotFound, Page, Button, Badge, Dot, Empty, ModelPicker, Menu, Modal, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { Conversation, Composer, KvTelemetryBar, speedEffort, effortSpeed, agentAttachmentLoader, PlainError } from "../ui/conversation.jsx";

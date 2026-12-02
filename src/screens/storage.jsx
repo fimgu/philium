@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Button, Field, Input, confirm } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { useVisibleEvent } from "../lib/visibility.js";

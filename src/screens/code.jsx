@@ -1,5 +1,6 @@
 // Code: structural index of a repo (symbols, references, graph) with per-worktree overlays.
-import { For, Show, createResource, createSignal, createMemo, createEffect, onCleanup, on } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, onCleanup, on } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { repoLabels } from "../lib/repo-labels.js";
 import { Page, Button, Badge, Select, Input, Segmented, Toggle, Empty, VirtualList } from "../ui/kit.jsx";
 import Graph from "../ui/graph.jsx";

@@ -1,6 +1,7 @@
 // Chat: quick conversations with any model, no tools. Runs on the desk HAL
 // behind the gateway. For real work, start an agent instead.
-import { For, Show, createSignal, createResource, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, on, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { NotFound, Page, Button, ModelPicker, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { Conversation, Composer, KvTelemetryBar, speedEffort, effortSpeed } from "../ui/conversation.jsx";

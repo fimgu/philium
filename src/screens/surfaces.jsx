@@ -1,5 +1,6 @@
 // Apps: isolated desktop apps running right inside Philium.
-import { For, Show, createSignal, createResource, createMemo, createEffect, onCleanup } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, onCleanup } from "solid-js";
+import { createResource } from "../lib/resource.js";
 import { Page, Button, Badge, Empty, Field, Input, confirm, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { rpc } from "../lib/rpc.js";

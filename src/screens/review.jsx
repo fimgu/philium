@@ -1,4 +1,5 @@
-import { createMemo, createResource, createSignal, For, Show, onCleanup } from 'solid-js';
+import { createMemo, createSignal, For, Show, onCleanup } from 'solid-js';
+import { createResource } from '../lib/resource.js';
 import { activeRepoId, useStore } from '../lib/store.js';
 import { go } from '../lib/nav.js';
 import { rpc } from '../lib/rpc.js';
