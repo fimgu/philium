@@ -10,6 +10,7 @@ import { Storage } from "./storage.jsx";
 import { McpServersSection } from "./mcp-servers.jsx";
 import { HelperModelsSection } from "./helper-models.jsx";
 import { RemoteExecutionSection } from "./k8s-exec.jsx";
+import { NativeE2ESection } from "./native-e2e.jsx";
 import { useUpdate, UpdateControls } from "../ui/update.jsx";
 import { modelsSummary, retrievalInUse, customServerFields } from "../lib/memory-format.js";
 
@@ -740,6 +741,7 @@ export default function Settings() {
     ["models", "Models & Helpers"],
     ["security", "Security & Sandbox"],
     ["tools", "Playbooks & MCP"],
+    ["native", "Native testing"],
     ["memory", "Memory & Search"],
     ["storage", "Storage & Cleanup"],
     ["about", "About"],
@@ -857,6 +859,9 @@ export default function Settings() {
               </p>
             </section>
             <section class="ws-section"><div class="ws-row"><div><h2>Cleanup</h2><p class="ws-muted small">{proposals().length ? `${proposals().length} ready to clean up. ` : ""}What agents left running, and what Philium could not stop, lives in Environments.</p></div><div class="ws-actions"><Show when={!status().pilot}><Button busy={busy()} onClick={() => act(async () => { const result = await rpc("reaper.sweep_now"); await loadCleanup(); if (result.errors?.length) setError(result.errors.map(e => e.error).join("\n")); else toast(`${result.removed.length} removed, ${result.proposals.length} pending confirmation`); })}>Sweep now</Button></Show><Button variant="primary" onClick={() => go("environments")}>Open Environments</Button></div></div></section>
+          </Show>
+          <Show when={showSec("native")}>
+            <NativeE2ESection />
           </Show>
           <Show when={showSec("about")}>
             <section class="ws-section"><h2>About</h2>

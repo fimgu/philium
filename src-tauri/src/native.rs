@@ -438,7 +438,7 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
     for (os, label) in [("darwin", "a macOS runner"), ("win32", "a Windows runner")] {
         let any = runners.iter().any(|r| r["os"].as_str() == Some(os));
         if !any {
-            missing.push(format!("Register {label}: start `node runner.mjs serve` on it, then native.runner_register (docs/NATIVE-E2E.md step 1-2)"));
+            missing.push(format!("Register {label}: start `node runner.mjs serve` on it, then add it in Settings → Native testing (docs/NATIVE-E2E.md steps 1-2)"));
         } else if !runners.iter().any(|r| r["os"].as_str() == Some(os) && r["live"]["reachable"] == true) {
             missing.push(format!("{label} is registered but unreachable: check the runner process and the tunnel"));
         } else if !runners.iter().any(|r| r["os"].as_str() == Some(os) && r["live"]["gui"]["session"] == true) {
@@ -446,9 +446,9 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
         }
     }
     if workspaces.is_empty() {
-        missing.push("Register a test-only Adaptive workspace: native.workspace_register (docs/NATIVE-E2E.md step 3)".into());
+        missing.push("Add a test-only Adaptive workspace in Settings → Native testing (docs/NATIVE-E2E.md step 3)".into());
     } else if !workspaces.iter().any(|w| w["approved"].as_i64() == Some(1)) {
-        missing.push("Approve the test workspace: native.workspace_approve".into());
+        missing.push("Approve the test workspace in Settings → Native testing".into());
     }
     let leases = ctx.db.query("SELECT l.id,r.name AS runner,l.agent,l.expires,l.ready FROM native_leases l JOIN native_runners r ON r.id=l.runner WHERE l.state='active'", [])?;
     let fixtures = ctx.db.query("SELECT id,prefix,agent,state FROM native_fixtures WHERE state NOT IN ('destroyed')", [])?;
