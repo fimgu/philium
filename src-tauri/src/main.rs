@@ -187,6 +187,7 @@ async fn rpc(app: State<'_, App>, method: String, args: Option<Value>) -> Result
     // turn panics into an error the UI can show.
     let label = method.clone();
     let scope = workday::scope(args.as_ref());
+    let started = std::time::Instant::now();
     let result = match std::panic::AssertUnwindSafe(rpc_inner(&app, method, args)).catch_unwind().await {
         Ok(r) => r,
         Err(p) => {
@@ -195,6 +196,11 @@ async fn rpc(app: State<'_, App>, method: String, args: Option<Value>) -> Result
             Err(format!("Internal error in {label}: {msg}"))
         }
     };
+    // Slow calls are what make a screen sit on "Loading": record which ones, by name only.
+    let ms = started.elapsed().as_millis();
+    if ms >= 300 {
+        app.ctx.log_event("rpc_slow", None, &json!({ "method": label, "ms": ms as u64 }));
+    }
     // The person's own actions, by name and outcome only, for the workday ledger.
     workday::record(&app.ctx, &label, &scope, result.is_ok());
     result.map_err(ctx::rpc_error)

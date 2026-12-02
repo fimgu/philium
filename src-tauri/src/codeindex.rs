@@ -857,7 +857,10 @@ pub struct Part {
 }
 
 impl Part {
-    fn new(syms: Vec<Sym>, refs: Vec<Ref>, paths: HashSet<String>) -> Part {
+    fn new(mut syms: Vec<Sym>, mut refs: Vec<Ref>, paths: HashSet<String>) -> Part {
+        // Grouped by file, so one file's rows are found by search, not by a scan of the repo.
+        syms.sort_by(|a, b| a.path.cmp(&b.path));
+        refs.sort_by(|a, b| a.path.cmp(&b.path));
         let mut names: HashMap<String, u32> = HashMap::new();
         for s in &syms {
             *names.entry(s.name.clone()).or_default() += 1;
@@ -869,6 +872,21 @@ impl Part {
             + paths.iter().map(|p| p.len() + 32).sum::<usize>();
         Part { syms, refs, names, paths, bytes }
     }
+
+    fn syms_in(&self, path: &str) -> &[Sym] {
+        of_path(&self.syms, path, |s| &s.path)
+    }
+
+    fn refs_in(&self, path: &str) -> &[Ref] {
+        of_path(&self.refs, path, |r| &r.path)
+    }
+}
+
+/// The rows of one file in rows sorted by path.
+fn of_path<'a, T>(rows: &'a [T], path: &str, key: impl Fn(&T) -> &String) -> &'a [T] {
+    let lo = rows.partition_point(|x| key(x).as_str() < path);
+    let n = rows[lo..].partition_point(|x| key(x).as_str() == path);
+    &rows[lo..lo + n]
 }
 
 /// What a tool sees: the base snapshot with one worktree's changes laid over it. Both parts
@@ -908,6 +926,18 @@ impl View {
     pub fn refs(&self) -> impl Iterator<Item = &Ref> + '_ {
         let base = self.base.refs.iter().filter(|r| !self.delta.paths.contains(&r.path));
         base.chain(self.delta.refs.iter()).filter(|r| self.raw || self.defined(&r.name))
+    }
+
+    /// Symbols of one file, as `syms` has them.
+    pub fn syms_in<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a Sym> + 'a {
+        let base = if self.delta.paths.contains(path) { &[][..] } else { self.base.syms_in(path) };
+        base.iter().chain(self.delta.syms_in(path).iter())
+    }
+
+    /// References in one file, as `refs` has them.
+    pub fn refs_in<'a>(&'a self, path: &str) -> impl Iterator<Item = &'a Ref> + 'a {
+        let base = if self.delta.paths.contains(path) { &[][..] } else { self.base.refs_in(path) };
+        base.iter().chain(self.delta.refs_in(path).iter()).filter(|r| self.raw || self.defined(&r.name))
     }
 
     fn defined(&self, name: &str) -> bool {
@@ -1123,7 +1153,7 @@ fn overlaps(r: &Option<Vec<(u32, u32)>>, a: u32, b: u32) -> bool {
 }
 
 pub fn changed_syms<'a>(v: &'a View, cs: &ChangeSet) -> Vec<&'a Sym> {
-    v.syms().filter(|s| cs.get(&s.path).map(|r| overlaps(r, s.line, s.end)).unwrap_or(false)).collect()
+    cs.iter().flat_map(|(p, r)| v.syms_in(p).filter(move |s| overlaps(r, s.line, s.end))).collect()
 }
 
 // ---------------------------------------------------------------- rendering
@@ -2091,11 +2121,7 @@ pub struct WtChange {
 
 pub fn wt_change(v: &View, cs: &ChangeSet, label: &str, wt_id: &str) -> WtChange {
     let ch = changed_syms(v, cs);
-    let used = v
-        .refs()
-        .filter(|r| cs.get(&r.path).map(|rg| overlaps(rg, r.line, r.line)).unwrap_or(false))
-        .map(|r| r.name.clone())
-        .collect();
+    let used = cs.iter().flat_map(|(p, rg)| v.refs_in(p).filter(move |r| overlaps(rg, r.line, r.line))).map(|r| r.name.clone()).collect();
     WtChange {
         label: label.into(),
         wt_id: wt_id.into(),
@@ -2483,7 +2509,28 @@ fn compared(ctx: &Ctx, repo_id: &str, base: &str, wt: &Wt, cs: ChangeSet) -> Opt
     Some((repo_id.to_string(), wt.clone(), cs, v))
 }
 
+/// How long a clash scan answers later asks. The watcher rescans on its own beat, so screens
+/// and agents asking meanwhile get the last result instead of each running git on every worktree.
+const CLASH_REUSE: Duration = Duration::from_secs(10);
+
 fn clash_changes(ctx: &Ctx, repo_id: Option<&str>) -> Result<Vec<Clash>, String> {
+    static L: OnceLock<Mutex<HashMap<(usize, Option<String>), (Instant, Vec<Clash>)>>> = OnceLock::new();
+    let key = (ctx.db.id, repo_id.map(str::to_string));
+    // One scan per scope at a time: who asks while it runs waits and reuses its result.
+    let lock = scope_lock(&format!("clashes/{}/{}", key.0, repo_id.unwrap_or("*")));
+    let _one = lock.lk();
+    let memo = L.get_or_init(Default::default);
+    if let Some((at, cl)) = memo.lk().get(&key) {
+        if at.elapsed() < CLASH_REUSE {
+            return Ok(cl.clone());
+        }
+    }
+    let cl = scan_clashes(ctx, repo_id)?;
+    memo.lk().insert(key, (Instant::now(), cl.clone()));
+    Ok(cl)
+}
+
+fn scan_clashes(ctx: &Ctx, repo_id: Option<&str>) -> Result<Vec<Clash>, String> {
     let mut groups: HashMap<String, Vec<WtChange>> = HashMap::new();
     for (rid, wt, cs, v) in changed_worktrees(ctx, repo_id)? {
         groups.entry(rid).or_default().push(wt_change(&v, &cs, &wt.label, &wt.id));
