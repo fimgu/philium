@@ -241,6 +241,17 @@ fn policy(
     if !due {
         return Decision::Keep;
     }
+    // Native leases and fixtures hold no work of their own: they always end with their agent
+    // (docs/NATIVE-E2E.md), so a test machine or test database is never left held.
+    if kind.starts_with("native_") {
+        let ended = matches!(state, Some("done" | "failed" | "stopped" | "tearing_down"));
+        return if explicit || state.is_none() || ended {
+            Decision::Remove(if state.is_none() { "Owning agent no longer exists" } else { "Agent teardown" })
+        } else {
+            // The lease's own timeout ends it otherwise.
+            Decision::Keep
+        };
+    }
     let reason = if unsaved {
         "Unsaved or unmerged work requires confirmation"
     } else if state.is_none() {
@@ -483,6 +494,7 @@ fn destroy(ctx: &Arc<Ctx>, r: &Value, force: bool) -> Result<(), String> {
         "k8s_pod" => {
             crate::k8s_exec::delete_pod_by_handle(ctx, handle, m["namespace"].as_str())?;
         }
+        "native_lease" | "native_fixture" => crate::native::reaper_destroy(ctx, kind, handle)?,
         "colima" => {
             if m["started_by_philium"] != true
                 || ctx.setting("teardown.stop_colima", "false") != "true"

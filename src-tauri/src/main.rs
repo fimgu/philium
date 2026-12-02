@@ -65,6 +65,8 @@ mod pilot;
 mod stats;
 mod storage;
 mod surfaces;
+mod native;
+mod native_fixture;
 mod terminals;
 mod workday;
 mod workspace;
@@ -231,6 +233,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "workspace" => workspace::call(&ctx, m, args).await,
         "agents" => agents::call(&ctx, m, args).await,
         "board" => board::call(&ctx, m, args).await,
+        "native" => native::call(&ctx, m, args).await,
         "checks" => checks::call(&ctx, m, args).await,
         "release_intake" if m=="verify_url" => release_verify::run(&ctx,&ctx::arg_str(&args,"repo_id")?,&ctx::arg_str(&args,"url")?).await,
         "release_intake" => release_intake::call(&ctx,m,args).await,
@@ -502,7 +505,7 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 22] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 23] = [
                 ("workday", workday::init),
                 ("access", access::init),
                 ("library", library::init),
@@ -525,6 +528,7 @@ fn main() {
                 ("reaper", reaper::init),
                 ("selfdev", selfdev::init),
                 ("pr_review", pr_review::init),
+                ("native", native::init),
                 // Last: check runs Philium quit during continue, with every module ready.
                 ("pipeline", pipeline::app::init),
             ];

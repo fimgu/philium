@@ -4,8 +4,8 @@
 const VERDICT_LABEL = { pending: 'Pending', needs_you: 'Needs you', approve: 'Approve', request_changes: 'Request changes', posted: 'Posted' };
 const VERDICT_TONE = { pending: 'unknown', needs_you: 'warn', approve: 'ok', request_changes: 'bad', posted: 'ok' };
 
-const KIND_LABEL = { risk: 'Changes & risks', comment: 'Comments & threads', review: 'Comments & threads', thread: 'Comments & threads', claim: 'Description claims', ci: 'CI', note: 'Your notes' };
-const KIND_ORDER = ['Changes & risks', 'Comments & threads', 'Description claims', 'CI', 'Your notes'];
+const KIND_LABEL = { risk: 'Changes & risks', comment: 'Comments & threads', review: 'Comments & threads', thread: 'Comments & threads', claim: 'Description claims', ci: 'CI', native: 'Native desktop tests', note: 'Your notes' };
+const KIND_ORDER = ['Changes & risks', 'Comments & threads', 'Description claims', 'CI', 'Native desktop tests', 'Your notes'];
 
 const ORIGIN_LABEL = { introduced: 'introduced', pre_existing: 'pre-existing', unverified: 'origin unverified' };
 const STATUS_LABEL = {
