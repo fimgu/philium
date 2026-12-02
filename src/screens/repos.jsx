@@ -363,7 +363,7 @@ export default function Repos() {
                 </p>
               </Show>
               <div class="rp-settings">
-                <Field label="Default branch"><Select value={r().default_branch} options={branches().filter(b => b?.name && !b.name.startsWith("origin/")).map(b => b.name)} onValue={value => act(() => rpc("workspace.repo_set", { id: r().id, default_branch: value }))} /></Field>
+                <Field label="Default branch"><Select value={r().default_branch} options={[...new Set([r().default_branch, ...branches().filter(b => b?.name && !b.name.startsWith("origin/")).map(b => b.name)].filter(Boolean))]} onValue={value => act(() => rpc("workspace.repo_set", { id: r().id, default_branch: value }))} /></Field>
                 <Field label="Integration branch" hint="New worktrees start here, or from the default branch"><Select value={r().integration_branch ?? ""} options={[{ value: "", label: "Use default branch" }, ...branches().filter(b => b?.name).map(b => ({ value: b.name, label: b.name }))]} onValue={value => act(() => rpc("workspace.repo_set", { id: r().id, integration_branch: value || null }))} /></Field>
               </div>
             </section>
