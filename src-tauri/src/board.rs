@@ -75,7 +75,46 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         let _lock = WRITE.lk();
         let _ = expire(&ctx);
     });
+    let weak = Arc::downgrade(ctx);
+    // init runs outside any Tokio context, so use Tauri's runtime.
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            let Some(ctx) = weak.upgrade() else { break };
+            if !crate::attention::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                close_finished_prs(&ctx).await;
+            }
+        }
+    });
     Ok(())
+}
+/// What GitHub says about a submitted task's pull request: merged work is done, a PR closed
+/// without merging is cancelled. Open PRs stay in review for the person.
+fn pr_outcome(state: &str) -> Option<(&'static str, &'static str)> {
+    match state {
+        "MERGED" => Some(("done", "pr_merged")),
+        "CLOSED" => Some(("cancelled", "pr_closed")),
+        _ => None,
+    }
+}
+async fn close_finished_prs(ctx: &Arc<Ctx>) {
+    let Ok(rows) = ctx.db.query("SELECT t.id,t.pr_url,r.remote_url FROM tasks t JOIN repos r ON r.id=t.repo_id WHERE t.status='in_review' AND t.pr_url IS NOT NULL", []) else { return };
+    for t in rows {
+        let (Some(id), Some(url), Some(remote)) = (t["id"].as_str(), t["pr_url"].as_str(), t["remote_url"].as_str()) else { continue };
+        let Ok(origin) = crate::release::release_intake::origin_of(remote) else { continue };
+        // Only the checkout's own pull requests, read with its own GitHub account.
+        if !url.to_ascii_lowercase().starts_with(&format!("https://github.com/{}/pull/", origin.to_ascii_lowercase())) {
+            continue;
+        }
+        let Ok(out) = crate::release::release_intake::gh_as(&origin, &["pr", "view", url, "--json", "state"], None, 12).await else { continue };
+        let state = serde_json::from_str::<Value>(&out).ok().and_then(|v| v["state"].as_str().map(str::to_string)).unwrap_or_default();
+        let Some((status, kind)) = pr_outcome(&state) else { continue };
+        let _lock = WRITE.lk();
+        if ctx.db.exec("UPDATE tasks SET status=?2,updated_at=?3 WHERE id=?1 AND status='in_review'", rusqlite::params![id, status, now()]).unwrap_or(0) == 1 {
+            let _ = event(ctx, id, "system", kind, &json!({ "pr_url": url }));
+            changed(ctx);
+        }
+    }
 }
 fn changed(ctx: &Arc<Ctx>) {
     ctx.emit("board:changed", json!({}));
@@ -128,23 +167,68 @@ fn expire(ctx: &Arc<Ctx>) -> Result<(), String> {
         "SELECT id,owner_agent_id FROM tasks WHERE status='claimed' AND lease_expires_at<=?1",
         [now()],
     )?;
-    let mut reopened = false;
+    let mut moved = false;
     for t in &rows {
         let id = t["id"].as_str().unwrap();
-        // A running agent keeps its task without having to remember a heartbeat.
-        if t["owner_agent_id"].as_str().is_some_and(|a| crate::agents::runtime(a).is_some()) {
+        let agent = t["owner_agent_id"].as_str();
+        // A working agent keeps its task without having to remember a heartbeat.
+        if agent.is_some_and(|a| owner_busy(ctx, a)) {
             let end = now() + 900_000;
             ctx.db.exec("UPDATE tasks SET lease_expires_at=?2 WHERE id=?1", rusqlite::params![id, end])?;
             ctx.db.exec("UPDATE leases SET expires_at=?2 WHERE kind='task' AND key=?1", rusqlite::params![id, end])?;
             continue;
         }
-        reopen(ctx, id, "system", "lease_expired")?;
-        reopened = true;
+        // Still open but idle this long: its work stopped without a submit. The board shows it
+        // waiting for the person, flagged as unverified, instead of claimed forever.
+        if agent.is_some_and(|a| crate::agents::runtime(a).is_some()) {
+            ctx.db.exec("UPDATE tasks SET status='in_review',lease_expires_at=NULL,updated_at=?2 WHERE id=?1", rusqlite::params![id, now()])?;
+            ctx.db.exec("DELETE FROM leases WHERE kind='task' AND key=?1", [id])?;
+            event(ctx, id, "system", "submitted", &json!({"summary":"The agent went idle without submitting. Read its last reply before accepting."}))?;
+        } else {
+            reopen(ctx, id, "system", "lease_expired")?;
+        }
+        moved = true;
     }
-    if reopened {
+    if moved {
         changed(ctx);
     }
     Ok(())
+}
+/// How long a running agent may sit idle and still hold a claimed task.
+const IDLE_HOLD_MS: i64 = 900_000;
+/// Is the agent working: mid-turn, idle only briefly, or waiting on helpers that are working.
+fn owner_busy(ctx: &Arc<Ctx>, agent_id: &str) -> bool {
+    if crate::agents::runtime(agent_id).is_none() {
+        return false;
+    }
+    let Some(row) = ctx.db.query("SELECT state,last_active_at FROM agents WHERE id=?1", [agent_id]).ok().and_then(|mut v| v.pop()) else {
+        return false;
+    };
+    if row["state"] != "idle" || row["last_active_at"].as_i64().unwrap_or(0) > now() - IDLE_HOLD_MS {
+        return true;
+    }
+    helpers_busy(ctx, agent_id)
+}
+fn helpers_busy(ctx: &Arc<Ctx>, agent_id: &str) -> bool {
+    ctx.db
+        .query("SELECT 1 FROM agents WHERE parent_id=?1 AND state IN ('provisioning','running','waiting') LIMIT 1", [agent_id])
+        .is_ok_and(|v| !v.is_empty())
+}
+/// A reminder for an agent whose turn ended while it still holds claimed work and no helper is
+/// working for it. Sent once per task, so an agent that keeps the task on purpose is not nagged.
+pub fn unsubmitted_reminder(ctx: &Arc<Ctx>, agent_id: &str) -> Option<String> {
+    if helpers_busy(ctx, agent_id) {
+        return None;
+    }
+    let rows = ctx.db.query("SELECT t.id,t.title FROM tasks t WHERE t.status='claimed' AND t.owner_agent_id=?1 AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.kind='reminded') ORDER BY t.updated_at LIMIT 1", [agent_id]).ok()?;
+    let t = rows.into_iter().next()?;
+    let id = t["id"].as_str()?;
+    let _lock = WRITE.lk();
+    event(ctx, id, "system", "reminded", &json!({"note":"Turn ended with the task still claimed"})).ok()?;
+    Some(format!(
+        "Philium: your turn ended and you still hold board task {id} \"{}\". If the work is finished, call board_submit with the PR URL and what you verified. If you are still working, carry on. If you are not going to finish it, release it with board_update status \"open\" and say why.",
+        t["title"].as_str().unwrap_or("")
+    ))
 }
 /// Record who a task was handed to. Does not start work and does not need a running agent.
 pub fn assign(ctx: &Arc<Ctx>, by: &str, task_id: &str, agent: &str) -> Result<Value, String> {
@@ -1429,6 +1513,50 @@ mod tests {
         claim(&c, "you", &id, 30).unwrap();
         update(&c, "you", &id, &json!({"status":"cancelled"})).unwrap();
         assert!(claim(&c, "alice", &id, 30).is_err());
+    }
+    /// A running agent that sits idle with claimed work does not hold it forever: the task moves
+    /// to review, flagged. While it works, or its helpers work, the lease renews.
+    #[tokio::test]
+    async fn idle_owner_hands_claimed_work_to_review() {
+        let c = ctx();
+        // Its own agent: the runtime registry is shared with tests running in parallel.
+        c.db.exec("INSERT INTO agents(id,name,model_ref,created_at,last_active_at) VALUES('idle-owner','idler','test',0,0)", []).unwrap();
+        c.db.exec("INSERT INTO agents(id,name,model_ref,state,parent_id,created_at,last_active_at) VALUES('h1','helper','test','running','idle-owner',0,0)", []).unwrap();
+        let id = task(&c, &[], None);
+        claim(&c, "idle-owner", &id, 30).unwrap();
+        crate::agents::test_set_running("idle-owner", true);
+        let expire_now = |state: &str, active: i64| {
+            c.db.exec("UPDATE agents SET state=?1,last_active_at=?2 WHERE id='idle-owner'", rusqlite::params![state, active]).unwrap();
+            c.db.exec("UPDATE tasks SET lease_expires_at=0 WHERE id=?1", [&id]).unwrap();
+            expire(&c).unwrap();
+            get(&c, &id).unwrap()["status"].as_str().unwrap().to_string()
+        };
+        assert_eq!(expire_now("running", 0), "claimed", "mid-turn keeps it");
+        assert_eq!(expire_now("idle", now()), "claimed", "just went idle keeps it");
+        assert_eq!(expire_now("idle", 0), "claimed", "a working helper keeps it");
+        // One reminder per task while it is still claimed, and none while a helper works.
+        assert!(unsubmitted_reminder(&c, "idle-owner").is_none());
+        c.db.exec("UPDATE agents SET state='idle' WHERE id='h1'", []).unwrap();
+        assert!(unsubmitted_reminder(&c, "idle-owner").unwrap().contains(&id));
+        assert!(unsubmitted_reminder(&c, "idle-owner").is_none());
+        let t = get(&c, &id).unwrap();
+        assert_eq!(expire_now("idle", 0), "in_review");
+        let t2 = get(&c, &id).unwrap();
+        assert_eq!((t2["owner"].clone(), t2["needs_attention"].is_string()), (t["owner"].clone(), true), "{t2}");
+        crate::agents::test_set_running("idle-owner", false);
+        // Stopped agents still give the work back to the board.
+        let id2 = task(&c, &[], None);
+        claim(&c, "idle-owner", &id2, 30).unwrap();
+        c.db.exec("UPDATE tasks SET lease_expires_at=0 WHERE id=?1", [&id2]).unwrap();
+        expire(&c).unwrap();
+        assert_eq!(get(&c, &id2).unwrap()["status"], "open");
+    }
+    #[test]
+    fn pr_state_maps_to_board_status() {
+        assert_eq!(pr_outcome("MERGED"), Some(("done", "pr_merged")));
+        assert_eq!(pr_outcome("CLOSED"), Some(("cancelled", "pr_closed")));
+        assert_eq!(pr_outcome("OPEN"), None);
+        assert_eq!(pr_outcome(""), None);
     }
     #[test]
     fn concurrent_claim_has_one_winner() {

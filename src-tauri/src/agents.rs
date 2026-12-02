@@ -100,6 +100,20 @@ pub fn runtime(id: &str) -> Option<Arc<Runtime>> {
     runtimes().lk().get(id).cloned()
 }
 
+/// Tests in other modules: mark an agent as running without a real HAL. Needs a Tokio runtime.
+#[cfg(test)]
+pub(crate) fn test_set_running(id: &str, running: bool) {
+    if !running {
+        runtimes().lk().remove(id);
+        return;
+    }
+    let rt = Runtime {
+        hal: Arc::new(Hal::remote("http://127.0.0.1:9".into())), session: "s".into(), name: id.into(), cwd: PathBuf::from("/tmp"),
+        strict: false, env: vec![], policy: None, turns: Default::default(), pump: tokio::spawn(async {}),
+    };
+    runtimes().lk().insert(id.to_string(), Arc::new(rt));
+}
+
 const NAMES: &[&str] = &[
     "lion", "otter", "falcon", "lynx", "heron", "orca", "badger", "raven", "ibis", "puma", "wren", "bison",
     "gecko", "manta", "koala", "panda", "tapir", "okapi", "egret", "dingo", "marten", "condor", "jaguar",
@@ -1662,7 +1676,15 @@ pub fn deliver_mail(ctx: &Arc<Ctx>, id: &str) {
         let name = row["name"].as_str().unwrap_or_default().to_owned();
         let mail = match crate::board::take_deliverable(&ctx, &id, &name) {
             Ok(m) if !m.is_empty() => m,
-            _ => return,
+            _ => {
+                // Nothing else to hand over: a turn that ended with claimed work gets one nudge.
+                if let Some(text) = crate::board::unsubmitted_reminder(&ctx, &id) {
+                    if let Err(e) = send(&ctx, &id, &text).await {
+                        ctx.log_event("agent_reminder_undelivered", Some(&id), &json!({ "error": e }));
+                    }
+                }
+                return;
+            }
         };
         let _ = ctx.db.kv_set(&key, &format!("{start}:{}", count + 1));
         let lines: Vec<String> = mail.iter().map(|m| format!("From {}: {}", m["from_agent"].as_str().unwrap_or("?"), m["body"].as_str().unwrap_or(""))).collect();
