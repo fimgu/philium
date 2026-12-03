@@ -89,7 +89,7 @@ export function NativeE2ESection() {
           <ul class="ws-muted"><For each={st().missing}>{(m) => <li>{m}</li>}</For></ul>
         </Show>
         <VmRow label="macOS test VMs on this Mac" vm={st().macos_vms} tag={st().macos_vms?.base?.release} method="native.vm_prepare" busy="Preparing image" load={load} />
-        <VmRow label="Windows test VMs on this Mac" vm={st().windows_vms} method="native.win_vm_prepare" busy="Installing Windows" load={load} />
+        <VmRow label="Windows test VMs on this Mac" vm={st().windows_vms} method="native.win_vm_prepare" busy="Installing Windows (once, about an hour)" load={load} />
         <For each={st().runners}>
           {(r) => (
             <div class="ws-kv"><span>{r.name} <code>{r.os}/{r.arch}</code></span>

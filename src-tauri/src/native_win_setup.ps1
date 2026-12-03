@@ -1,13 +1,23 @@
 # Philium Windows test image setup. Runs once, inside a fresh unattended Windows install
-# (dockur's C:\OEM hook, first logon, elevated). Everything is resolved at run time: the newest
+# (C:\OEM\install.bat at first logon, elevated). Everything is resolved at run time: the newest
 # Node LTS from nodejs.org and the newest Git for Windows release, for this machine's CPU.
-# The runner itself and its token are never baked in; each lease brings its own over the
-# \\host.lan\Data share, which start.cmd copies at logon.
+# The runner itself and its token are never baked in; each lease attaches a small disc with
+# them (a drive holding philium.lease), which start.cmd copies at logon.
+# The outcome goes to Philium over the QEMU user network: 10.0.2.100:9 is forwarded to a file.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Start-Transcript -Path 'C:\OEM\setup.log' -Append | Out-Null
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$share = '\\host.lan\Data'
+
+function Report([string]$line) {
+  for ($i = 1; $i -le 10; $i++) {
+    try {
+      $c = New-Object Net.Sockets.TcpClient('10.0.2.100', 9)
+      $w = New-Object IO.StreamWriter($c.GetStream())
+      $w.Write("$line`n"); $w.Flush(); $c.Close(); return
+    } catch { Start-Sleep -Seconds 3 }
+  }
+}
 
 function Retry([string]$what, [scriptblock]$block) {
   for ($i = 1; $i -le 40; $i++) {
@@ -17,6 +27,7 @@ function Retry([string]$what, [scriptblock]$block) {
 }
 
 try {
+  Report 'PHILIUM_SETUP_STARTED'
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
 
   # Node: the newest LTS built for this CPU (the zip build; ARM64 has no MSI for every release).
@@ -44,13 +55,16 @@ try {
   if ($p.ExitCode -ne 0) { throw "Git install exit $($p.ExitCode)" }
 
   # The runner starts at every logon, hidden, in the interactive session (it drives the GUI).
+  # Each lease attaches a disc with this build's runner and its token hash; find it by its marker.
   @'
 @echo off
-rem Each lease puts this build's runner and its token hash on the share.
+setlocal enabledelayedexpansion
 :wait
-if not exist "\\host.lan\Data\runner.json" (timeout /t 2 /nobreak >nul & goto wait)
-copy /y "\\host.lan\Data\runner.mjs" "C:\phl\runner.mjs" >nul
-copy /y "\\host.lan\Data\runner.json" "C:\phl\runner.json" >nul
+set "SRC="
+for %%d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist "%%d:\philium.lease" set "SRC=%%d:"
+if not defined SRC (timeout /t 2 /nobreak >nul & goto wait)
+copy /y "!SRC!\runner.mjs" "C:\phl\runner.mjs" >nul
+copy /y "!SRC!\runner.json" "C:\phl\runner.json" >nul
 :run
 "C:\phl\node\node.exe" "C:\phl\runner.mjs" serve >> "C:\phl\runner.log" 2>&1
 timeout /t 3 /nobreak >nul
@@ -63,7 +77,7 @@ goto run
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName 'PhiliumRunner' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-  # Philium reaches the runner through the container's port forward.
+  # Philium reaches the runner through QEMU's loopback-only port forward.
   New-NetFirewallRule -DisplayName 'Philium runner' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7381 -Profile Any | Out-Null
 
   # A test desktop that stays awake and unlocked, without updates or pop-ups mid-test.
@@ -76,12 +90,12 @@ goto run
   Set-Service wuauserv -StartupType Disabled -ErrorAction SilentlyContinue
   Stop-Service wuauserv -Force -ErrorAction SilentlyContinue
 
-  Set-Content "$share\PHILIUM_SETUP_OK" "node $($lts.version); git $($rel.tag_name)"
+  Report "PHILIUM_SETUP_OK node $($lts.version); git $($rel.tag_name)"
   Stop-Transcript | Out-Null
   shutdown.exe /s /t 5 /f
 } catch {
-  $msg = "$_"
-  try { Set-Content "$share\PHILIUM_SETUP_FAILED" $msg } catch {}
+  $msg = "$_" -replace "[`r`n]+", ' '
+  Report "PHILIUM_SETUP_FAILED $msg"
   Stop-Transcript | Out-Null
   throw
 }

@@ -456,7 +456,7 @@ async fn real_windows_vm_lease_ready_and_release() {
     let l = loop {
         match tool(&e.ctx, "a1", "native_lease", json!({"action": "acquire", "os": "windows", "timeout_min": 30})).await {
             Ok(l) => break l,
-            Err(m) if (m.contains("installing") || m.contains("Blocked for now")) && std::time::Instant::now() < end => {
+            Err(m) if (m.contains("Blocked for now") || m.contains("is installing")) && std::time::Instant::now() < end => {
                 eprintln!("waiting: {m}");
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }

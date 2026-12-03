@@ -37,30 +37,38 @@ Settings → Native testing shows the image, the slots in use and a "Prepare ima
 
 ## Windows test VMs (no setup)
 
-On an Apple silicon Mac with `colima` and `docker` installed (`brew install colima docker`),
-Windows needs no runner setup either. When an agent asks for a Windows lease and no registered
-Windows machine is free, Philium (`src-tauri/src/native_win.rs`):
+On an Apple silicon Mac with `qemu` installed (`brew install qemu`), plus `colima` and `docker`
+for the one-time install media (`brew install colima docker`), Windows needs no runner setup
+either. Windows runs under QEMU with Apple's hypervisor, directly on this Mac. When an agent asks
+for a Windows lease and no registered Windows machine is free, Philium
+(`src-tauri/src/native_win.rs`):
 
-1. Starts its own colima profile, `philium-win`, with nested virtualization. It uses a private
-   `DOCKER_CONFIG`, so your docker contexts and other colima profiles are left alone. The profile
-   stops again when no Windows VM is running.
-2. Finds the current [dockur](https://github.com/dockur/windows) image (`windows-arm` on Apple
+1. Finds the current [dockur](https://github.com/dockur/windows) image (`windows-arm` on Apple
    silicon) by its Docker Hub digest. It checks daily and works offline from the last answer.
-3. The first time, and after each new image, it installs Windows unattended in the background
-   (about an hour; Windows downloads from Microsoft). At first logon `native_win_setup.ps1`
-   installs the current Node LTS and Git, a logon task that starts the runner in the user's
-   desktop session, and turns off sleep, lock screen, updates and notifications. It then shuts
-   down and the disk becomes the golden image. Agents get "Blocked for now, try again" meanwhile.
-4. Clones the golden disk for one agent (an APFS copy, instant and space-free), boots it with a
-   fresh runner token on a private share, publishes the runner on a random `127.0.0.1` port and
-   registers it once the desktop session is up. Other agents never see it.
-5. Deletes the container and disk when the lease ends, like the macOS VMs.
+2. The first time, and after each new image or setup script, it builds the install media with
+   that image in its own small colima profile, `philium-win` (private `DOCKER_CONFIG`, no folders
+   shared in, stopped right after). The image downloads Windows from Microsoft and adds the ARM
+   drivers and an unattended answer file. The download is kept in the docker volume `phl-wmedia`.
+3. It installs Windows from that media under QEMU in the background (about an hour). At first
+   logon `native_win_setup.ps1` installs the current Node LTS and Git, a logon task that starts
+   the runner in the user's desktop session, and turns off sleep, lock screen, updates and
+   notifications. It reports to Philium over QEMU's network and shuts down; the disk and firmware
+   state become the golden image. Agents get "Blocked for now, try again" meanwhile.
+4. Clones the golden for one agent (APFS copies, instant and space-free), attaches a small disc
+   with this build's runner and the hash of a fresh token, forwards the runner port to a random
+   `127.0.0.1` port and registers it once the desktop session is up. Other agents never see it.
+5. Stops QEMU and deletes the disk when the lease ends, like the macOS VMs.
+
+Network: QEMU user networking. The guest has internet access and, like the macOS VMs, can reach
+services listening on this Mac's loopback through `10.0.2.2`. Nothing else on your network can
+reach the guest; only the runner port is forwarded, to `127.0.0.1`.
 
 macOS and Windows VMs share one memory budget, `native.vm.memory_mb` (default half of this Mac's
 memory); a lease that does not fit gets a "Busy" answer naming what is running. Settings:
 `native.vm.windows` (off switch), `native.vm.windows_max`, `native.vm.windows_image` (your own
 image reference), `native.vm.windows_dir` (where the disks live, default `~/Philium/.native-win`;
-the golden is tens of GB; the path must not contain spaces because colima cannot mount it).
+the golden is tens of GB and must be on an APFS volume for instant clones). If an install fails,
+the last screen is saved there as `last-failed-install.png`.
 
 ## Registered machines
 
