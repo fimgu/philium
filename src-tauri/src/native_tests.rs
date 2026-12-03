@@ -449,8 +449,7 @@ async fn real_windows_vm_lease_ready_and_release() {
     let e = env().await;
     crate::native_vm::init_schema(&e.ctx).unwrap();
     e.ctx.db.kv_set("setting.native.vm.enabled", "true").unwrap();
-    // A stable folder so the one-time install is reused across runs; the space mirrors
-    // "Application Support" in the real data folder.
+    // A stable folder so the one-time install is reused across runs.
     let dir = std::env::var("PHILIUM_REAL_WIN_DIR").expect("set PHILIUM_REAL_WIN_DIR to a folder for the Windows disks");
     e.ctx.db.kv_set("setting.native.vm.windows_dir", &dir).unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(5 * 3600);

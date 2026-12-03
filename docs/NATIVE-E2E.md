@@ -35,7 +35,37 @@ once is capped by memory and by Apple's limit of two macOS guests. Settings: `na
 `native.vm.max`, `native.vm.macos_image` (your own image instead of the discovered one).
 Settings → Native testing shows the image, the slots in use and a "Prepare image now" button.
 
-Windows still needs a registered runner (below).
+## Windows test VMs (no setup)
+
+On an Apple silicon Mac with `colima` and `docker` installed (`brew install colima docker`),
+Windows needs no runner setup either. When an agent asks for a Windows lease and no registered
+Windows machine is free, Philium (`src-tauri/src/native_win.rs`):
+
+1. Starts its own colima profile, `philium-win`, with nested virtualization. It uses a private
+   `DOCKER_CONFIG`, so your docker contexts and other colima profiles are left alone. The profile
+   stops again when no Windows VM is running.
+2. Finds the current [dockur](https://github.com/dockur/windows) image (`windows-arm` on Apple
+   silicon) by its Docker Hub digest. It checks daily and works offline from the last answer.
+3. The first time, and after each new image, it installs Windows unattended in the background
+   (about an hour; Windows downloads from Microsoft). At first logon `native_win_setup.ps1`
+   installs the current Node LTS and Git, a logon task that starts the runner in the user's
+   desktop session, and turns off sleep, lock screen, updates and notifications. It then shuts
+   down and the disk becomes the golden image. Agents get "Blocked for now, try again" meanwhile.
+4. Clones the golden disk for one agent (an APFS copy, instant and space-free), boots it with a
+   fresh runner token on a private share, publishes the runner on a random `127.0.0.1` port and
+   registers it once the desktop session is up. Other agents never see it.
+5. Deletes the container and disk when the lease ends, like the macOS VMs.
+
+macOS and Windows VMs share one memory budget, `native.vm.memory_mb` (default half of this Mac's
+memory); a lease that does not fit gets a "Busy" answer naming what is running. Settings:
+`native.vm.windows` (off switch), `native.vm.windows_max`, `native.vm.windows_image` (your own
+image reference), `native.vm.windows_dir` (where the disks live, default `~/Philium/.native-win`;
+the golden is tens of GB; the path must not contain spaces because colima cannot mount it).
+
+## Registered machines
+
+Registered runners still work, and are used first when free. Use them for a real Windows PC or
+an x64 build.
 
 ## One-time operator setup
 

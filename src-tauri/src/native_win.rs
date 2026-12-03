@@ -68,13 +68,23 @@ fn which(prog: &str) -> Option<PathBuf> {
 }
 
 /// Where the Windows disks live (big: the installed image is tens of GB). Setting
-/// `native.vm.windows_dir` moves it, e.g. to an external disk.
+/// `native.vm.windows_dir` moves it, e.g. to an external disk. Not the data folder: colima mounts
+/// this into its VM through /etc/fstab, which silently drops a path with a space in it
+/// ("Application Support"), and docker then fills colima's own small disk instead.
 fn root(ctx: &Ctx) -> PathBuf {
     let custom = ctx.setting("native.vm.windows_dir", "");
     if !custom.trim().is_empty() {
         return PathBuf::from(custom.trim());
     }
-    ctx.data_dir.join("native").join("win")
+    ctx.root.join(".native-win")
+}
+
+fn check_root(dir: &std::path::Path) -> Result<(), String> {
+    let s = dir.to_string_lossy();
+    if s.chars().any(char::is_whitespace) || !dir.is_absolute() {
+        return Err(format!("The Windows VM folder must be an absolute path without spaces (colima cannot mount it otherwise): {s}. Change the setting native.vm.windows_dir."));
+    }
+    Ok(())
 }
 
 /// Docker and colima read this instead of ~/.docker, so the person's contexts stay as they are.
@@ -152,6 +162,7 @@ pub fn availability(ctx: &Ctx) -> Result<(), String> {
             return Err(format!("{p} is not installed (it runs the Windows test VMs): brew install colima docker"));
         }
     }
+    check_root(&root(ctx))?;
     Ok(())
 }
 
@@ -166,13 +177,18 @@ async fn colima_socket(ctx: &Ctx) -> Option<String> {
 /// The Philium colima VM, started on demand with room for `cap` Windows guests.
 async fn colima_up(ctx: &Ctx) -> Result<String, String> {
     let _g = COLIMA.lock().await;
+    let dir = root(ctx);
+    check_root(&dir)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Some(s) = colima_socket(ctx).await {
-        return Ok(s);
+        if mount_works(ctx, &dir).await {
+            return Ok(s);
+        }
+        // Started earlier with another folder: restart it with this one.
+        run(ctx, "colima", &strs(&["stop", "-p", PROFILE]), Duration::from_secs(300)).await?;
     }
     let (cpus, _, foot, cap) = size(ctx);
     let mem_gib = ((cap as u64 * foot + COLIMA_BASE_MB) as f64 / 1024.0).ceil();
-    let dir = root(ctx);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let args = vec![
         "start".into(), "-p".into(), PROFILE.into(),
         "--vm-type".into(), "vz".into(), "--nested-virtualization".into(),
@@ -185,7 +201,23 @@ async fn colima_up(ctx: &Ctx) -> Result<String, String> {
     run(ctx, "colima", &args, Duration::from_secs(900)).await.map_err(|e| {
         if e.contains("nested") { format!("This Mac cannot run Windows test VMs (nested virtualization needs an M3 or newer and macOS 15+): {e}") } else { e }
     })?;
+    if !mount_works(ctx, &dir).await {
+        return Err(format!("colima started but {} is not shared into its VM, so Windows disks would land on colima's own small disk. Check `colima status -p {PROFILE}`.", dir.display()));
+    }
     colima_socket(ctx).await.ok_or_else(|| "colima started but reports no docker socket".into())
+}
+
+/// Whether the host folder is really mounted in the colima VM: a file written here is visible there.
+async fn mount_works(ctx: &Ctx, dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".mount-probe-{}", &new_id()[..8]));
+    if std::fs::write(&probe, b"ok").is_err() {
+        return false;
+    }
+    let seen = run(ctx, "colima", &["ssh".into(), "-p".into(), PROFILE.into(), "--".into(), "cat".into(), probe.to_string_lossy().into()], Duration::from_secs(60))
+        .await
+        .is_ok_and(|o| o.trim() == "ok");
+    let _ = std::fs::remove_file(&probe);
+    seen
 }
 
 /// Stop the Philium colima VM when no Windows VM needs it, to give the memory back.
@@ -638,6 +670,16 @@ mod tests {
         }
         assert!(SETUP_PS1.contains("\\\\host.lan\\Data\\runner.json"), "the runner config is read from the share at logon");
         assert!(INSTALL_BAT.contains("setup.ps1"));
+    }
+
+    #[test]
+    fn the_vm_folder_is_never_one_colima_cannot_mount() {
+        assert!(check_root(std::path::Path::new("/Users/x/Library/Application Support/app.philium/win")).is_err());
+        assert!(check_root(std::path::Path::new("relative/win")).is_err());
+        assert!(check_root(std::path::Path::new("/Users/x/Philium/.native-win")).is_ok());
+        let ctx = Ctx::test();
+        assert!(!root(&ctx).to_string_lossy().contains("Application Support"));
+        assert!(root(&ctx).starts_with(&ctx.root));
     }
 
     #[tokio::test]
