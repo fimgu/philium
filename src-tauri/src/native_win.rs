@@ -376,6 +376,10 @@ fn run_args(name: &str, storage: &Path, share: &Path, oem: Option<&Path>, cpus: 
     a.extend(["--label".into(), "app.philium.vm=1".into()]);
     a.extend(["-p".into(), format!("127.0.0.1::{RUNNER_PORT}")]);
     a.extend(["-v".into(), format!("{}:/storage", storage.display()), "-v".into(), format!("{}:/shared", share.display())]);
+    // dockur unpacks read-only driver folders into /storage/tmp and deletes them as root. Over
+    // virtiofs the Mac enforces the permissions and that delete fails (exit 84), so its scratch
+    // space is a container volume on colima's disk instead, removed with the container.
+    a.extend(["--mount".into(), "type=volume,dst=/storage/tmp".into()]);
     if let Some(o) = oem {
         a.extend(["-v".into(), format!("{}:/oem:ro", o.display())]);
     }
@@ -433,16 +437,16 @@ async fn prepare(ctx: &Arc<Ctx>, base: &Value, want: &str) -> Result<(), String>
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
         let _ = docker(ctx, &sock, &strs(&["stop", "-t", "120", &prep]), Duration::from_secs(200)).await;
-        docker(ctx, &sock, &strs(&["rm", "-f", &prep]), Duration::from_secs(60)).await?;
+        docker(ctx, &sock, &strs(&["rm", "-f", "-v", &prep]), Duration::from_secs(60)).await?;
         // The installer media is not needed to boot an installed disk.
         for e in std::fs::read_dir(&storage).map_err(|e| e.to_string())?.flatten() {
             if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("iso")) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        let _ = std::fs::remove_dir_all(&oem);
+        let _ = remove_tree(&oem);
         for e in std::fs::read_dir(&share).map_err(|e| e.to_string())?.flatten() {
-            let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+            let _ = remove_tree(&e.path());
         }
         std::fs::write(dir.join("golden.json"), json!({"image": reference, "made": now()}).to_string()).map_err(|e| e.to_string())?;
         std::fs::rename(&dir, root(ctx).join(want)).map_err(|e| format!("saving the golden: {e}"))?;
@@ -552,6 +556,26 @@ async fn start_lease_vm(ctx: &Arc<Ctx>, name: &str, golden: &str, image: &str, c
     Err(format!("the runner in Windows did not become ready: {last}"))
 }
 
+/// Delete a file or folder tree, including read-only folders the guest tooling left behind.
+fn remove_tree(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        return std::fs::remove_file(p);
+    }
+    if meta.permissions().mode() & 0o700 != 0o700 {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
+    }
+    for e in std::fs::read_dir(p)?.flatten() {
+        remove_tree(&e.path())?;
+    }
+    std::fs::remove_dir(p)
+}
+
 /// Remove a Windows VM (or golden) Philium recorded, and forget its runner. Called through
 /// `native_vm::destroy`, which only passes recorded Windows rows.
 pub async fn destroy(ctx: &Arc<Ctx>, name: &str) -> Result<Value, String> {
@@ -564,7 +588,7 @@ pub async fn destroy(ctx: &Arc<Ctx>, name: &str) -> Result<Value, String> {
     if row["kind"] != "golden" {
         // The container exists only while colima runs; a stopped colima means it is already gone.
         if let Some(sock) = colima_socket(ctx).await {
-            let r = docker(ctx, &sock, &strs(&["rm", "-f", name]), Duration::from_secs(180)).await;
+            let r = docker(ctx, &sock, &strs(&["rm", "-f", "-v", name]), Duration::from_secs(180)).await;
             if let Err(e) = r {
                 if !e.contains("No such container") {
                     ctx.db.exec("UPDATE native_vms SET detail=?2 WHERE name=?1", params![name, e])?;
@@ -575,7 +599,7 @@ pub async fn destroy(ctx: &Arc<Ctx>, name: &str) -> Result<Value, String> {
     }
     let dir = root(ctx).join(name);
     if dir.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&dir) {
+        if let Err(e) = remove_tree(&dir) {
             let e = format!("removing {}: {e}", dir.display());
             ctx.db.exec("UPDATE native_vms SET detail=?2 WHERE name=?1", params![name, e])?;
             return Err(e);
@@ -659,6 +683,7 @@ mod tests {
         assert!(s.contains("--device /dev/kvm") && s.contains("--cap-add NET_ADMIN"), "{s}");
         assert!(s.contains(&format!("127.0.0.1::{RUNNER_PORT}")), "the runner is published on loopback only: {s}");
         assert!(s.contains("/r/phl-wvm-x/storage:/storage") && !s.contains("/oem"), "{s}");
+        assert!(s.contains("type=volume,dst=/storage/tmp"), "dockur scratch stays off the Mac share: {s}");
         assert!(s.contains("RAM_SIZE=4096M") && s.ends_with("img@sha256:1"), "{s}");
     }
 
@@ -670,6 +695,21 @@ mod tests {
         }
         assert!(SETUP_PS1.contains("\\\\host.lan\\Data\\runner.json"), "the runner config is read from the share at logon");
         assert!(INSTALL_BAT.contains("setup.ps1"));
+    }
+
+    #[test]
+    fn removes_read_only_trees_the_guest_tooling_leaves() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::ctx::test_dir("win-rm").join("vm");
+        let inner = d.join("storage/tmp/drivers/arm64");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("x.inf"), "x").unwrap();
+        std::fs::set_permissions(inner.join("x.inf"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(std::fs::remove_dir_all(&d).is_err(), "the plain delete fails, which is the bug");
+        remove_tree(&d).unwrap();
+        assert!(!d.exists());
+        remove_tree(&d).unwrap();
     }
 
     #[test]
