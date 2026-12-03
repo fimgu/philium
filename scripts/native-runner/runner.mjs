@@ -391,6 +391,9 @@ var tf = $.NSTextField.alloc.initWithFrame($.NSMakeRect(20, 40, 400, 30));
 win.contentView.addSubview(tf);
 win.makeKeyAndOrderFront(null); win.makeFirstResponder(tf);
 app.activateIgnoringOtherApps(true);
+// Newer macOS ignores activateIgnoringOtherApps for a background-launched process; ask the
+// running-application object as well so the probe window really becomes key.
+try { $.NSRunningApplication.currentApplication.activateWithOptions(1 << 1); } catch (e) {}
 var mask = $.NSEventMaskAny || $.NSAnyEventMask;
 var end = Date.now() + A.seconds * 1000, last = null;
 while (Date.now() < end) {
@@ -867,12 +870,24 @@ class Runner {
     fs.rmSync(out, { force: true });
     const params = JSON.stringify({ title, out, seconds: 20 });
     const env = { ...process.env, PHX_ARGS: params };
+    // macOS only lets a real app bundle take keyboard focus, so the probe is compiled into a
+    // tiny applet in the lease folder (a plain `osascript` window never becomes key).
+    let macApplet = null;
+    if (IS_MAC) {
+      const src = path.join(L.root, 'probe.js');
+      const appDir = path.join(L.root, 'philium-probe.app');
+      fs.writeFileSync(src, JXA.probe);
+      fs.rmSync(appDir, { recursive: true, force: true });
+      const c = spawnSync('osacompile', ['-l', 'JavaScript', '-o', appDir, src], { encoding: 'utf8', timeout: 60000 });
+      if (c.status !== 0) { res.detail = `could not build the probe app: ${String(c.stderr).trim().slice(0, 300)}`; return res; }
+      macApplet = path.join(appDir, 'Contents', 'MacOS', 'applet');
+    }
     const child = IS_MAC
-      ? spawn('osascript', ['-l', 'JavaScript', '-'], { env, stdio: ['pipe', 'ignore', 'pipe'], detached: true })
+      ? spawn(macApplet, [], { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
       : spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-Command', '-'], { env, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: false });
     let stderr = '';
     child.stderr.on('data', (b) => { stderr += b; });
-    child.stdin.end(IS_MAC ? JXA.probe : PS_PRELUDE.replace(/^\$A = .*$/m, '$A = $env:PHX_ARGS | ConvertFrom-Json') + PS.probe);
+    if (!IS_MAC) child.stdin.end(PS_PRELUDE.replace(/^\$A = .*$/m, '$A = $env:PHX_ARGS | ConvertFrom-Json') + PS.probe);
     const probeProc = { id: `probe-${Date.now()}`, pid: child.pid, extraPids: [], running: true, out: new Capped(), err: new Capped(), done: new Promise((r) => child.on('close', r)) };
     L.procs.set(probeProc.id, probeProc);
     try {

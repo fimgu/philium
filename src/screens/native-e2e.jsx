@@ -66,6 +66,19 @@ export function NativeE2ESection() {
         <Show when={st().missing?.length} fallback={<p><Badge tone="secure">Ready</Badge></p>}>
           <ul class="ws-muted"><For each={st().missing}>{(m) => <li>{m}</li>}</For></ul>
         </Show>
+        <div class="ws-kv"><span>macOS test VMs on this Mac <Show when={st().macos_vms?.base}><code>{st().macos_vms.base.release}</code></Show></span>
+          <div class="ws-row">
+            <Badge tone={st().macos_vms?.available ? (st().macos_vms?.preparing ? "accent" : "secure") : "strict"}>
+              {st().macos_vms?.available ? (st().macos_vms?.preparing ? "Preparing image" : `${(st().macos_vms?.vms || []).filter((v) => v.kind === "lease").length}/${st().macos_vms?.size?.max_running} in use`) : "Unavailable"}
+            </Badge>
+            <Show when={st().macos_vms?.available && !st().macos_vms?.preparing}>
+              <Button size="sm" onClick={() => rpc("native.vm_prepare").then((r) => toast(r.ready ? "VM image is ready" : r.detail)).then(load)}>Prepare image now</Button>
+            </Show>
+          </div>
+        </div>
+        <Show when={st().macos_vms?.detail || st().macos_vms?.last_error}>
+          <p class="ws-muted small">{st().macos_vms.detail || st().macos_vms.last_error}</p>
+        </Show>
         <For each={st().runners}>
           {(r) => (
             <div class="ws-kv"><span>{r.name} <code>{r.os}/{r.arch}</code></span>

@@ -289,6 +289,8 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             let id = crate::ctx::arg_str(&args, "id")?;
             release_lease(ctx, &id, "released by the person").await
         }
+        "vm_status" => Ok(crate::native_vm::status(ctx)),
+        "vm_prepare" => crate::native_vm::prepare_now(ctx).await,
         _ => Err(format!("unknown native.{method}")),
     }
 }
@@ -315,6 +317,13 @@ fn check_base_url(raw: &str) -> Result<String, String> {
         }
     }
     Ok(raw.trim_end_matches('/').to_string())
+}
+
+/// Drop a runner record and its token (used when Philium deletes the VM behind it). Past leases
+/// and runs keep their history; they reference the id only.
+pub(crate) fn forget_runner(ctx: &Ctx, id: &str) {
+    let _ = ctx.db.exec("DELETE FROM native_runners WHERE id=?1", [id]);
+    crate::secrets::delete(&runner_secret(id));
 }
 
 async fn runner_register(ctx: &Arc<Ctx>, a: &Value) -> Result<Value, String> {
@@ -435,9 +444,12 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
         })
         .collect();
     let mut missing = Vec::new();
+    let vm = crate::native_vm::status(ctx);
     for (os, label) in [("darwin", "a macOS runner"), ("win32", "a Windows runner")] {
         let any = runners.iter().any(|r| r["os"].as_str() == Some(os));
-        if !any {
+        if os == "darwin" && vm["available"] == true {
+            // Philium makes a fresh macOS VM per lease on this Mac; registered machines are optional.
+        } else if !any {
             missing.push(format!("Register {label}: start `node runner.mjs serve` on it, then add it in Settings → Native testing (docs/NATIVE-E2E.md steps 1-2)"));
         } else if !runners.iter().any(|r| r["os"].as_str() == Some(os) && r["live"]["reachable"] == true) {
             missing.push(format!("{label} is registered but unreachable: check the runner process and the tunnel"));
@@ -458,7 +470,7 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
     }
     let leases = ctx.db.query("SELECT l.id,r.name AS runner,l.agent,l.expires,l.ready FROM native_leases l JOIN native_runners r ON r.id=l.runner WHERE l.state='active'", [])?;
     let fixtures = ctx.db.query("SELECT id,prefix,agent,state FROM native_fixtures WHERE state NOT IN ('destroyed')", [])?;
-    Ok(json!({"runners": runners, "workspaces": workspaces, "leases": leases, "fixtures": fixtures, "missing": missing, "ready": missing.is_empty()}))
+    Ok(json!({"runners": runners, "macos_vms": vm, "workspaces": workspaces, "leases": leases, "fixtures": fixtures, "missing": missing, "ready": missing.is_empty()}))
 }
 
 // ---------------------------------------------------------------- leases
@@ -490,16 +502,44 @@ async fn acquire(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, a: &Value) -> 
         .into_iter()
         .filter(|r| a["runner"].as_str().map_or(true, |n| r["name"].as_str() == Some(n)))
         .filter(|r| repo_allowed(&r["allowed_repos"], repo))
+        // A Philium-made VM belongs to the agent it was made for.
+        .filter(|r| crate::native_vm::vm_owner(ctx, r["id"].as_str().unwrap_or("")).map_or(true, |o| o == agent))
         .collect();
-    if candidates.is_empty() {
+    let mut errors = Vec::new();
+    for c in &candidates {
+        if let Some(v) = lease_on(ctx, agent, repo, c["id"].as_str().unwrap_or(""), minutes, &mut errors).await? {
+            return Ok(v);
+        }
+    }
+    // No free registered machine: macOS leases get a fresh VM on this Mac.
+    if want == "darwin" && a["runner"].is_null() {
+        match crate::native_vm::availability(ctx) {
+            Ok(()) => {
+                let rid = crate::native_vm::provision(ctx, agent, minutes).await?;
+                if let Some(v) = lease_on(ctx, agent, repo, &rid, minutes, &mut errors).await? {
+                    return Ok(v);
+                }
+                if let Some(vm) = crate::native_vm::vm_of_runner(ctx, &rid) {
+                    let _ = crate::native_vm::destroy(ctx, &vm).await;
+                }
+            }
+            Err(e) => errors.push(format!("test VM: {e}")),
+        }
+    }
+    if candidates.is_empty() && errors.is_empty() {
         return Err(format!("Blocked: no {} runner is registered for this repo. A person must set one up (docs/NATIVE-E2E.md).", if want == "darwin" { "macOS" } else { "Windows" }));
     }
-    let mut errors = Vec::new();
-    for c in candidates {
-        let rid = c["id"].as_str().unwrap_or("").to_string();
+    Err(format!("No runner could be leased: {}", errors.join("; ")))
+}
+
+/// Lease one runner if it is free. `None` (with the reason in `errors`) when it is busy or refuses.
+async fn lease_on(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, rid: &str, minutes: i64, errors: &mut Vec<String>) -> Result<Option<Value>, String> {
+    let rid = rid.to_string();
+    {
         if !ctx.db.query("SELECT id FROM native_leases WHERE runner=?1 AND state='active'", [&rid])?.is_empty() {
-            errors.push(format!("{}: busy", c["name"].as_str().unwrap_or("")));
-            continue;
+            let name = ctx.db.query("SELECT name FROM native_runners WHERE id=?1", [&rid])?.pop().and_then(|r| r["name"].as_str().map(str::to_string)).unwrap_or_default();
+            errors.push(format!("{name}: busy"));
+            return Ok(None);
         }
         let runner = Runner::load(ctx, &rid)?;
         let lease_id = format!("phl-{}", new_id());
@@ -512,7 +552,7 @@ async fn acquire(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, a: &Value) -> 
         )?;
         if inserted == 0 {
             errors.push(format!("{}: busy", runner.name));
-            continue;
+            return Ok(None);
         }
         match runner.post("/v1/lease", json!({"lease_id": lease_id, "timeout_s": minutes * 60}), Duration::from_secs(60)).await {
             Ok(l) => {
@@ -528,18 +568,19 @@ async fn acquire(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, a: &Value) -> 
                     "INSERT INTO native_runs(id,agent,repo,runner,lease,provenance,created) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                     params![run_id, agent, repo, rid, lease_id, provenance.to_string(), now()],
                 )?;
-                step(ctx, &run_id, "lease", &format!("Acquired lease {lease_id} on {} for {minutes} min", runner.name), true, None);
+                let vm = crate::native_vm::vm_of_runner(ctx, &rid);
+                step(ctx, &run_id, "lease", &format!("Acquired lease {lease_id} on {}{} for {minutes} min", runner.name, if vm.is_some() { " (a fresh macOS VM, deleted when the lease ends)" } else { "" }), true, None);
                 ctx.emit("native:changed", json!({"lease": lease_id}));
-                return Ok(json!({"lease_id": lease_id, "run_id": run_id, "runner": runner.name, "os": info["os"], "arch": info["arch"],
-                    "expires_in_min": minutes, "work": l["work"], "next": "Call native_lease {action:\"ready\"} to prove the GUI session before testing."}));
+                return Ok(Some(json!({"lease_id": lease_id, "run_id": run_id, "runner": runner.name, "os": info["os"], "arch": info["arch"],
+                    "fresh_vm": vm.is_some(), "expires_in_min": minutes, "work": l["work"], "next": "Call native_lease {action:\"ready\"} to prove the GUI session before testing."})));
             }
             Err(e) => {
                 ctx.db.exec("UPDATE native_leases SET state='failed', released=?2, release_result=?3 WHERE id=?1", params![lease_id, now(), json!({"error": e}).to_string()])?;
                 errors.push(format!("{}: {e}", runner.name));
+                Ok(None)
             }
         }
     }
-    Err(format!("No runner could be leased: {}", errors.join("; ")))
 }
 
 pub(crate) async fn release_lease(ctx: &Arc<Ctx>, lease_id: &str, why: &str) -> Result<Value, String> {
@@ -557,14 +598,29 @@ pub(crate) async fn release_lease(ctx: &Arc<Ctx>, lease_id: &str, why: &str) -> 
             Err(e) => json!({"fixture": fid, "error": e}),
         });
     }
-    let runner = Runner::load(ctx, l["runner"].as_str().unwrap_or(""))?;
+    let rid = l["runner"].as_str().unwrap_or("").to_string();
+    let runner = Runner::load(ctx, &rid)?;
     let res = runner.post("/v1/release", json!({"lease_id": lease_id}), Duration::from_secs(120)).await;
-    let (state, result) = match &res {
+    let (mut state, result) = match &res {
         Ok(v) => (if v["ok"] == true { "released" } else { "release_failed" }, v.clone()),
         Err(e) => ("release_failed", json!({"error": e})),
     };
-    finish_lease(ctx, &l, state, &json!({"why": why, "runner": result, "fixtures": fixture_results}));
-    Ok(json!({"lease_id": lease_id, "state": state, "result": result, "fixtures": fixture_results}))
+    // A Philium-made VM is deleted whole, which also covers anything the runner could not reset.
+    let mut vm_result = Value::Null;
+    if let Some(vm) = crate::native_vm::vm_of_runner(ctx, &rid) {
+        vm_result = match crate::native_vm::destroy(ctx, &vm).await {
+            Ok(v) => {
+                state = "released";
+                v
+            }
+            Err(e) => {
+                state = "release_failed";
+                json!({"vm": vm, "error": e})
+            }
+        };
+    }
+    finish_lease(ctx, &l, state, &json!({"why": why, "runner": result, "vm": vm_result, "fixtures": fixture_results}));
+    Ok(json!({"lease_id": lease_id, "state": state, "result": result, "vm": vm_result, "fixtures": fixture_results}))
 }
 
 fn finish_lease(ctx: &Arc<Ctx>, l: &Value, state: &str, result: &Value) {
@@ -623,7 +679,16 @@ pub fn reaper_destroy(ctx: &Arc<Ctx>, kind: &str, handle: &str) -> Result<(), St
             if l["state"].as_str() != Some("active") {
                 return Ok(());
             }
-            let runner = Runner::load(ctx, l["runner"].as_str().unwrap_or(""))?;
+            let rid = l["runner"].as_str().unwrap_or("").to_string();
+            if let Some(vm) = crate::native_vm::vm_of_runner(ctx, &rid) {
+                let r = crate::native_vm::destroy_blocking(ctx, &vm);
+                let _ = ctx.db.exec(
+                    "UPDATE native_leases SET state=?2, released=?3, release_result=?4 WHERE id=?1",
+                    params![handle, if r.is_ok() { "released" } else { "release_failed" }, now(), json!({"why": "reaper", "vm": vm, "error": r.as_ref().err()}).to_string()],
+                );
+                return r;
+            }
+            let runner = Runner::load(ctx, &rid)?;
             let v = runner.release_blocking(handle)?;
             let ok = v["ok"] == true;
             let _ = ctx.db.exec(
@@ -644,6 +709,7 @@ pub fn reaper_destroy(ctx: &Arc<Ctx>, kind: &str, handle: &str) -> Result<(), St
             }
             Ok(())
         }
+        "native_vm" => crate::native_vm::destroy_blocking(ctx, handle),
         _ => Err(format!("No native teardown for {kind}")),
     }
 }
@@ -706,7 +772,7 @@ pub fn mcp_tools() -> Vec<Value> {
     let obj = json!({"type": "object"});
     vec![
         t("native_status", "Native desktop testing: registered macOS/Windows runners, the approved Adaptive test workspace, active leases, and exactly what a person still has to set up. Native acceptance runs only on these real machines; a container, mock or bare database is never native acceptance.", json!({}), &[]),
-        t("native_lease", "Native desktop testing: action acquire {os: macos|windows, timeout_min (default 60, max 240)} gives you exclusive use of one runner with a clean app profile; ready proves a real window opens and receives typed input (required before a case can pass); info; release (also happens on timeout or when you stop).", json!({"action": s, "os": s, "timeout_min": i, "runner": s, "lease_id": s}), &["action"]),
+        t("native_lease", "Native desktop testing: action acquire {os: macos|windows, timeout_min (default 60, max 240)} gives you exclusive use of one runner with a clean app profile (for macOS, when no registered Mac is free, Philium starts a fresh macOS VM just for you and deletes it on release; the first ever acquire may answer that the VM image is still being prepared, so call again later); ready proves a real window opens and receives typed input (required before a case can pass); info; release (also happens on timeout or when you stop).", json!({"action": s, "os": s, "timeout_min": i, "runner": s, "lease_id": s}), &["action"]),
         t("native_exec", "Run a command on your lease (argv list, cwd relative to the lease work folder). Signing and publishing are refused; signing credentials are stripped. installer runs an approved pinned installer by name. background returns proc_id; then action status|output|kill with proc_id.", json!({"argv": arr, "cwd": s, "env": obj, "timeout_s": i, "background": b, "installer": s, "proc_id": s, "action": s, "lease_id": s}), &[]),
         t("native_checkout", "Send the exact commit of your checkout (default HEAD, or sha) to your lease as a git bundle and check it out in the lease folder `src`. Records the SHA and bundle digest in the run. GitHub is never contacted.", json!({"sha": s, "dir": s, "lease_id": s}), &[]),
         t("native_gui", "GUI on your lease: action windows {pid?,title?} | tree {window,depth?,max_nodes?} | click {window,path? | x,y} | type {text} | key {combo, e.g. cmd+q} | focus {window} | screenshot {window?} | launch {path,args?} | quit {proc_id} | artifact {path} (record a built package digest). Screenshots are saved as run evidence and returned as images.", json!({"action": s, "window": s, "path": s, "x": i, "y": i, "count": i, "text": s, "combo": s, "depth": i, "max_nodes": i, "pid": i, "title": s, "args": arr, "proc_id": s, "lease_id": s}), &["action"]),

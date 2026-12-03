@@ -22,6 +22,12 @@ const ENGINES: [&str; 2] = ["postgres", "mysql"];
 /// test machine lists that folder as a reset path, so it is restored after every lease.
 const ADAPTIVE_SIGNIN_PATH: &str = "~/.adaptive/token";
 
+/// Folders a Philium-made test VM lets the recipe write into. The VM itself is thrown away after
+/// each lease, so these only need to cover the sign-in the fixture writes.
+pub(crate) fn signin_reset_paths() -> Vec<String> {
+    ADAPTIVE_SIGNIN_PATH.rsplit_once('/').map(|(dir, _)| vec![dir.to_string()]).unwrap_or_default()
+}
+
 /// Tests: a folder holding fake `psql`/`mysql` scripts, used instead of PATH.
 #[cfg(test)]
 pub(crate) static TEST_CLIENT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);

@@ -13,6 +13,30 @@ There are three parts:
 - **Fixtures**: a reusable interface (`create`, `describe`, `destroy`) plus the Adaptive
   recipe that builds disposable database endpoints in an approved test workspace.
 
+## macOS test VMs (no setup)
+
+On an Apple silicon Mac with [tart](https://tart.run) installed, macOS needs no runner setup.
+When an agent asks for a macOS lease and no registered Mac is free, Philium
+(`src-tauri/src/native_vm.rs`):
+
+1. Finds the newest macOS release this Mac can run as a guest, using Cirrus Labs' image
+   templates and the registry digest. It checks again daily and works offline from the last answer.
+2. The first time, and after each new base image, it builds a local golden image in the
+   background. It clones the base, then runs `native_vm_setup.sh` inside it, which installs Node,
+   grants the test permissions (Accessibility, Screen Recording, Automation) and turns off sleep
+   and autocorrect. Meanwhile the agent gets a "Blocked for now, try again in a few minutes" answer.
+3. Clones the golden image into a VM for that one agent. It boots the VM without a window,
+   installs this build's runner with a fresh token, and registers it. Other agents never see it.
+4. Deletes the whole VM when the lease ends (release, timeout, agent stop, or reaper after a crash).
+   VMs left over from a crash are deleted on the next start.
+
+VM size comes from this Mac (a third of the CPUs, a quarter of the memory). The number running at
+once is capped by memory and by Apple's limit of two macOS guests. Settings: `native.vm.enabled`,
+`native.vm.max`, `native.vm.macos_image` (your own image instead of the discovered one).
+Settings → Native testing shows the image, the slots in use and a "Prepare image now" button.
+
+Windows still needs a registered runner (below).
+
 ## One-time operator setup
 
 An agent cannot do these steps: each one hands over a machine or a credential.

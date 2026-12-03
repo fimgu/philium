@@ -494,7 +494,7 @@ fn destroy(ctx: &Arc<Ctx>, r: &Value, force: bool) -> Result<(), String> {
         "k8s_pod" => {
             crate::k8s_exec::delete_pod_by_handle(ctx, handle, m["namespace"].as_str())?;
         }
-        "native_lease" | "native_fixture" => crate::native::reaper_destroy(ctx, kind, handle)?,
+        "native_lease" | "native_fixture" | "native_vm" => crate::native::reaper_destroy(ctx, kind, handle)?,
         "colima" => {
             if m["started_by_philium"] != true
                 || ctx.setting("teardown.stop_colima", "false") != "true"
