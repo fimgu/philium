@@ -43,6 +43,10 @@ const BASE_RECHECK_MS: i64 = 24 * 3600 * 1000;
 
 static PREPARING: Mutex<Option<String>> = Mutex::new(None);
 static PREP_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// When the last install attempt failed; the next one waits `PREP_RETRY_S` so a broken setup
+/// is reported to agents instead of being restarted on every acquire.
+static PREP_FAILED_AT: Mutex<Option<i64>> = Mutex::new(None);
+const PREP_RETRY_S: i64 = 600;
 /// One colima start/stop at a time.
 static COLIMA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -181,7 +185,7 @@ async fn colima_up(ctx: &Ctx) -> Result<String, String> {
     check_root(&dir)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Some(s) = colima_socket(ctx).await {
-        if mount_works(ctx, &dir).await {
+        if mount_works(ctx, &dir).await.is_ok() {
             return Ok(s);
         }
         // Started earlier with another folder: restart it with this one.
@@ -201,23 +205,23 @@ async fn colima_up(ctx: &Ctx) -> Result<String, String> {
     run(ctx, "colima", &args, Duration::from_secs(900)).await.map_err(|e| {
         if e.contains("nested") { format!("This Mac cannot run Windows test VMs (nested virtualization needs an M3 or newer and macOS 15+): {e}") } else { e }
     })?;
-    if !mount_works(ctx, &dir).await {
-        return Err(format!("colima started but {} is not shared into its VM, so Windows disks would land on colima's own small disk. Check `colima status -p {PROFILE}`.", dir.display()));
+    if let Err(e) = mount_works(ctx, &dir).await {
+        return Err(format!("colima started but {} is not shared into its VM, so Windows disks would land on colima's own small disk ({e}). Check `colima status -p {PROFILE}`.", dir.display()));
     }
     colima_socket(ctx).await.ok_or_else(|| "colima started but reports no docker socket".into())
 }
 
 /// Whether the host folder is really mounted in the colima VM: a file written here is visible there.
-async fn mount_works(ctx: &Ctx, dir: &std::path::Path) -> bool {
+async fn mount_works(ctx: &Ctx, dir: &std::path::Path) -> Result<(), String> {
     let probe = dir.join(format!(".mount-probe-{}", &new_id()[..8]));
-    if std::fs::write(&probe, b"ok").is_err() {
-        return false;
-    }
-    let seen = run(ctx, "colima", &["ssh".into(), "-p".into(), PROFILE.into(), "--".into(), "cat".into(), probe.to_string_lossy().into()], Duration::from_secs(60))
-        .await
-        .is_ok_and(|o| o.trim() == "ok");
+    std::fs::write(&probe, b"ok").map_err(|e| format!("writing {}: {e}", probe.display()))?;
+    let r = run(ctx, "colima", &["ssh".into(), "-p".into(), PROFILE.into(), "--".into(), "cat".into(), probe.to_string_lossy().into()], Duration::from_secs(60)).await;
     let _ = std::fs::remove_file(&probe);
-    seen
+    match r {
+        Ok(o) if o.trim() == "ok" => Ok(()),
+        Ok(o) => Err(format!("the probe read back {:?}", o.trim())),
+        Err(e) => Err(e),
+    }
 }
 
 /// Stop the Philium colima VM when no Windows VM needs it, to give the memory back.
@@ -237,7 +241,8 @@ async fn colima_down_if_idle(ctx: &Ctx) {
 }
 
 async fn docker(ctx: &Ctx, sock: &str, args: &[String], timeout: Duration) -> Result<String, String> {
-    let mut a = vec!["--host".to_string(), format!("unix://{sock}")];
+    let host = if sock.contains("://") { sock.to_string() } else { format!("unix://{sock}") };
+    let mut a = vec!["--host".to_string(), host];
     a.extend_from_slice(args);
     run(ctx, "docker", &a, timeout).await
 }
@@ -328,12 +333,15 @@ async fn golden(ctx: &Arc<Ctx>) -> Result<(String, String), String> {
     let err = PREP_ERROR.lock().ok().and_then(|g| g.clone());
     Err(match (phase, err) {
         (Some(p), _) => format!("Blocked for now: Philium is installing the Windows test VM ({p}). This happens once and takes about an hour (Windows downloads from Microsoft and installs unattended). Call native_lease acquire again in a few minutes."),
-        (None, Some(e)) => format!("Installing the Windows test VM failed: {e}. Philium retries on the next acquire."),
+        (None, Some(e)) => format!("Installing the Windows test VM failed: {e}. Philium retries automatically within {} minutes; a Windows lease is not possible until then.", PREP_RETRY_S / 60),
         (None, None) => "Philium is installing the Windows test VM. Call native_lease acquire again in a few minutes.".into(),
     })
 }
 
 fn start_prepare(ctx: &Arc<Ctx>, base: Value, want: String) {
+    if PREP_FAILED_AT.lock().ok().and_then(|g| *g).is_some_and(|t| now() - t < PREP_RETRY_S) {
+        return;
+    }
     {
         let Ok(mut g) = PREPARING.lock() else { return };
         if g.is_some() {
@@ -346,6 +354,9 @@ fn start_prepare(ctx: &Arc<Ctx>, base: Value, want: String) {
         let r = prepare(&ctx, &base, &want).await;
         if let Ok(mut e) = PREP_ERROR.lock() {
             *e = r.as_ref().err().cloned();
+        }
+        if let Ok(mut t) = PREP_FAILED_AT.lock() {
+            *t = r.is_err().then(now);
         }
         match &r {
             Ok(()) => ctx.log_event("native:win_golden_ready", None, &json!({"golden": want, "base": base["reference"]})),
@@ -370,16 +381,13 @@ fn guest_env(cpus: usize, mem: u64) -> Vec<String> {
     vec!["-e".into(), format!("CPU_CORES={cpus}"), "-e".into(), format!("RAM_SIZE={mem}M")]
 }
 
-/// The QEMU/KVM container. Windows' own NAT forwards the runner port into the guest.
-fn run_args(name: &str, storage: &Path, share: &Path, oem: Option<&Path>, cpus: usize, mem: u64, image: &str) -> Vec<String> {
+/// The QEMU/KVM container. Windows' own NAT forwards the runner port into the guest. `storage` is
+/// a host folder (a lease's cloned disk) or a docker volume name (the install, see `prepare`).
+fn run_args(name: &str, storage: &str, share: &Path, oem: Option<&Path>, cpus: usize, mem: u64, image: &str) -> Vec<String> {
     let mut a: Vec<String> = strs(&["run", "-d", "--name", name, "--device", "/dev/kvm", "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN", "--stop-timeout", "120"]);
     a.extend(["--label".into(), "app.philium.vm=1".into()]);
     a.extend(["-p".into(), format!("127.0.0.1::{RUNNER_PORT}")]);
-    a.extend(["-v".into(), format!("{}:/storage", storage.display()), "-v".into(), format!("{}:/shared", share.display())]);
-    // dockur unpacks read-only driver folders into /storage/tmp and deletes them as root. Over
-    // virtiofs the Mac enforces the permissions and that delete fails (exit 84), so its scratch
-    // space is a container volume on colima's disk instead, removed with the container.
-    a.extend(["--mount".into(), "type=volume,dst=/storage/tmp".into()]);
+    a.extend(["-v".into(), format!("{storage}:/storage"), "-v".into(), format!("{}:/shared", share.display())]);
     if let Some(o) = oem {
         a.extend(["-v".into(), format!("{}:/oem:ro", o.display())]);
     }
@@ -409,7 +417,11 @@ async fn prepare(ctx: &Arc<Ctx>, base: &Value, want: &str) -> Result<(), String>
         set_phase(Some("getting the Windows installer image".into()));
         docker(ctx, &sock, &strs(&["pull", &reference]), Duration::from_secs(3600)).await?;
         set_phase(Some("downloading and installing Windows".into()));
-        docker(ctx, &sock, &run_args(&prep, &storage, &share, Some(&oem), cpus, mem, &reference), Duration::from_secs(120)).await?;
+        // The install runs on a docker volume inside colima, not the Mac folder: dockur unpacks
+        // read-only driver trees into /storage/tmp and deletes them as root, which the Mac
+        // refuses over virtiofs (exit 84). Only the finished disk is copied out below.
+        docker(ctx, &sock, &strs(&["volume", "create", "--label", "app.philium.vm=1", &prep]), Duration::from_secs(60)).await?;
+        docker(ctx, &sock, &run_args(&prep, &prep, &share, Some(&oem), cpus, mem, &reference), Duration::from_secs(120)).await?;
         let end = std::time::Instant::now() + Duration::from_secs(4 * 3600);
         loop {
             if share.join("PHILIUM_SETUP_OK").is_file() {
@@ -437,12 +449,15 @@ async fn prepare(ctx: &Arc<Ctx>, base: &Value, want: &str) -> Result<(), String>
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
         let _ = docker(ctx, &sock, &strs(&["stop", "-t", "120", &prep]), Duration::from_secs(200)).await;
-        docker(ctx, &sock, &strs(&["rm", "-f", "-v", &prep]), Duration::from_secs(60)).await?;
-        // The installer media is not needed to boot an installed disk.
-        for e in std::fs::read_dir(&storage).map_err(|e| e.to_string())?.flatten() {
-            if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("iso")) {
-                let _ = std::fs::remove_file(e.path());
-            }
+        docker(ctx, &sock, &strs(&["rm", "-f", &prep]), Duration::from_secs(60)).await?;
+        // The installed disk and firmware state, without installer media or dockur's scratch.
+        set_phase(Some("copying the installed disk".into()));
+        let copy = "cd /src && for f in * .[!.]*; do case \"$f\" in '*'|'.[!.]*'|tmp|*.iso|*.ISO) ;; *) cp -a --sparse=always \"$f\" /dst/ || exit 1 ;; esac; done";
+        docker(ctx, &sock, &["run".into(), "--rm".into(), "--label".into(), "app.philium.vm=1".into(), "-v".into(), format!("{prep}:/src:ro"), "-v".into(), format!("{}:/dst", storage.display()),
+            "--entrypoint".into(), "sh".into(), reference.clone(), "-c".into(), copy.into()], Duration::from_secs(3600)).await?;
+        docker(ctx, &sock, &strs(&["volume", "rm", "-f", &prep]), Duration::from_secs(300)).await?;
+        if !std::fs::read_dir(&storage).map_err(|e| e.to_string())?.flatten().any(|e| e.file_name().to_string_lossy() == "windows.boot") {
+            return Err("the installed Windows disk is missing its boot marker after copying".into());
         }
         let _ = remove_tree(&oem);
         for e in std::fs::read_dir(&share).map_err(|e| e.to_string())?.flatten() {
@@ -535,7 +550,7 @@ async fn start_lease_vm(ctx: &Arc<Ctx>, name: &str, golden: &str, image: &str, c
     std::fs::write(share.join("runner.mjs"), RUNNER_JS).map_err(|e| e.to_string())?;
     std::fs::write(share.join("runner.json"), cfg.to_string()).map_err(|e| e.to_string())?;
     let sock = colima_up(ctx).await?;
-    docker(ctx, &sock, &run_args(name, &dir.join("storage"), &share, None, cpus, mem, image), Duration::from_secs(300)).await?;
+    docker(ctx, &sock, &run_args(name, &dir.join("storage").to_string_lossy(), &share, None, cpus, mem, image), Duration::from_secs(300)).await?;
     let port = docker(ctx, &sock, &strs(&["port", name, &format!("{RUNNER_PORT}/tcp")]), Duration::from_secs(30)).await?;
     let port: u16 = port.lines().next().and_then(|l| l.rsplit(':').next()).and_then(|p| p.trim().parse().ok()).ok_or_else(|| format!("no published runner port: {port}"))?;
     let base_url = format!("http://127.0.0.1:{port}");
@@ -588,7 +603,10 @@ pub async fn destroy(ctx: &Arc<Ctx>, name: &str) -> Result<Value, String> {
     if row["kind"] != "golden" {
         // The container exists only while colima runs; a stopped colima means it is already gone.
         if let Some(sock) = colima_socket(ctx).await {
-            let r = docker(ctx, &sock, &strs(&["rm", "-f", "-v", name]), Duration::from_secs(180)).await;
+            let r = docker(ctx, &sock, &strs(&["rm", "-f", name]), Duration::from_secs(180)).await;
+            if row["kind"] == "prep" {
+                let _ = docker(ctx, &sock, &strs(&["volume", "rm", "-f", name]), Duration::from_secs(300)).await;
+            }
             if let Err(e) = r {
                 if !e.contains("No such container") {
                     ctx.db.exec("UPDATE native_vms SET detail=?2 WHERE name=?1", params![name, e])?;
@@ -678,12 +696,11 @@ mod tests {
 
     #[test]
     fn containers_get_kvm_a_private_port_and_only_their_own_folders() {
-        let a = run_args("phl-wvm-x", Path::new("/r/phl-wvm-x/storage"), Path::new("/r/phl-wvm-x/share"), None, 3, 4096, "img@sha256:1");
+        let a = run_args("phl-wvm-x", "/r/phl-wvm-x/storage", Path::new("/r/phl-wvm-x/share"), None, 3, 4096, "img@sha256:1");
         let s = a.join(" ");
         assert!(s.contains("--device /dev/kvm") && s.contains("--cap-add NET_ADMIN"), "{s}");
         assert!(s.contains(&format!("127.0.0.1::{RUNNER_PORT}")), "the runner is published on loopback only: {s}");
         assert!(s.contains("/r/phl-wvm-x/storage:/storage") && !s.contains("/oem"), "{s}");
-        assert!(s.contains("type=volume,dst=/storage/tmp"), "dockur scratch stays off the Mac share: {s}");
         assert!(s.contains("RAM_SIZE=4096M") && s.ends_with("img@sha256:1"), "{s}");
     }
 
