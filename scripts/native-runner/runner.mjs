@@ -228,8 +228,13 @@ function spawnTracked(argv, { cwd, env, detached = true }) {
 
 // ---------------------------------------------------------------- powershell / jxa
 
+// `-Command -` feeds stdin line by line, so multi-line blocks silently produce nothing
+// and exit 0. Read the whole script first and run it as one script block instead.
+const PS_BOOT = '[Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8; '
+  + '& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))';
+
 function runPs(script, params, timeoutMs = 60000) {
-  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'], {
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_BOOT], {
     input: script, env: { ...process.env, PHX_ARGS: JSON.stringify(params || {}) }, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 256 * 1024 * 1024,
   });
   return r;
@@ -884,10 +889,10 @@ class Runner {
     }
     const child = IS_MAC
       ? spawn(macApplet, [], { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
-      : spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-Command', '-'], { env, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: false });
+      : spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-Command', PS_BOOT], { env, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: false });
     let stderr = '';
     child.stderr.on('data', (b) => { stderr += b; });
-    if (!IS_MAC) child.stdin.end(PS_PRELUDE.replace(/^\$A = .*$/m, '$A = $env:PHX_ARGS | ConvertFrom-Json') + PS.probe);
+    if (!IS_MAC) child.stdin.end(PS_PRELUDE + PS.probe);
     const probeProc = { id: `probe-${Date.now()}`, pid: child.pid, extraPids: [], running: true, out: new Capped(), err: new Capped(), done: new Promise((r) => child.on('close', r)) };
     L.procs.set(probeProc.id, probeProc);
     try {

@@ -958,6 +958,14 @@ mod tests {
     }
 
     #[test]
+    fn runner_never_pipes_powershell_scripts_through_command_dash() {
+        // `powershell -Command -` runs stdin line by line: multi-line GUI scripts silently
+        // printed nothing, so the Windows readiness probe never saw its window.
+        assert!(!RUNNER_JS.contains("'-Command', '-'"), "runner.mjs must run stdin as one script block (PS_BOOT)");
+        assert!(RUNNER_JS.contains("[ScriptBlock]::Create([Console]::In.ReadToEnd())"));
+    }
+
+    #[test]
     fn sizes_windows_vms_from_the_host() {
         assert_eq!(win_size(16384, 10), (3, 4096, 4096 + GUEST_OVERHEAD_MB));
     }
