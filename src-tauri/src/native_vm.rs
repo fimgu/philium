@@ -46,8 +46,17 @@ const BASE_RECHECK_MS: i64 = 24 * 3600 * 1000;
 static PREPARING: Mutex<Option<String>> = Mutex::new(None);
 static PREP_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
-pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
+pub(crate) fn init_schema(ctx: &Ctx) -> Result<(), String> {
     ctx.db.with(|c| c.execute_batch(SCHEMA))?;
+    // Windows VMs (`native_win`) share the table; mem_mb is what a running VM takes from the host.
+    for sql in ["ALTER TABLE native_vms ADD COLUMN os TEXT NOT NULL DEFAULT 'macos'", "ALTER TABLE native_vms ADD COLUMN mem_mb INTEGER"] {
+        let _ = ctx.db.with(|c| c.execute_batch(sql));
+    }
+    Ok(())
+}
+
+pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
+    init_schema(ctx)?;
     // VMs left by a crash or a quit: anything not backing an active lease goes.
     let c = ctx.clone();
     let started = now();
@@ -102,7 +111,7 @@ async fn tart_run(args: &[&str], input: Option<&[u8]>, timeout: Duration) -> Res
 }
 
 /// Host size, so VMs fit next to everything else on this machine.
-fn host_mem_mb() -> u64 {
+pub(crate) fn host_mem_mb() -> u64 {
     std::process::Command::new("sysctl")
         .args(["-n", "hw.memsize"])
         .output()
@@ -170,7 +179,7 @@ fn host_major() -> u32 {
         .unwrap_or(0)
 }
 
-fn http() -> Result<reqwest::Client, String> {
+pub(crate) fn http() -> Result<reqwest::Client, String> {
     reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("philium").build().map_err(|e| e.to_string())
 }
 
@@ -273,7 +282,7 @@ async fn golden(ctx: &Arc<Ctx>) -> Result<String, String> {
     start_prepare(ctx, b, want.clone());
     let older = ctx
         .db
-        .query("SELECT name FROM native_vms WHERE kind='golden' AND state='ready' ORDER BY created DESC", [])?
+        .query("SELECT name FROM native_vms WHERE os='macos' AND kind='golden' AND state='ready' ORDER BY created DESC", [])?
         .into_iter()
         .filter_map(|r| r["name"].as_str().map(str::to_string))
         .find(|n| local.contains(n));
@@ -342,7 +351,7 @@ async fn prepare(ctx: &Arc<Ctx>, base: &Value, want: &str) -> Result<(), String>
     ctx.db.exec("UPDATE native_vms SET name=?2, kind='golden', state='ready' WHERE name=?1", params![prep, want])?;
     // Older goldens: clones are independent copies, so they can go now. Philium names them, so
     // ones this database does not know (another data dir, a test) are found by name too.
-    let mut old: Vec<String> = ctx.db.query("SELECT name FROM native_vms WHERE kind='golden' AND state='ready' AND name!=?1", [want])?
+    let mut old: Vec<String> = ctx.db.query("SELECT name FROM native_vms WHERE os='macos' AND kind='golden' AND state='ready' AND name!=?1", [want])?
         .into_iter().filter_map(|o| o["name"].as_str().map(str::to_string)).collect();
     old.extend(local_vms().await.unwrap_or_default().into_iter().filter(|n| n.starts_with(GOLDEN_PREFIX) && n != want));
     old.sort();
@@ -436,7 +445,7 @@ pub async fn provision(ctx: &Arc<Ctx>, agent: &str, minutes: i64) -> Result<Stri
     // First: while the image is being prepared, say so (the prep VM holds a slot meanwhile).
     let golden = golden(ctx).await?;
     let (cpus, mem, cap) = size(ctx);
-    let busy = ctx.db.query("SELECT name,kind,agent FROM native_vms WHERE state IN ('starting','running') AND kind IN ('lease','prep')", [])?;
+    let busy = ctx.db.query("SELECT name,kind,agent FROM native_vms WHERE os='macos' AND state IN ('starting','running') AND kind IN ('lease','prep')", [])?;
     if busy.len() >= cap {
         if busy.iter().any(|r| r["kind"] == "prep") {
             return Err("Blocked for now: Philium is updating the macOS test VM image, which uses this Mac's VM slot. Call native_lease acquire again in a few minutes.".into());
@@ -445,6 +454,7 @@ pub async fn provision(ctx: &Arc<Ctx>, agent: &str, minutes: i64) -> Result<Stri
         return Err(format!("Busy: all {cap} macOS test VM slot(s) on this Mac are in use{}. Try again when one is released.",
             if who.is_empty() { String::new() } else { format!(" (by {})", who.join(", ")) }));
     }
+    budget_check(ctx, mem)?;
     let name = format!("{VM_PREFIX}{}", &new_id()[..10]);
     record(ctx, &name, "lease", Some(agent), Some(&golden), None)?;
     let res = crate::reaper::register(ctx, Some(agent), "native_vm", &name, json!({"golden": golden}));
@@ -496,6 +506,9 @@ pub async fn destroy(ctx: &Arc<Ctx>, name: &str) -> Result<Value, String> {
     let Some(row) = ctx.db.query("SELECT * FROM native_vms WHERE name=?1", [name])?.pop() else {
         return Err(format!("{name} is not a VM Philium created"));
     };
+    if row["os"].as_str() == Some("windows") {
+        return Box::pin(crate::native_win::destroy(ctx, name)).await;
+    }
     if row["state"].as_str() == Some("destroyed") {
         return Ok(json!({"vm": name, "note": "already deleted"}));
     }
@@ -553,7 +566,7 @@ pub fn destroy_blocking(ctx: &Arc<Ctx>, name: &str) -> Result<(), String> {
 async fn sweep(ctx: &Arc<Ctx>, started: i64) {
     // Only VMs from before this start: one being provisioned right now has no lease yet.
     let Ok(rows) = ctx.db.query(
-        "SELECT v.name FROM native_vms v WHERE v.state!='destroyed' AND v.kind IN ('lease','prep') AND v.created < ?1
+        "SELECT v.name FROM native_vms v WHERE v.os='macos' AND v.state!='destroyed' AND v.kind IN ('lease','prep') AND v.created < ?1
          AND NOT EXISTS(SELECT 1 FROM native_leases l WHERE l.runner=v.runner AND l.state IN ('active','acquiring'))",
         [started],
     ) else { return };
@@ -570,7 +583,7 @@ async fn sweep(ctx: &Arc<Ctx>, started: i64) {
 pub fn status(ctx: &Ctx) -> Value {
     let avail = availability(ctx);
     let (cpus, mem, cap) = size(ctx);
-    let vms = ctx.db.query("SELECT name,kind,agent,state,created FROM native_vms WHERE state!='destroyed' ORDER BY created", []).unwrap_or_default();
+    let vms = ctx.db.query("SELECT name,kind,agent,state,created FROM native_vms WHERE os='macos' AND state!='destroyed' ORDER BY created", []).unwrap_or_default();
     json!({
         "available": avail.is_ok(), "detail": avail.err(),
         "preparing": PREPARING.lock().ok().and_then(|g| g.clone()),
@@ -579,6 +592,28 @@ pub fn status(ctx: &Ctx) -> Value {
         "size": {"cpus": cpus, "memory_mb": mem, "max_running": cap},
         "vms": vms,
     })
+}
+
+/// Memory all of Philium's test VMs (macOS and Windows together) may take: half the host unless
+/// set, so the person's own work and the agents keep the rest.
+pub(crate) fn vm_budget_mb(ctx: &Ctx) -> u64 {
+    ctx.setting("native.vm.memory_mb", "").parse::<u64>().ok().filter(|n| *n > 0).unwrap_or_else(|| host_mem_mb() / 2)
+}
+
+/// Whether one more VM needing `need_mb` fits next to the ones already running.
+pub(crate) fn budget_check(ctx: &Ctx, need_mb: u64) -> Result<(), String> {
+    let (_, mac_mem, _) = size(ctx);
+    let rows = ctx.db.query(
+        "SELECT name,os,agent,COALESCE(mem_mb,?1) AS mem FROM native_vms WHERE state IN ('starting','running') AND kind IN ('lease','prep')",
+        [mac_mem as i64],
+    )?;
+    let used: u64 = rows.iter().filter_map(|r| r["mem"].as_i64()).map(|m| m.max(0) as u64).sum();
+    let budget = vm_budget_mb(ctx);
+    if used + need_mb <= budget {
+        return Ok(());
+    }
+    let what: Vec<String> = rows.iter().map(|r| format!("{} {}", r["os"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""))).collect();
+    Err(format!("Busy: test VMs on this Mac already use {used} of {budget} MB ({}), and this one needs {need_mb} MB. Try again when one is released (the limit is the setting native.vm.memory_mb).", what.join(", ")))
 }
 
 /// Operator: build (or rebuild) the golden image now instead of on the first lease.
@@ -615,6 +650,19 @@ mod tests {
         assert_eq!(vm_size(65536, 16), (5, 8192));
         assert_eq!(vm_capacity(16384, 4096), 1);
         assert_eq!(vm_capacity(65536, 8192), 2);
+    }
+
+    #[test]
+    fn macos_and_windows_vms_share_one_memory_budget() {
+        let ctx = Ctx::test();
+        init_schema(&ctx).unwrap();
+        ctx.db.kv_set("setting.native.vm.memory_mb", "9000").unwrap();
+        assert!(budget_check(&ctx, 5000).is_ok());
+        ctx.db.exec("INSERT INTO native_vms(name,kind,state,created,os,mem_mb) VALUES('phl-wvm-a','lease','running',1,'windows',5000)", []).unwrap();
+        let e = budget_check(&ctx, 4096).unwrap_err();
+        assert!(e.contains("5000 of 9000") && e.contains("windows phl-wvm-a"), "{e}");
+        ctx.db.exec("UPDATE native_vms SET state='destroyed'", []).unwrap();
+        assert!(budget_check(&ctx, 4096).is_ok());
     }
 
     #[test]

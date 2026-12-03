@@ -68,6 +68,7 @@ mod surfaces;
 mod native;
 mod native_fixture;
 mod native_vm;
+mod native_win;
 mod terminals;
 mod workday;
 mod workspace;
@@ -506,7 +507,7 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 24] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 25] = [
                 ("workday", workday::init),
                 ("access", access::init),
                 ("library", library::init),
@@ -531,6 +532,7 @@ fn main() {
                 ("pr_review", pr_review::init),
                 ("native", native::init),
                 ("native_vm", native_vm::init),
+                ("native_win", native_win::init),
                 // Last: check runs Philium quit during continue, with every module ready.
                 ("pipeline", pipeline::app::init),
             ];

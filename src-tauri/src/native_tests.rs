@@ -436,3 +436,53 @@ async fn real_macos_vm_lease_ready_and_release() {
     assert!(!String::from_utf8_lossy(&list.stdout).contains(&vm), "the lease VM is deleted");
     assert!(e.ctx.db.query("SELECT id FROM native_runners WHERE id=?1", [&rid]).unwrap().is_empty(), "its runner is forgotten");
 }
+
+/// Real Windows VM, the same way: the first acquire installs Windows unattended (about an hour),
+/// then a lease gets a fresh clone, proves a window opens and takes input, and is deleted on
+/// release. Opt-in: `PHILIUM_REAL_VM=1 cargo test real_windows_vm -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn real_windows_vm_lease_ready_and_release() {
+    if std::env::var("PHILIUM_REAL_VM").as_deref() != Ok("1") {
+        return;
+    }
+    let e = env().await;
+    crate::native_vm::init_schema(&e.ctx).unwrap();
+    e.ctx.db.kv_set("setting.native.vm.enabled", "true").unwrap();
+    // A stable folder so the one-time install is reused across runs; the space mirrors
+    // "Application Support" in the real data folder.
+    let dir = std::env::var("PHILIUM_REAL_WIN_DIR").expect("set PHILIUM_REAL_WIN_DIR to a folder for the Windows disks");
+    e.ctx.db.kv_set("setting.native.vm.windows_dir", &dir).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(5 * 3600);
+    let l = loop {
+        match tool(&e.ctx, "a1", "native_lease", json!({"action": "acquire", "os": "windows", "timeout_min": 30})).await {
+            Ok(l) => break l,
+            Err(m) if (m.contains("installing") || m.contains("Blocked for now")) && std::time::Instant::now() < end => {
+                eprintln!("waiting: {m}");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Err(m) => panic!("acquire failed: {m}\n{}", crate::native_win::status(&e.ctx)),
+        }
+    };
+    eprintln!("lease: {l}");
+    assert_eq!(l["fresh_vm"], true, "{l}");
+    assert_eq!(l["os"], "win32", "{l}");
+    let lease = l["lease_id"].as_str().unwrap().to_string();
+    let rid = e.ctx.db.query("SELECT runner FROM native_leases WHERE id=?1", [&lease]).unwrap()[0]["runner"].as_str().unwrap().to_string();
+    let vm = crate::native_vm::vm_of_runner(&e.ctx, &rid).expect("lease runs on a Philium VM");
+    let other = tool(&e.ctx, "a2", "native_exec", json!({"argv": ["cmd", "/c", "ver"], "lease_id": lease})).await.unwrap_err();
+    assert!(other.contains("not an active lease of yours"), "{other}");
+    let r = tool(&e.ctx, "a1", "native_lease", json!({"action": "ready"})).await.unwrap();
+    eprintln!("ready: {}", r.to_string().chars().take(400).collect::<String>());
+    assert!(r.to_string().contains("ready=true"), "{}", r.to_string().chars().take(600).collect::<String>());
+    let shot = tool(&e.ctx, "a1", "native_gui", json!({"action": "screenshot"})).await.unwrap();
+    assert!(shot.to_string().len() > 1000, "screenshot is an image");
+    let out = tool(&e.ctx, "a1", "native_exec", json!({"argv": ["cmd", "/c", "ver"]})).await.unwrap();
+    eprintln!("guest Windows: {out}");
+    let rel = tool(&e.ctx, "a1", "native_lease", json!({"action": "release"})).await.unwrap();
+    eprintln!("release: {rel}");
+    assert_eq!(rel["state"], "released", "{rel}");
+    assert_eq!(e.ctx.db.query("SELECT state FROM native_vms WHERE name=?1", [&vm]).unwrap()[0]["state"], "destroyed");
+    assert!(!std::path::Path::new(&dir).join(&vm).exists(), "the lease disk is deleted");
+    assert!(e.ctx.db.query("SELECT id FROM native_runners WHERE id=?1", [&rid]).unwrap().is_empty(), "its runner is forgotten");
+}

@@ -291,6 +291,8 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "vm_status" => Ok(crate::native_vm::status(ctx)),
         "vm_prepare" => crate::native_vm::prepare_now(ctx).await,
+        "win_vm_status" => Ok(crate::native_win::status(ctx)),
+        "win_vm_prepare" => crate::native_win::prepare_now(ctx).await,
         _ => Err(format!("unknown native.{method}")),
     }
 }
@@ -445,10 +447,12 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
         .collect();
     let mut missing = Vec::new();
     let vm = crate::native_vm::status(ctx);
+    let win_vm = crate::native_win::status(ctx);
     for (os, label) in [("darwin", "a macOS runner"), ("win32", "a Windows runner")] {
         let any = runners.iter().any(|r| r["os"].as_str() == Some(os));
-        if os == "darwin" && vm["available"] == true {
-            // Philium makes a fresh macOS VM per lease on this Mac; registered machines are optional.
+        let vms = if os == "darwin" { &vm } else { &win_vm };
+        if vms["available"] == true {
+            // Philium makes a fresh VM per lease on this Mac; registered machines are optional.
         } else if !any {
             missing.push(format!("Register {label}: start `node runner.mjs serve` on it, then add it in Settings → Native testing (docs/NATIVE-E2E.md steps 1-2)"));
         } else if !runners.iter().any(|r| r["os"].as_str() == Some(os) && r["live"]["reachable"] == true) {
@@ -470,7 +474,7 @@ pub async fn status(ctx: &Arc<Ctx>, repo: Option<&str>) -> Result<Value, String>
     }
     let leases = ctx.db.query("SELECT l.id,r.name AS runner,l.agent,l.expires,l.ready FROM native_leases l JOIN native_runners r ON r.id=l.runner WHERE l.state='active'", [])?;
     let fixtures = ctx.db.query("SELECT id,prefix,agent,state FROM native_fixtures WHERE state NOT IN ('destroyed')", [])?;
-    Ok(json!({"runners": runners, "macos_vms": vm, "workspaces": workspaces, "leases": leases, "fixtures": fixtures, "missing": missing, "ready": missing.is_empty()}))
+    Ok(json!({"runners": runners, "macos_vms": vm, "windows_vms": win_vm, "workspaces": workspaces, "leases": leases, "fixtures": fixtures, "missing": missing, "ready": missing.is_empty()}))
 }
 
 // ---------------------------------------------------------------- leases
@@ -511,11 +515,12 @@ async fn acquire(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, a: &Value) -> 
             return Ok(v);
         }
     }
-    // No free registered machine: macOS leases get a fresh VM on this Mac.
-    if want == "darwin" && a["runner"].is_null() {
-        match crate::native_vm::availability(ctx) {
+    // No free registered machine: a fresh VM on this Mac.
+    if a["runner"].is_null() {
+        let avail = if want == "darwin" { crate::native_vm::availability(ctx) } else { crate::native_win::availability(ctx) };
+        match avail {
             Ok(()) => {
-                let rid = crate::native_vm::provision(ctx, agent, minutes).await?;
+                let rid = if want == "darwin" { crate::native_vm::provision(ctx, agent, minutes).await? } else { crate::native_win::provision(ctx, agent, minutes).await? };
                 if let Some(v) = lease_on(ctx, agent, repo, &rid, minutes, &mut errors).await? {
                     return Ok(v);
                 }
@@ -569,7 +574,7 @@ async fn lease_on(ctx: &Arc<Ctx>, agent: &str, repo: Option<&str>, rid: &str, mi
                     params![run_id, agent, repo, rid, lease_id, provenance.to_string(), now()],
                 )?;
                 let vm = crate::native_vm::vm_of_runner(ctx, &rid);
-                step(ctx, &run_id, "lease", &format!("Acquired lease {lease_id} on {}{} for {minutes} min", runner.name, if vm.is_some() { " (a fresh macOS VM, deleted when the lease ends)" } else { "" }), true, None);
+                step(ctx, &run_id, "lease", &format!("Acquired lease {lease_id} on {}{} for {minutes} min", runner.name, if vm.is_some() { " (a fresh VM, deleted when the lease ends)" } else { "" }), true, None);
                 ctx.emit("native:changed", json!({"lease": lease_id}));
                 return Ok(Some(json!({"lease_id": lease_id, "run_id": run_id, "runner": runner.name, "os": info["os"], "arch": info["arch"],
                     "fresh_vm": vm.is_some(), "expires_in_min": minutes, "work": l["work"], "next": "Call native_lease {action:\"ready\"} to prove the GUI session before testing."})));

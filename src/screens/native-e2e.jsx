@@ -6,6 +6,28 @@ import { rpc } from "../lib/rpc.js";
 
 const blankBackend = () => ({ host: "", port: "", admin_user: "", admin_password: "", adaptive_host: "" });
 
+/** Philium's own throwaway test VMs for one OS: in use, preparing, or why not available. */
+function VmRow(p) {
+  const v = () => p.vm || {};
+  return (
+    <>
+      <div class="ws-kv"><span>{p.label} <Show when={p.tag}><code>{p.tag}</code></Show></span>
+        <div class="ws-row">
+          <Badge tone={v().available ? (v().preparing ? "accent" : "secure") : "strict"}>
+            {v().available ? (v().preparing ? p.busy : `${(v().vms || []).filter((x) => x.kind === "lease").length}/${v().size?.max_running} in use`) : "Unavailable"}
+          </Badge>
+          <Show when={v().available && !v().preparing}>
+            <Button size="sm" onClick={() => rpc(p.method).then((r) => toast(r.ready ? "VM image is ready" : r.detail)).then(p.load)}>Prepare image now</Button>
+          </Show>
+        </div>
+      </div>
+      <Show when={v().preparing || v().detail || v().last_error}>
+        <p class="ws-muted small">{v().preparing ? `Now: ${v().preparing}` : v().detail || v().last_error}</p>
+      </Show>
+    </>
+  );
+}
+
 export function NativeE2ESection() {
   const [st, setSt] = createSignal(null);
   const [err, setErr] = createSignal("");
@@ -66,19 +88,8 @@ export function NativeE2ESection() {
         <Show when={st().missing?.length} fallback={<p><Badge tone="secure">Ready</Badge></p>}>
           <ul class="ws-muted"><For each={st().missing}>{(m) => <li>{m}</li>}</For></ul>
         </Show>
-        <div class="ws-kv"><span>macOS test VMs on this Mac <Show when={st().macos_vms?.base}><code>{st().macos_vms.base.release}</code></Show></span>
-          <div class="ws-row">
-            <Badge tone={st().macos_vms?.available ? (st().macos_vms?.preparing ? "accent" : "secure") : "strict"}>
-              {st().macos_vms?.available ? (st().macos_vms?.preparing ? "Preparing image" : `${(st().macos_vms?.vms || []).filter((v) => v.kind === "lease").length}/${st().macos_vms?.size?.max_running} in use`) : "Unavailable"}
-            </Badge>
-            <Show when={st().macos_vms?.available && !st().macos_vms?.preparing}>
-              <Button size="sm" onClick={() => rpc("native.vm_prepare").then((r) => toast(r.ready ? "VM image is ready" : r.detail)).then(load)}>Prepare image now</Button>
-            </Show>
-          </div>
-        </div>
-        <Show when={st().macos_vms?.detail || st().macos_vms?.last_error}>
-          <p class="ws-muted small">{st().macos_vms.detail || st().macos_vms.last_error}</p>
-        </Show>
+        <VmRow label="macOS test VMs on this Mac" vm={st().macos_vms} tag={st().macos_vms?.base?.release} method="native.vm_prepare" busy="Preparing image" load={load} />
+        <VmRow label="Windows test VMs on this Mac" vm={st().windows_vms} method="native.win_vm_prepare" busy="Installing Windows" load={load} />
         <For each={st().runners}>
           {(r) => (
             <div class="ws-kv"><span>{r.name} <code>{r.os}/{r.arch}</code></span>
