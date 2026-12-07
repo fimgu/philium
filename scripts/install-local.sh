@@ -5,7 +5,8 @@
 # LaunchServices registers it, so every local build used to add another "Philium" to Launchpad
 # and "Open With". This script replaces /Applications/Philium.app in place, deletes the build's
 # copy, unregisters every other Philium.app, and keeps Spotlight out of target/.
-# Usage: scripts/install-local.sh [--no-build] [--no-launch]
+# Usage: scripts/install-local.sh [--no-build] [--no-launch] [--keep-running]
+#   --keep-running  swap the bundle without quitting Philium; the next restart runs the new build.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -13,10 +14,12 @@ DEST="/Applications/Philium.app"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 build=1
 launch=1
+quit=1
 for a in "$@"; do
   case "$a" in
     --no-build) build=0 ;;
     --no-launch) launch=0 ;;
+    --keep-running) quit=0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -37,7 +40,7 @@ fi
 [ -d "$BUNDLE" ] || { echo "no build at $BUNDLE" >&2; exit 1; }
 
 # Quit the running app, then force it if it does not exit within 20 seconds.
-if pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
+if [ "$quit" = 1 ] && pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
   osascript -e 'tell application id "app.philium" to quit' >/dev/null 2>&1 || true
   i=0
   while pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1 && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done

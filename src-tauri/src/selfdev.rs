@@ -618,15 +618,20 @@ fn accept(ctx: &Arc<Ctx>, id: &str, approve_security: bool) -> Result<Value, Str
     Ok(json!({ "merged": merge, "previous": prev, "build_terminal": b }))
 }
 
+/// Build and install over /Applications/Philium.app, so there is only ever one Philium. A bare
+/// `tauri build` leaves a second, registered Philium.app under target/ and never updates the
+/// installed one. Philium keeps running; Restart switches to the new build. Only an installed
+/// Philium installs: tests and dev runs keep the plain build.
+const REBUILD_INSTALL: &str = "set -e; scripts/install-local.sh --keep-running --no-launch";
+const REBUILD_ONLY: &str = "set -e; npm install --no-audit --no-fund; npx tauri build --bundles app";
+
+fn rebuild_command(src: &Path) -> &'static str {
+    let installed = std::env::current_exe().is_ok_and(|e| e.starts_with("/Applications/Philium.app"));
+    if installed && src.join("scripts/install-local.sh").is_file() { REBUILD_INSTALL } else { REBUILD_ONLY }
+}
+
 fn rebuild(ctx: &Arc<Ctx>, id: &str, src: &Path) -> Result<String, String> {
-    let t = sh(
-        ctx,
-        "Improve: rebuild Philium",
-        src,
-        "set -e; npm install --no-audit --no-fund; npx tauri build --bundles app",
-        vec![],
-        None,
-    )?;
+    let t = sh(ctx, "Improve: rebuild Philium", src, rebuild_command(src), vec![], None)?;
     set(ctx, id, "build_terminal", &t)?;
     Ok(t)
 }
@@ -752,6 +757,14 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod preview_focused_tests {
     use super::*;
+
+    #[test]
+    fn rebuild_installs_only_from_the_installed_app() {
+        // Test binaries never live in /Applications, so they must not replace the real Philium.
+        let src = std::env::temp_dir();
+        assert_eq!(rebuild_command(&src), REBUILD_ONLY);
+        assert!(REBUILD_INSTALL.contains("--keep-running"));
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {
