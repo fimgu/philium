@@ -110,7 +110,7 @@ fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), St
         })
         .and_then(|r| r["id"].as_str().map(str::to_string))
         .ok_or(format!("{origin} is not a repository in Philium"))?;
-    let mut rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", [&id])?;
+    let mut rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", rusqlite::params![id, pr])?;
     let review = rows.pop().map(|r| {
         let mut v = r;
         for key in ["policy", "coverage", "errors"] {
