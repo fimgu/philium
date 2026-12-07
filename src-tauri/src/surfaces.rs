@@ -163,8 +163,31 @@ case "$sub" in
   test) gate=1
     case "${PHILIUM_GO_TRIMPATH_TESTS:-0}" in
       1) trim=1 ;;
-      # Tests that find files through runtime.Caller need real paths.
-      auto) git -C "${cd_value:-.}" grep -q -F 'runtime.Caller' -- '*_test.go' 2>/dev/null || trim=1 ;;
+      # Tests that find files through runtime.Caller need real paths. Check only the packages
+      # under test, so one such package does not stop every other test sharing the cache.
+      # Anything that is not a plain ./ package (import paths, ../) checks the whole repo.
+      auto) specs=""; whole=0
+        for a in "$@"; do
+          case "$a" in
+            test|-*) ;;
+            *.go) specs="$specs|${a#./}" ;;
+            .) specs="$specs|:(glob)*_test.go" ;;
+            ./...) specs="$specs|:(glob)**/*_test.go" ;;
+            ./*/...) d="${a#./}"; specs="$specs|:(glob)${d%/...}/**/*_test.go" ;;
+            ./../*|./*..*) whole=1 ;;
+            ./*) d="${a#./}"; specs="$specs|:(glob)${d%/}/*_test.go" ;;
+            */*) whole=1 ;;
+          esac
+        done
+        [ -n "$specs" ] || whole=1
+        if [ "$whole" = 1 ]; then
+          git -C "${cd_value:-.}" grep -q -F 'runtime.Caller' -- '*_test.go' 2>/dev/null || trim=1
+        else
+          old_ifs="$IFS"; IFS='|'; set -f
+          # shellcheck disable=SC2086
+          git -C "${cd_value:-.}" grep -q -F 'runtime.Caller' -- ${specs#|} 2>/dev/null || trim=1
+          IFS="$old_ifs"; set +f
+        fi ;;
     esac ;;
   run) gate=1 ;;
 esac
@@ -1546,28 +1569,36 @@ mod tests {
         let mut nested = run(&["build", "./n"], &[("PHILIUM_GO_SLOT", "1")]);
         assert_eq!(nested.wait().unwrap().code(), Some(3));
         // With the compile gate: builds and tests get -toolexec instead of a whole-build slot,
-        // and tests are trimmed only when no test file uses runtime.Caller.
+        // and tests are trimmed only when the packages under test do not use runtime.Caller.
         std::fs::write(&log, "").unwrap();
         let gate = format!("-toolexec=\"{}\"", shim_bin_dir(&ctx).join("philium-compile-gate").display());
         let repo = ctx.data_dir.join("gate-repo");
-        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(repo.join("caller")).unwrap();
+        std::fs::create_dir_all(repo.join("plain")).unwrap();
         let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success());
         git(&["init", "-q"]);
-        std::fs::write(repo.join("a_test.go"), "package a\n").unwrap();
+        std::fs::write(repo.join("plain/a_test.go"), "package a\n").unwrap();
+        std::fs::write(repo.join("caller/a_test.go"), "package a\nvar _, f, _, _ = runtime.Caller(0)\n").unwrap();
         git(&["add", "."]);
         let on = [("PHILIUM_COMPILE_SLOTS", "2"), ("PHILIUM_GO_TRIMPATH", "1"), ("PHILIUM_GO_TRIMPATH_TESTS", "auto")];
         let r = repo.to_str().unwrap();
-        assert_eq!(run(&["-C", r, "test", "./plain"], &on).wait().unwrap().code(), Some(3));
-        std::fs::write(repo.join("a_test.go"), "package a\nvar _, f, _, _ = runtime.Caller(0)\n").unwrap();
+        // One package using runtime.Caller must not stop the rest of the repo sharing the cache.
+        assert_eq!(run(&["-C", r, "test", "-mod=vendor", "-run", "^TestX$", "./plain"], &on).wait().unwrap().code(), Some(3));
         assert_eq!(run(&["-C", r, "test", "./caller"], &on).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["-C", r, "test", "./plain", "./caller/"], &on).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["-C", r, "test", "./..."], &on).wait().unwrap().code(), Some(3));
+        assert_eq!(run(&["-C", r, "test", "example.com/m/plain"], &on).wait().unwrap().code(), Some(3));
         let a = run(&["build", "./g1"], &on);
         let b = run(&["build", "./g2"], &on);
         for mut ch in [a, b] {
             ch.wait().unwrap();
         }
         let text = std::fs::read_to_string(&log).unwrap();
-        assert!(text.contains(&format!("start -C {r} test -trimpath {gate} ./plain\n")), "{text}");
+        assert!(text.contains(&format!("start -C {r} test -trimpath {gate} -mod=vendor -run ^TestX$ ./plain\n")), "{text}");
         assert!(text.contains(&format!("start -C {r} test {gate} ./caller\n")), "{text}");
+        assert!(text.contains(&format!("start -C {r} test {gate} ./plain ./caller/\n")), "{text}");
+        assert!(text.contains(&format!("start -C {r} test {gate} ./...\n")), "{text}");
+        assert!(text.contains(&format!("start -C {r} test {gate} example.com/m/plain\n")), "{text}");
         assert!(text.contains(&format!("start build -trimpath {gate} ./g1")), "{text}");
         // No whole-build queue: the two builds overlap.
         let order: Vec<&str> = text.lines().filter(|l| l.contains("./g")).map(|l| l.split(' ').next().unwrap()).collect();
