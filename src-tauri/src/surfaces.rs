@@ -284,6 +284,16 @@ pub fn build_slots(ctx: &Ctx) -> usize {
     ctx.setting("build.slots", "").trim().parse::<usize>().ok().filter(|n| (1..=64).contains(n)).unwrap_or(fallback)
 }
 
+/// Keep a folder out of Spotlight's index. A `.metadata_never_index` file in the folder stops
+/// Spotlight from indexing everything under it, which for a build cache saves a whole core.
+pub fn hide_from_spotlight(dir: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(".metadata_never_index"), b"");
+}
+
 /// Write executable `open` and `xdg-open` zero-interference shims into `<data_dir>/bin`.
 const GH_SHIM: &str = r#"#!/bin/sh
 # Philium gh shim: uses the repository's configured GitHub account (PHILIUM_GH_USER)

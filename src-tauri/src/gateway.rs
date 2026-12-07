@@ -284,6 +284,16 @@ impl Gateway {
         }
     }
 
+    /// A provider answered 429 (its quota ran out, not one busy request). Remember it as limited
+    /// so routing moves helpers to another provider instead of retrying against it for minutes.
+    pub fn note_limit(&self, provider: &str) {
+        let mut q = self.quotas.lk();
+        let e = q.entry(provider.to_string()).or_default();
+        e.windows.clear();
+        e.windows.push(quota::Window { label: "limit".into(), used_percent: 100.0, resets_at: None });
+        e.observed_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    }
+
     /// Live usage per provider, as last reported by each provider itself.
     pub fn quotas(&self) -> HashMap<String, quota::Usage> {
         self.quotas.lk().clone()
@@ -923,6 +933,11 @@ async fn proxy(
                 r.summary.error = Some(w.clone());
             }
         });
+        // The provider's quota ran out (not one busy request). Remember it, so routing moves
+        // helpers to another provider instead of retrying against it.
+        if status.as_u16() == 429 {
+            gw.note_limit(&provider);
+        }
         let mut fin = Finalizer {
             gw: gw.clone(),
             id,

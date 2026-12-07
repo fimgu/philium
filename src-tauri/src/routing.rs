@@ -383,8 +383,15 @@ pub fn helper_model_ok(ctx: &Ctx, repo: Option<&str>, parent: &str, model: &str)
 }
 
 /// Pure: may a helper switch now, given when it last switched?
+/// A provider that is at its limit does not count against the cooldown: the helper has to be
+/// able to move off it again when the next provider also runs out.
 pub fn may_switch(last_ms: Option<i64>, now_ms: i64) -> bool {
     last_ms.is_none_or(|t| now_ms - t >= SWITCH_COOLDOWN_MS)
+}
+
+/// Pure: may a helper switch now, when its provider is at its limit?
+pub fn may_switch_limited(last_ms: Option<i64>, now_ms: i64, provider_limited: bool) -> bool {
+    provider_limited || may_switch(last_ms, now_ms)
 }
 
 /// Pick a replacement for a routed helper whose provider hit a limit. None: stay put.
@@ -398,13 +405,14 @@ pub fn switch_target(ctx: &Ctx, helper: &Value, parent: &Value, limited: &str, n
         return None;
     }
     let last = ctx.db.kv_get(&format!("routing.switched.{id}")).and_then(|v| v.parse().ok());
-    if !may_switch(last, now_ms) {
+    let u = usage(ctx);
+    let provider_limited = u.get(limited).is_some_and(|x| x.limit_reached);
+    if !may_switch_limited(last, now_ms, provider_limited) {
         return None;
     }
     let job = Job::infer(ctx.db.kv_get(&format!("agent.job.{id}")).as_deref(), helper["role"].as_str()).unwrap_or(Job::Code);
     let (cfg, _) = load(ctx, helper["repo_id"].as_str());
     let provs = providers(ctx);
-    let u = usage(ctx);
     let r = choose(cfg.as_ref(), parent["model_ref"].as_str()?, false, job, None, &provs, &u, &[limited.to_string()]).ok()?;
     // Never "switch" onto the same model, the limited provider or another one at its limit.
     let to = pid(&r.model_ref);
@@ -628,6 +636,10 @@ mod tests {
         assert!(may_switch(None, 0));
         assert!(!may_switch(Some(1_000), 1_000 + SWITCH_COOLDOWN_MS - 1));
         assert!(may_switch(Some(1_000), 1_000 + SWITCH_COOLDOWN_MS));
+        // A provider at its limit must not hold the helper for the whole cooldown: the next
+        // provider running out too would leave the helper stuck retrying.
+        assert!(may_switch_limited(Some(1_000), 1_000 + 1, true));
+        assert!(!may_switch_limited(Some(1_000), 1_000 + 1, false));
     }
 
     #[test]

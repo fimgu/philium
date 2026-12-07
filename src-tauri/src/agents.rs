@@ -807,6 +807,16 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
             env.push(("PHILIUM_GO_TRIMPATH_TESTS".into(), "auto".into()));
         }
     }
+    // The Go build cache lives in Philium's data folder, not the home folder: the home one grows
+    // to tens of gigabytes and Spotlight indexes every file in it, which costs a core. It is also
+    // one shared cache for all agents of all repos, so they reuse each other's compiled packages.
+    if !strict {
+        let go_cache = ctx.data_dir.join("go-build");
+        if std::fs::create_dir_all(&go_cache).is_ok() {
+            crate::surfaces::hide_from_spotlight(&go_cache);
+            env.push(("GOCACHE".into(), go_cache.to_string_lossy().into()));
+        }
+    }
     // Agent worktrees of one repo share a target dir so each new worktree does not compile cold.
     // Strict agents cannot reach Philium's data folder and must not share build output with
     // trusted agents, so theirs stays in their private home.
