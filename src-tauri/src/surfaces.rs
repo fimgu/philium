@@ -240,9 +240,19 @@ done
 exec /usr/bin/lockf -s -k "$dir/compile-$(( start + 1 ))" "$@"
 "#;
 
-/// Machine-wide compiler processes for all agents together: one per core.
+/// Machine-wide compiler processes for all agents together. Bounded by cores and by memory:
+/// one Go compile of a large package can take over 3 GB, so one per core swaps a 16 GB laptop.
 pub fn compile_slots() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    compile_slots_for(cores, crate::native_vm::host_mem_mb())
+}
+
+/// Memory budgeted per heavy compiler process. All compiles together may use half of RAM.
+const COMPILE_MB_PER_SLOT: u64 = 3584;
+
+pub(crate) fn compile_slots_for(cores: usize, host_mb: u64) -> usize {
+    let by_mem = (host_mb / 2 / COMPILE_MB_PER_SLOT) as usize;
+    cores.min(by_mem).max(1)
 }
 
 /// Per-profile build slots. Start conservatively: one Go invocation can use all cores.
@@ -1464,6 +1474,15 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compile_slots_fit_in_memory() {
+        // 16 GB laptop with 10 cores: two 3.5 GB compiles, not ten.
+        assert_eq!(compile_slots_for(10, 16384), 2);
+        assert_eq!(compile_slots_for(16, 131072), 16);
+        assert_eq!(compile_slots_for(8, 4096), 1);
+        assert_eq!(compile_slots_for(1, 65536), 1);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
