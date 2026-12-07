@@ -49,6 +49,7 @@ mod notify;
 mod oauth;
 mod skills;
 mod pipeline;
+mod review_cli;
 mod providers;
 mod reaper;
 mod routing;
@@ -356,7 +357,7 @@ async fn app_call(app: &App, m: &str, args: Value) -> Result<Value, String> {
     }
 }
 
-fn philium_root() -> std::path::PathBuf {
+pub fn philium_root() -> std::path::PathBuf {
     if let Ok(r) = std::env::var("PHILIUM_ROOT") {
         return r.into();
     }
@@ -401,6 +402,10 @@ fn main() {
     raise_fd_limit();
     // `philium run|replay|simulate|land|enroll`: the pipeline, without the window.
     if let Some(code) = pipeline::cli::dispatch() {
+        std::process::exit(code);
+    }
+    // `philium review status|restart`: drive a PR review from a terminal.
+    if let Some(code) = review_cli::dispatch() {
         std::process::exit(code);
     }
     if std::env::args().nth(1).as_deref()==Some("--observe-sql-contract") {std::process::exit(if release_sql::worker().is_some(){0}else{2});}
