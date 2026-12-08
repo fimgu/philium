@@ -374,8 +374,11 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     let state = if store::count_state(&ctx.db, "running")? < 2 { "running" } else { "queued" };
     // The policy comes from the base commit, so make sure the checkout has it first. A fetch
     // failure leaves the base unreadable, which load_policy treats as invalid (observe).
+    let prev_head = prev.as_ref().map(|p| p.head.clone()).filter(|h| !h.is_empty() && *h != head);
+    let mut shas = vec![head.as_str(), base.as_str()];
+    shas.extend(prev_head.as_deref());
     if let Ok(dir) = repo_path(ctx, repo) {
-        if let Err(e) = crate::github::ensure_commits(&dir, &origin, pr, &[&head, &base]).await {
+        if let Err(e) = crate::github::ensure_commits(&dir, &origin, pr, &shas).await {
             ctx.log_event("pr_review_fetch_failed", None, &json!({ "origin": origin, "pr": pr, "error": e }));
         }
     }
@@ -408,13 +411,21 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     for it in checklist_items(&snapshot, &notes).into_iter().chain(policy_items(&r.policy, touches_policy)) {
         store::insert_item(&ctx.db, &r.id, &it)?;
     }
-    // Rerun: carry risk items and remember each item's previous status/evidence.
+    // Rerun: carry risk items, remember each item's previous status/evidence, and carry
+    // forward results the new head did not touch so only the changed checks run again.
     if let Some(p) = &prev {
+        let touched = match (&prev_head, repo_path(ctx, repo)) {
+            (Some(from), Ok(dir)) => git(&dir, &["-c", "core.quotepath=off", "diff", "--name-only", "-z", from, &r.head]).await.ok().map(|o| o.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>()),
+            _ => None,
+        };
         for old in items_of(ctx, &p.id)? {
             if old.kind == "risk" {
-                store::insert_item(&ctx.db, &r.id, &Item { key: old.key.clone(), kind: "risk".into(), title: old.title.clone(), detail: old.detail.clone(), required: true, status: "open".into(), ..Default::default() })?;
+                store::insert_item(&ctx.db, &r.id, &Item { key: old.key.clone(), kind: "risk".into(), title: old.title.clone(), detail: old.detail.clone(), path: old.path.clone(), line: old.line, required: true, status: "open".into(), ..Default::default() })?;
             }
             store::set_prev(&ctx.db, &r.id, &old.key, &old.status, old.evidence.as_deref())?;
+            if touched.as_deref().is_some_and(|t| carries(&old, t)) {
+                store::carry(&ctx.db, &r.id, &old, old.carried.as_deref().unwrap_or(&p.head))?;
+            }
         }
     }
     if state == "running" {
@@ -422,6 +433,22 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     }
     changed(ctx, &r);
     row(ctx, &r.id)
+}
+
+/// Whether an earlier head's result still holds on the new head, given the files that changed
+/// between the two heads. Only a settled, verified-or-unneeded result carries. CI and claims
+/// always rerun; an item tied to a file carries when that file did not change; anything else
+/// carries only when nothing changed at all (a rebase onto the same tree).
+fn carries(old: &Item, touched: &[String]) -> bool {
+    let settled = ["pass", "fail", "addressed", "not_addressed", "outdated", "not_applicable"].contains(&old.status.as_str());
+    if !settled || !["none", "confirmed"].contains(&old.verify.as_str()) || old.key == "budget" {
+        return false;
+    }
+    match (old.kind.as_str(), old.path.as_deref()) {
+        ("ci" | "claim", _) => false,
+        (_, Some(path)) => !touched.iter().any(|f| f == path),
+        _ => touched.is_empty(),
+    }
 }
 
 /// End a review that is still live or waiting to be published (`to` is superseded, or stopped
@@ -464,7 +491,7 @@ fn brief(review: &Review, base: &str, head: &str, origin: &str, pr: i64, size: &
          5. Every item you or a helper records needs independent verification: spawn a separate verifier agent (never the one who recorded it, `job: \"verify\"`) for each item with `verify: needed`, and have it call `pr_item_verify`. An item with an `escalation` (a disputed or P0/P1 finding) is decided only by a verifier spawned with `job: \"escalate\"`, which runs on a stronger model; use it for nothing else.\n\
          6. When every required item is resolved and every item needing verification has been verified, call `pr_review_submit` once with a short summary. Do not post or comment yourself; Philium handles GitHub.\n\n\
          Spawn agents with `agent_spawn` and no hardcoded model id; let Philium choose the model.{}",
-        if review.prev.as_deref().is_some_and(|p| !p.is_empty()) { " This is a rerun after the head moved: items carry their previous status/evidence as prev_status/prev_evidence; re-verify quickly where unchanged." } else { "" }
+        if review.prev.as_deref().is_some_and(|p| !p.is_empty()) { " This is a rerun after the head moved: items carry their previous status/evidence as prev_status/prev_evidence. Items with `carried` set were untouched by the change and keep their result: do not redo them. Re-verify the rest quickly where unchanged." } else { "" }
     )
 }
 
@@ -797,8 +824,9 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
     post_review(ctx, &r, &items, &v, summary, &mode, &login, &current_head, State::Running).await
 }
 
-/// Before posting: the account still matches and the head has not moved. A moved head
-/// supersedes this review and starts a fresh one, returned as `Ok(Err(new))`.
+/// Before posting: the account still matches and the head has not moved. A moved head goes
+/// through the rerun setting: with `auto` this review is superseded by a fresh one, returned
+/// as `Ok(Err(new))`; with `ask` the review waits for the person and this returns an error.
 async fn current_head(ctx: &Arc<Ctx>, r: &Review) -> Result<Result<(String, String), Review>, String> {
     let login = r.github_login.clone().ok_or("Restart this review to bind it to the repository's GitHub account.")?;
     let snapshot = pr_github::snapshot(&r.origin, r.pr).await?;
@@ -807,8 +835,14 @@ async fn current_head(ctx: &Arc<Ctx>, r: &Review) -> Result<Result<(String, Stri
     }
     let head = snapshot["head"].as_str().unwrap_or("").to_string();
     if head != r.head {
-        rs::apply(&ctx.db, &r.id, None, State::Superseded, Change::default())?;
-        return Ok(Err(Box::pin(start_review(ctx, &r.repo, r.pr, r.auto)).await?));
+        if let Some(new) = Box::pin(head_moved(ctx, r, &head)).await? {
+            return Ok(Err(new));
+        }
+        // Ask: a running review stops here and waits for the person to rerun or post anyway.
+        if rs::apply(&ctx.db, &r.id, Some(&[State::Running]), State::NeedsYou, Change::default()).is_ok() {
+            changed(ctx, r);
+        }
+        return Err(format!("The pull request moved to a new head ({}). The review waits for the person to rerun it. You are done.", &head[..head.len().min(8)]));
     }
     Ok(Ok((login, head)))
 }
@@ -1012,7 +1046,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "settings_get" => {
-            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1")});
+            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx)});
             if let Some(repo) = a["repo_id"].as_str() {
                 out["mode"] = json!(ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty()));
             }
@@ -1022,7 +1056,13 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
             if !a["auto"].is_null() {
                 ctx.db.kv_set("pr_review.auto", if a["auto"].as_bool().unwrap_or(false) { "1" } else { "0" })?;
             }
-            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1")});
+            if let Some(rerun) = a["rerun"].as_str() {
+                if !["ask", "auto"].contains(&rerun) {
+                    return Err("rerun is ask or auto".into());
+                }
+                ctx.db.kv_set("pr_review.rerun", rerun)?;
+            }
+            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx)});
             if let (Some(repo), Some(_)) = (a["repo_id"].as_str(), a.get("mode")) {
                 // null or "" clears the override (back to the file's mode).
                 let mode = a["mode"].as_str().unwrap_or("");
@@ -1046,6 +1086,25 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         }
         _ => Err(format!("unknown pr_review.{m}")),
     }
+}
+
+/// What happens when a reviewed pull request gets a new head: `ask` (the default) marks the
+/// review and waits for the person, `auto` reruns at once. Either way a rerun carries forward
+/// results the change did not touch.
+fn rerun_setting(ctx: &Ctx) -> &'static str {
+    if ctx.db.kv_get("pr_review.rerun").as_deref() == Some("auto") { "auto" } else { "ask" }
+}
+
+/// The pull request moved to `head`: rerun now, or mark the review and tell the person.
+async fn head_moved(ctx: &Arc<Ctx>, r: &Review, head: &str) -> Result<Option<Review>, String> {
+    if rerun_setting(ctx) == "auto" {
+        return Ok(Some(start_review(ctx, &r.repo, r.pr, r.auto).await?));
+    }
+    if store::set_new_head(&ctx.db, &r.id, head)? {
+        changed(ctx, r);
+        crate::attention::announce(ctx);
+    }
+    Ok(None)
 }
 
 /// Watcher: auto-start reviews for PRs with review requested, rerun reviews whose head moved,
@@ -1072,12 +1131,12 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
                 }
             }
         }
-        for (pr, old_head) in rerun_candidates(ctx, id, &login)? {
-            if let Ok(snapshot) = pr_github::snapshot(&origin, pr).await {
+        for r in rerun_candidates(ctx, id, &login)? {
+            if let Ok(snapshot) = pr_github::snapshot(&origin, r.pr).await {
                 if let Some(head) = snapshot["head"].as_str() {
-                    if head != old_head {
-                        if let Err(e) = start_review(ctx, id, pr, auto).await {
-                            ctx.log_event("pr_review_rerun_failed", None, &json!({ "repo": id, "pr": pr, "error": e }));
+                    if head != r.head {
+                        if let Err(e) = head_moved(ctx, &r, head).await {
+                            ctx.log_event("pr_review_rerun_failed", None, &json!({ "repo": id, "pr": r.pr, "error": e }));
                         }
                     }
                 }
@@ -1109,9 +1168,9 @@ fn auto_start_wanted(ctx: &Ctx, repo: &str, pr: i64, login: &str) -> Result<bool
 
 /// The latest review per PR that should rerun when the head moves, with the head it reviewed.
 /// See [`store::follow_candidates`].
-fn rerun_candidates(ctx: &Ctx, repo: &str, login: &str) -> Result<Vec<(i64, String)>, String> {
+fn rerun_candidates(ctx: &Ctx, repo: &str, login: &str) -> Result<Vec<Review>, String> {
     let mut seen = std::collections::HashSet::new();
-    Ok(store::follow_candidates(&ctx.db, repo, login)?.into_iter().filter(|r| seen.insert(r.pr)).map(|r| (r.pr, r.head)).collect())
+    Ok(store::follow_candidates(&ctx.db, repo, login)?.into_iter().filter(|r| seen.insert(r.pr)).collect())
 }
 
 /// How many reviews need the person: state `needs_you`.
@@ -1727,7 +1786,8 @@ mod tests {
         ctx.db.exec("INSERT INTO pr_items(id,review,key,kind,title,updated) VALUES('i','capped','budget','note','Token budget 1 reached at 2',10)", []).unwrap();
         // PR 3: a normal posted review still follows the head.
         review_at(&ctx, "live", 3, "h7", "posted", 10);
-        assert_eq!(rerun_candidates(&ctx, "r1", "me").unwrap(), vec![(3, "h7".to_string())]);
+        let got: Vec<(i64, String)> = rerun_candidates(&ctx, "r1", "me").unwrap().into_iter().map(|r| (r.pr, r.head)).collect();
+        assert_eq!(got, vec![(3, "h7".to_string())]);
     }
 
     #[tokio::test]
@@ -1778,6 +1838,34 @@ mod tests {
         ctx.db.exec("DELETE FROM agents WHERE id='h1'", []).unwrap();
         enforce_budget(&ctx, "rv").unwrap();
         assert_eq!(row(&ctx, "rv").unwrap().tokens_used, 500, "a removed helper's tokens still count");
+    }
+
+    #[test]
+    fn rerun_carries_only_settled_results_the_change_did_not_touch() {
+        let it = |kind: &str, status: &str, verify: &str, path: Option<&str>| Item { key: "k".into(), kind: kind.into(), status: status.into(), verify: verify.into(), path: path.map(str::to_string), ..Default::default() };
+        let touched = vec!["src/a.rs".to_string()];
+        assert!(carries(&it("thread", "addressed", "none", Some("src/b.rs")), &touched));
+        assert!(!carries(&it("thread", "addressed", "none", Some("src/a.rs")), &touched), "its file changed");
+        assert!(!carries(&it("risk", "fail", "needed", Some("src/b.rs")), &touched), "unverified");
+        assert!(!carries(&it("risk", "open", "none", Some("src/b.rs")), &touched), "not settled");
+        assert!(!carries(&it("ci", "pass", "none", None), &[]), "CI always reruns");
+        assert!(!carries(&it("comment", "addressed", "none", None), &touched), "no file: only when nothing changed");
+        assert!(carries(&it("comment", "addressed", "none", None), &[]));
+        assert!(carries(&it("risk", "fail", "confirmed", Some("src/b.rs")), &touched));
+    }
+
+    #[tokio::test]
+    async fn new_head_asks_by_default() {
+        let ctx = Ctx::test();
+        policy_fixture(&ctx, "standard", None);
+        assert_eq!(call(&ctx, "settings_get", json!({})).await.unwrap()["rerun"], "ask");
+        let r = row(&ctx, "rv").unwrap();
+        assert!(head_moved(&ctx, &r, "h2").await.unwrap().is_none());
+        assert_eq!(row(&ctx, "rv").unwrap().new_head.as_deref(), Some("h2"));
+        assert_eq!(row(&ctx, "rv").unwrap().state, "running", "nothing reruns or stops by itself");
+        assert!(!store::set_new_head(&ctx.db, "rv", "h2").unwrap(), "announced once");
+        assert!(call(&ctx, "settings_set", json!({"rerun":"always"})).await.is_err());
+        assert_eq!(call(&ctx, "settings_set", json!({"rerun":"auto"})).await.unwrap()["rerun"], "auto");
     }
 
     #[test]

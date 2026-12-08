@@ -15,7 +15,7 @@ import {
   itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
   MODES, modeLabel, levelLabel, parsePolicy, normalisePolicyGet, modeCeiling, modeAllowed,
   effectiveMode, policySourceLabel, budgetLine, formatTokens, wouldPostLabel, humansLine, ownPr,
-  helperRows, totalCost,
+  helperRows, totalCost, carriedLine, newHeadLine,
 } from '../lib/pr-review.js';
 
 function PolicyPanel(props) {
@@ -94,6 +94,7 @@ function ItemRow(props) {
         <Show when={it.evidence}><details><summary>Evidence</summary><p style={{ 'white-space': 'pre-wrap' }}>{it.evidence}</p></details></Show>
         <Show when={verifyLine(it)}><p><small>{verifyLine(it)}</small></p></Show>
         <Show when={escalationLine(it)}><p><small>{escalationLine(it)}</small></p></Show>
+        <Show when={carriedLine(it)}><p><small class="faint">{carriedLine(it)}</small></p></Show>
         <Show when={it.status === 'blocked'}>
           <p class="blocked"><small>Needs you: {it.detail || 'see evidence above'}</small></p>
           <Show when={props.onWaive}>
@@ -250,6 +251,12 @@ function ReviewCard(props) {
           <Button size="sm" variant="ghost" onClick={() => props.onClose?.()}>Close</Button>
         </Show>
       </div>
+      <Show when={newHeadLine(r())}>
+        <div class="row" role="status" style={{ gap: '8px', 'flex-wrap': 'wrap' }}>
+          <span>{newHeadLine(r())} Rerun checks only what the new commits touched.</span>
+          <Button size="sm" variant="primary" onClick={() => props.onRestart?.(r().id)}>Rerun</Button>
+        </div>
+      </Show>
       <Show when={r()?.error && r()?.state !== 'done'}><p role="alert">{plainError(r().error).plain}</p></Show>
       <Show when={props.data?.summary}><Markdown text={props.data.summary} /></Show>
       <Checklist items={items()} onWaive={['running', 'needs_you'].includes(r()?.state) ? props.onWaive : null} />
@@ -292,6 +299,11 @@ export function PrReviewer(props) {
 
   async function toggleAuto(on) {
     try { await rpc('pr_review.settings_set', { auto: on }, { local: true }); await reloadSettings(); }
+    catch (e) { toast(String(e), 'danger'); }
+  }
+
+  async function setRerun(on) {
+    try { await rpc('pr_review.settings_set', { rerun: on ? 'auto' : 'ask' }, { local: true }); await reloadSettings(); }
     catch (e) { toast(String(e), 'danger'); }
   }
 
@@ -381,6 +393,11 @@ export function PrReviewer(props) {
           label="Review PRs requested from me automatically"
           on={Boolean(settings()?.auto)}
           onChange={toggleAuto}
+        />
+        <Toggle
+          label="Rerun when a reviewed PR gets new commits"
+          on={settings()?.rerun === 'auto'}
+          onChange={setRerun}
         />
       </form>
       <PolicyPanel data={policy()} onMode={setMode} />

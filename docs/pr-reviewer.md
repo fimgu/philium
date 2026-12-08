@@ -124,7 +124,7 @@ New head (watcher or manual start on the same PR): mark the old review `supersed
 - Events: `pr_review:changed {repo_id, pr}`.
 
 ### Watcher (spawned in `main.rs` setup, every 120 s, skipped when `attention::HIDDEN`)
-For each registered repo with a GitHub origin: if `pr_review.auto` is on, start reviews for `review_requested` PRs not yet reviewed at their head. For every review in `posted | observed | running | needs_you` whose PR head moved, rerun. Running reviews over their `budget_tokens` are stopped and moved to `needs_you`. At most 2 reviews run at once; others are `queued` and start when one finishes.
+For each registered repo with a GitHub origin: if `pr_review.auto` is on, start reviews for `review_requested` PRs not yet reviewed at their head. For every review in `posted | observed | running | needs_you` whose PR head moved, follow the rerun setting `pr_review.rerun`: `ask` (the default) records `new_head` on the review, bounces the dock once and waits for the person to press **Rerun**; `auto` reruns at once. A head that moves at submit or publish goes through the same setting. A rerun carries forward each settled, confirmed-or-unneeded result whose file the new commits did not touch (an item without a file carries only when nothing changed), marking it `carried` with the head it came from. CI and claims always rerun. Running reviews over their `budget_tokens` are stopped and moved to `needs_you`. At most 2 reviews run at once; others are `queued` and start when one finishes.
 
 ### Needs you
 `attention::needing_you` adds the count of reviews with state `needs_you`. `checkout-home.jsx` lists them with the blocked items and a link to Review.

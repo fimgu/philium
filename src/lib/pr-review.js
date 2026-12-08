@@ -110,6 +110,16 @@ export function escalationLine(it) {
   return it?.escalation ? `Escalated: ${it.escalation}` : '';
 }
 
+/** "Carried from abc1234: the change did not touch it", or ''. */
+export function carriedLine(it) {
+  return it?.carried ? `Carried from ${String(it.carried).slice(0, 7)}: the new commits did not touch it` : '';
+}
+
+/** "New commits (abc1234) since this review", or '' when the head has not moved. */
+export function newHeadLine(r) {
+  return r?.new_head && r.new_head !== r.head ? `New commits (${String(r.new_head).slice(0, 7)}) since this review.` : '';
+}
+
 export function originLabel(it) {
   return it?.status === 'fail' ? ORIGIN_LABEL[it.origin || 'unverified'] : '';
 }

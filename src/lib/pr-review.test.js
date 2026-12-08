@@ -150,3 +150,12 @@ test('helper spend rows', async () => {
   assert.equal(P.totalCost([{ cost: 0.02 }, { cost: null }, { cost: 0.03 }]), '$0.05');
   assert.equal(P.totalCost([{ cost: null }]), '');
 });
+
+test('carried and new head lines', async () => {
+  const P = await import('./pr-review.js');
+  assert.equal(P.carriedLine({ carried: 'abcdef123456' }), 'Carried from abcdef1: the new commits did not touch it');
+  assert.equal(P.carriedLine({}), '');
+  assert.equal(P.newHeadLine({ head: 'a', new_head: 'bbbbbbbbbb' }), 'New commits (bbbbbbb) since this review.');
+  assert.equal(P.newHeadLine({ head: 'a', new_head: 'a' }), '');
+  assert.equal(P.newHeadLine({ head: 'a' }), '');
+});

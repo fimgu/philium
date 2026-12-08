@@ -43,6 +43,8 @@ pub struct Review {
     pub level: Option<String>,
     pub tokens_used: i64,
     pub would_post: Option<String>,
+    /// The pull request moved to this head and the person has not rerun yet.
+    pub new_head: Option<String>,
 }
 
 impl Review {
@@ -93,6 +95,7 @@ fn review_row(r: &Row) -> rusqlite::Result<Review> {
         level: r.get("level")?,
         tokens_used: r.get("tokens_used")?,
         would_post: r.get("would_post")?,
+        new_head: r.get("new_head")?,
     })
 }
 
@@ -205,6 +208,11 @@ pub fn set_lead(db: &Db, id: &str, lead: &str) -> Result<(), String> {
     db.exec("UPDATE pr_reviews SET lead=?1 WHERE id=?2", params![lead, id]).map(|_| ())
 }
 
+/// Record that the pull request moved to `head`. True when this is news.
+pub fn set_new_head(db: &Db, id: &str, head: &str) -> Result<bool, String> {
+    Ok(db.exec("UPDATE pr_reviews SET new_head=?1 WHERE id=?2 AND head<>?1 AND new_head IS NOT ?1", params![head, id])? > 0)
+}
+
 pub fn set_tokens_used(db: &Db, id: &str, used: i64) -> Result<(), String> {
     db.exec("UPDATE pr_reviews SET tokens_used=?1 WHERE id=?2", params![used, id]).map(|_| ())
 }
@@ -245,6 +253,8 @@ pub struct Item {
     pub basis: Option<String>,
     /// Why this check went to a stronger model; None while the cheap tier handles it.
     pub escalation: Option<String>,
+    /// The earlier head this result was carried forward from, unchanged since.
+    pub carried: Option<String>,
 }
 
 impl Item {
@@ -280,6 +290,7 @@ fn item_row(r: &Row) -> rusqlite::Result<Item> {
         updated: r.get("updated")?,
         basis: r.get("basis")?,
         escalation: r.get("escalation")?,
+        carried: r.get("carried")?,
     })
 }
 
@@ -351,6 +362,16 @@ pub fn waive(db: &Db, id: &str, evidence: &str) -> Result<(), String> {
     db.exec(
         "UPDATE pr_items SET status='not_applicable', evidence=?1, verify='none', verifier=NULL, verify_evidence=NULL, prev_status='blocked', prev_evidence=evidence, updated=?2 WHERE id=?3 AND status='blocked'",
         params![evidence, now(), id],
+    )
+    .map(|_| ())
+}
+
+/// Copy an earlier run's settled result onto this run's item with the same key, noting the
+/// head it came from.
+pub fn carry(db: &Db, review: &str, old: &Item, from_head: &str) -> Result<(), String> {
+    db.exec(
+        "UPDATE pr_items SET status=?1, evidence=?2, severity=?3, origin=?4, agent=?5, verify=?6, verifier=?7, verify_evidence=?8, basis=?9, escalation=?10, carried=?11, updated=?12 WHERE review=?13 AND key=?14",
+        params![old.status, old.evidence, old.severity, old.origin, old.agent, old.verify, old.verifier, old.verify_evidence, old.basis, old.escalation, from_head, now(), review, old.key],
     )
     .map(|_| ())
 }
