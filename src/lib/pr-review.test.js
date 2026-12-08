@@ -132,3 +132,21 @@ test('policy: labels and budget', () => {
   assert.equal(P.parsePolicy('{"mode":"observe"}').mode, 'observe');
   assert.equal(P.normalisePolicyGet({ policy: '{"mode":"comment"}', raw: null, override: 'observe' }).policy.mode, 'comment');
 });
+
+test('helper spend rows', async () => {
+  const P = await import('./pr-review.js');
+  assert.equal(P.formatCost(null), '');
+  assert.equal(P.formatCost(0.004), '<$0.01');
+  assert.equal(P.formatCost(1.5), '$1.50');
+  const rows = P.helperRows([
+    { id: 'l', name: 'lead', lead: true, tokens: 1200, cost: null, included: true, state: 'running' },
+    { id: 'h', name: 'v1', job: 'verify', model: 'p/m', tokens: 50, cost: 0.02, state: 'stopped' },
+  ]);
+  assert.equal(rows[0].label, 'Lead');
+  assert.equal(rows[0].spend, '1.2k tokens · subscription');
+  assert.equal(rows[0].live, true);
+  assert.equal(rows[1].label, 'Verify');
+  assert.equal(rows[1].spend, '50 tokens · $0.02');
+  assert.equal(P.totalCost([{ cost: 0.02 }, { cost: null }, { cost: 0.03 }]), '$0.05');
+  assert.equal(P.totalCost([{ cost: null }]), '');
+});

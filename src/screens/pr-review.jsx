@@ -15,6 +15,7 @@ import {
   itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
   MODES, modeLabel, levelLabel, parsePolicy, normalisePolicyGet, modeCeiling, modeAllowed,
   effectiveMode, policySourceLabel, budgetLine, formatTokens, wouldPostLabel, humansLine, ownPr,
+  helperRows, totalCost,
 } from '../lib/pr-review.js';
 
 function PolicyPanel(props) {
@@ -159,6 +160,28 @@ function NotesEditor(props) {
   );
 }
 
+function HelperSpend(props) {
+  const rows = () => helperRows(props.helpers);
+  const total = () => totalCost(props.helpers);
+  return (
+    <Show when={rows().length}>
+      <details class="helper-spend" aria-label="Who spent what">
+        <summary><small>{rows().length} {rows().length === 1 ? 'agent' : 'agents'}<Show when={total()}>{' · '}{total()}</Show></small></summary>
+        <table class="table"><tbody>
+          <For each={rows()}>{(h) => (
+            <tr title={h.reason}>
+              <td>{h.live ? '● ' : ''}{h.label}</td>
+              <td><small>{h.name}</small></td>
+              <td><small>{h.model}</small></td>
+              <td class="num"><small>{h.spend}</small></td>
+            </tr>
+          )}</For>
+        </tbody></table>
+      </details>
+    </Show>
+  );
+}
+
 function ReviewCard(props) {
   const r = () => props.data?.review;
   const items = () => props.data?.items || [];
@@ -212,6 +235,7 @@ function ReviewCard(props) {
             </div>
           </Show>
           <Show when={coverage()}>{c => <p><small class={c().warn ? 'warn' : ''}>{c().text}</small></p>}</Show>
+          <HelperSpend helpers={props.data?.helpers} />
         </div>
         <Show when={r() && ['queued', 'running', 'needs_you'].includes(r().state)}>
           <Button size="sm" variant="ghost" onClick={() => props.onStop?.(r().id)}>Stop</Button>

@@ -204,6 +204,45 @@ export function budgetLine(used, budget) {
   return { text: `${formatTokens(u)} of ${formatTokens(budget)} tokens`, over: u >= Number(budget) };
 }
 
+/** Short dollar amount: "$0.42", "<$0.01", or '' when unknown. */
+export function formatCost(usd) {
+  if (usd == null || Number.isNaN(Number(usd))) return '';
+  const v = Number(usd);
+  if (v > 0 && v < 0.01) return '<$0.01';
+  return `$${v.toFixed(2)}`;
+}
+
+/** "12.3k tokens · $0.04", with "subscription" when it ran on an included plan. */
+export function spendLine(h) {
+  if (!h) return '';
+  const parts = [`${formatTokens(h.tokens)} tokens`];
+  const cost = formatCost(h.cost);
+  if (cost) parts.push(cost);
+  if (h.included) parts.push('subscription');
+  return parts.join(' · ');
+}
+
+const JOB_LABEL = { explore: 'Explore', test: 'Test', verify: 'Verify', escalate: 'Escalate', code: 'Code' };
+
+/** Who did what for the review: label, model, spend. The lead is "Lead". */
+export function helperRows(helpers) {
+  return (helpers || []).map(h => ({
+    id: h.id,
+    label: h.lead ? 'Lead' : (JOB_LABEL[h.job] || 'Helper'),
+    name: h.name,
+    model: h.model || '',
+    reason: h.reason || '',
+    live: ['provisioning', 'running', 'waiting'].includes(h.state),
+    spend: spendLine(h),
+  }));
+}
+
+/** Total estimated dollars across helpers, or '' when none was priced. */
+export function totalCost(helpers) {
+  const priced = (helpers || []).filter(h => h.cost != null);
+  return priced.length ? formatCost(priced.reduce((s, h) => s + Number(h.cost), 0)) : '';
+}
+
 export function wouldPostLabel(event) {
   if (!event) return '';
   return WOULD_POST_LABEL[String(event).toUpperCase()] || String(event);

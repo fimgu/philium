@@ -407,6 +407,25 @@ pub fn agent_tokens(db: &Db, id: &str, name: &str, since: i64) -> Result<i64, St
     count(db, "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3", params![id, name, since])
 }
 
+/// What one agent spent since `since`: tokens, estimated dollars (None when nothing was
+/// priced) and whether any of it ran on a subscription (included, not billed per token).
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Spend {
+    pub tokens: i64,
+    pub cost: Option<f64>,
+    pub included: bool,
+}
+
+pub fn agent_spend(db: &Db, id: &str, name: &str, since: i64) -> Result<Spend, String> {
+    db.read(|c| {
+        c.query_row(
+            "SELECT COALESCE(SUM(tokens_in+tokens_out),0), SUM(cost), COALESCE(MAX(billing='included'),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3",
+            params![id, name, since],
+            |r| Ok(Spend { tokens: r.get(0)?, cost: r.get(1)?, included: r.get::<_, i64>(2)? != 0 }),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

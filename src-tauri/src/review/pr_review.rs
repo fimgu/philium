@@ -273,6 +273,30 @@ fn tree_tokens(ctx: &Ctx, review: &str, lead: &str, since: i64) -> Result<i64, S
     Ok(total)
 }
 
+/// What each agent that worked on the review spent, most expensive first, with its model, job,
+/// state and why it was routed there. A deleted helper keeps its row with what the ledger knows.
+fn helper_spend(ctx: &Ctx, r: &Review) -> Result<Vec<Value>, String> {
+    if let Some(lead) = r.lead() {
+        for (id, name, _) in agents::tree_members(ctx, lead)? {
+            store::add_member(&ctx.db, &r.id, &id, &name)?;
+        }
+    }
+    let mut out = Vec::new();
+    for (id, name) in store::members(&ctx.db, &r.id)? {
+        let spend = store::agent_spend(&ctx.db, &id, &name, r.started)?;
+        let row = ctx.db.query("SELECT model_ref,state,route_reason FROM agents WHERE id=?1", [&id])?;
+        let a = row.first().cloned().unwrap_or(Value::Null);
+        let job = crate::routing::Job::of_agent(ctx, &id).map(|j| j.as_str());
+        out.push(json!({
+            "id": id, "name": name, "lead": r.lead() == Some(id.as_str()),
+            "job": job, "model": a["model_ref"], "state": a["state"], "reason": a["route_reason"],
+            "tokens": spend.tokens, "cost": spend.cost, "included": spend.included,
+        }));
+    }
+    out.sort_by(|a, b| b["lead"].as_bool().cmp(&a["lead"].as_bool()).then(b["tokens"].as_i64().cmp(&a["tokens"].as_i64())));
+    Ok(out)
+}
+
 /// Update tokens_used and, past the budget, stop the tree and wait for the person.
 /// Returns true when the budget is exceeded.
 fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
@@ -938,7 +962,8 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
                 return Ok(json!({"review": Value::Null, "items": [], "verdict": Value::Null, "notes": store::notes(&ctx.db, &repo, pr.unwrap_or(0))?}));
             };
             let items = items_of(ctx, &rev.id)?;
-            Ok(json!({"review": rev.json(), "verdict": verdict(&items), "items": items, "notes": store::notes(&ctx.db, &repo, rev.pr)?}))
+            let helpers = helper_spend(ctx, &rev)?;
+            Ok(json!({"review": rev.json(), "verdict": verdict(&items), "items": items, "helpers": helpers, "notes": store::notes(&ctx.db, &repo, rev.pr)?}))
         }
         "list" => {
             let repo = crate::ctx::arg_str(&a, "repo_id")?;
@@ -1753,6 +1778,25 @@ mod tests {
         ctx.db.exec("DELETE FROM agents WHERE id='h1'", []).unwrap();
         enforce_budget(&ctx, "rv").unwrap();
         assert_eq!(row(&ctx, "rv").unwrap().tokens_used, 500, "a removed helper's tokens still count");
+    }
+
+    #[test]
+    fn helpers_show_their_own_spend_lead_first() {
+        let ctx = Ctx::test();
+        policy_fixture(&ctx, "standard", None);
+        let t = now();
+        ctx.db.exec("INSERT INTO requests(ts,agent_id,provider_id,model,tokens_in,tokens_out,cost,billing) VALUES(?1,'helper','p','m',800,200,0.01,'estimated')", [t]).unwrap();
+        ctx.db.exec("INSERT INTO requests(ts,agent_id,provider_id,model,tokens_in,tokens_out,billing) VALUES(?1,'lead','p','m',100,0,'included')", [t]).unwrap();
+        ctx.db.kv_set("agent.job.h1", "verify").unwrap();
+        let h = helper_spend(&ctx, &row(&ctx, "rv").unwrap()).unwrap();
+        assert_eq!(h[0]["id"], "lead", "{h:?}");
+        assert_eq!(h[0]["tokens"], 100);
+        assert_eq!(h[0]["included"], true);
+        assert!(h[0]["cost"].is_null());
+        let helper = h.iter().find(|x| x["id"] == "h1").unwrap();
+        assert_eq!(helper["tokens"], 1000);
+        assert_eq!(helper["job"], "verify");
+        assert!((helper["cost"].as_f64().unwrap() - 0.01).abs() < 1e-9);
     }
 
     #[tokio::test]
