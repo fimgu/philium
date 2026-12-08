@@ -724,12 +724,12 @@ environments:
 
     #[test]
     fn a_check_runs_on_its_platform_and_the_image_comes_from_the_file() {
-        let p = Pipeline::parse("version: 1\nbranch: main\nplatforms: [darwin/arm64, linux/amd64]\nimages: { linux/amd64: 'alpine:3.20' }\ntiers: { fast: [ { id: a, run: x }, { id: b, run: x, platform: linux/amd64 }, { id: c, run: x, platform: linux/amd64, image: 'debian:12' } ] }").unwrap();
+        let p = Pipeline::parse("version: 1\nbranch: main\nplatforms: [darwin/arm64, linux/amd64]\nimages: { linux/amd64: 'alpine:edge' }\ntiers: { fast: [ { id: a, run: x }, { id: b, run: x, platform: linux/amd64 }, { id: c, run: x, platform: linux/amd64, image: 'debian:12' } ] }").unwrap();
         let (a, b, c) = (p.check("a").unwrap(), p.check("b").unwrap(), p.check("c").unwrap());
         assert_eq!(p.platform_for(a, "darwin/arm64"), "darwin/arm64");
         assert_eq!(p.platform_for(a, "linux/arm64"), "darwin/arm64", "a machine outside the list runs the first declared platform");
         assert_eq!(p.platform_for(b, "darwin/arm64"), "linux/amd64");
-        assert_eq!(p.image_for(b, "linux/amd64").as_deref(), Some("alpine:3.20"));
+        assert_eq!(p.image_for(b, "linux/amd64").as_deref(), Some("alpine:edge"));
         assert_eq!(p.image_for(c, "linux/amd64").as_deref(), Some("debian:12"));
         assert!(Pipeline::parse("version: 1\nbranch: main\nimages: { linux: x }\ntiers: { fast: [ { id: a, run: x } ] }").is_err());
     }

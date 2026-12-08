@@ -39,10 +39,6 @@ pub const GEMINI_FALLBACK_MODEL: &str = "gemini-3-flash";
 /// serves the current catalog for any version at or above this.
 pub const CHATGPT_CLIENT_VERSION: &str = "1.0.0";
 
-/// Managed sandbox base image. Pinned for security: never pulled implicitly,
-/// must already exist locally, and a moving tag would change the sandbox.
-pub const ALPINE_IMAGE: &str = "alpine:3.20";
-
 /// Antigravity `x-goog-api-client` fingerprint. Fallback floor: bump with
 /// GEMINI_CLI_VERSION when Antigravity releases.
 pub const GEMINI_API_CLIENT: &str = "google-cloud-sdk vscode_cloudshelleditor/0.1";
@@ -70,7 +66,7 @@ pub const PRICE_CATALOG_URL: &str = "https://openrouter.ai/api/v1/models";
 #[cfg(test)]
 const CONSTANTS: &[&str] = &[
     CLAUDE_CLI_FLOOR, ANTHROPIC_VERSION, CLAUDE_BETA, CLAUDE_PROFILE_BETA, GOOGLE_USER_AGENT,
-    GEMINI_CLI_VERSION, GEMINI_FALLBACK_MODEL, CHATGPT_CLIENT_VERSION, ALPINE_IMAGE, GEMINI_API_CLIENT, MCP_PROTOCOL_VERSION,
+    GEMINI_CLI_VERSION, GEMINI_FALLBACK_MODEL, CHATGPT_CLIENT_VERSION, GEMINI_API_CLIENT, MCP_PROTOCOL_VERSION,
 ];
 
 #[cfg(test)]

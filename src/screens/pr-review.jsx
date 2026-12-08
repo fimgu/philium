@@ -408,13 +408,13 @@ export function PrReviewer(props) {
           footer={
             <>
               <Button variant="ghost" onClick={() => { navigator.clipboard?.writeText(leftovers().map((l) => l.handle).join('\n')); toast('Copied handles', 'good'); }}>Copy list</Button>
-              <Button onClick={() => { setLeftovers([]); go('environments'); }}>Open Environments</Button>
+              <Button onClick={() => { setLeftovers([]); go('settings'); }}>Open Cleanup</Button>
               <Button variant="primary" onClick={() => setLeftovers([])}>Done</Button>
             </>
           }
         >
           <p class="small dim" style={{ margin: 0 }}>
-            The review agents were removed, but Philium could not stop these processes safely. Check or stop them yourself, or forget them in Environments.
+            The review agents were removed, but Philium could not stop these processes safely. Check or stop them yourself, or forget them in Settings, Cleanup.
           </p>
           <div class="leftover-list">
             <For each={leftovers()}>

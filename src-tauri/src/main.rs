@@ -22,8 +22,6 @@ mod checks;
 mod release;
 use release::{pr_review, release_intake, release_sql, release_verify};
 mod environments;
-mod k8s_exec;
-#[cfg(unix)] mod managed;
 mod browser;
 #[cfg(test)]
 mod browser_permission_tests;
@@ -236,8 +234,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "release_intake" => release_intake::call(&ctx,m,args).await,
         "pr_review" => pr_review::call(&ctx, m, args).await,
         "environments" => environments::call(m, args).await,
-        "k8s_exec" => k8s_exec::call(&ctx, m, args).await,
-        #[cfg(unix)] "managed" => managed::call(&ctx, m, args).await,
         "browser" => browser::call(&ctx, m, args).await,
         "sandbox" => sandbox::call(&ctx, m, args).await,
         "stats" => stats::call(&ctx, m, args).await,
@@ -538,7 +534,6 @@ fn main() {
                 local_models::start(&ctx);
                 dream::start(&ctx);
             }
-            #[cfg(unix)] managed::start_watcher(&ctx);
             app.manage(App { ctx: ctx.clone() });
             let c_desk = ctx.clone();
             tauri::async_runtime::spawn_blocking(move || refresh_desk(&c_desk));

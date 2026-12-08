@@ -38,8 +38,8 @@ export function setupSteps(s = {}) {
 
   const rt = s.runtimes;
   add("docker", "Docker", (rt?.length ?? 0) > 0,
-    (rt?.length ?? 0) > 0 ? `${rt.map((r) => r.runtime || r.id).join(", ")} running.` : "No local container runtime found. Only needed for sandboxes.",
-    "environments", true, !known(rt));
+    (rt?.length ?? 0) > 0 ? `${rt.map((r) => r.runtime || r.id).join(", ")} running.` : "No local container runtime found. Only needed for containers and kind clusters.",
+    "settings", true, !known(rt));
 
   add("notifications", "Notifications", s.notifications === true,
     s.notifications === true ? "On." : "Get a note when an agent finishes or needs you.",

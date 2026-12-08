@@ -491,11 +491,8 @@ fn destroy(ctx: &Arc<Ctx>, r: &Value, force: bool) -> Result<(), String> {
             }
             command("kind", &["delete", "cluster", "--name", handle])?;
         }
-        "k8s_pod" => {
-            crate::k8s_exec::delete_pod_by_handle(ctx, handle, m["namespace"].as_str())?;
-        }
-        // Native E2E was removed (issue #5): old rows only need forgetting.
-        "native_lease" | "native_fixture" | "native_vm" => {}
+        // Native E2E and remote k8s were removed (issue #5): old rows only need forgetting.
+        "native_lease" | "native_fixture" | "native_vm" | "k8s_pod" => {}
         "colima" => {
             if m["started_by_philium"] != true
                 || ctx.setting("teardown.stop_colima", "false") != "true"

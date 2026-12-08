@@ -35,7 +35,6 @@ const SCREENS = [
   { id: "repos", label: "Repos", icon: "repo", group: "system", load: () => import("./screens/repos.jsx") },
   { id: "stats", label: "Stats", icon: "stats", group: "system", load: () => import("./screens/stats.jsx") },
   { id: "activity", label: "Activity", icon: "activity", group: "system", load: () => import("./screens/activity.jsx") },
-  { id: "environments", label: "Environments", icon: "shield", group: "system", load: () => import("./screens/environments.jsx") },
   { id: "chat", label: "Chat", icon: "chat", group: "system", load: () => import("./screens/chat.jsx") },
   { id: "workday", label: "Workday", icon: "grid", group: "system", optional: "show_workday", load: () => import("./screens/workday.jsx") },
 ];

@@ -9,7 +9,7 @@ import "../styles/workspace.css";
 import { Storage } from "./storage.jsx";
 import { McpServersSection } from "./mcp-servers.jsx";
 import { HelperModelsSection } from "./helper-models.jsx";
-import { RemoteExecutionSection } from "./k8s-exec.jsx";
+import { Cleanup } from "./cleanup.jsx";
 import { useUpdate, UpdateControls } from "../ui/update.jsx";
 import { modelsSummary, retrievalInUse, customServerFields } from "../lib/memory-format.js";
 
@@ -664,19 +664,14 @@ export default function Settings() {
   const [settings, setSettings] = createSignal({});
   const [section, setSection] = createSignal("all");
   const [storageTick, setStorageTick] = createSignal(0);
-  const [proposals, setProposals] = createSignal([]);
   const [busy, setBusy] = createSignal(false), [error, setError] = createSignal(""), [loaded, setLoaded] = createSignal(false);
   const value = (key, fallback) => settings()[key] ?? fallback;
 
-  async function loadCleanup() {
-    setProposals((await rpc("reaper.proposals")) ?? []);
-  }
   async function refresh(manual = false) {
     if (manual) setStorageTick((t) => t + 1);
     try {
       const [s] = await Promise.all([
         rpc("app.settings_get"),
-        loadCleanup(),
         store.refetchStatus(),
         store.refetchModels(),
         store.refetchDefault(),
@@ -718,16 +713,6 @@ export default function Settings() {
     save(key, n);
   }
   onMount(() => refresh(false));
-  useVisibleEvent(
-    "reaper:proposals",
-    () => loadCleanup().catch((e) => setError(String(e))),
-    { debounceMs: 300 },
-  );
-  useVisibleEvent(
-    "reaper:changed",
-    () => loadCleanup().catch((e) => setError(String(e))),
-    { debounceMs: 300 },
-  );
   useVisibleEvent(
     "settings",
     () => rpc("app.settings_get", {}, { local: true }).then((s) => setSettings(s ?? {})).catch(() => {}),
@@ -827,7 +812,6 @@ export default function Settings() {
           </Show>
           <Show when={showSec("security")}>
             <StrictSandboxSection busy={busy()} />
-            <RemoteExecutionSection busy={busy()} />
           </Show>
           <Show when={showSec("tools")}>
             <PlaybooksSection busy={busy()} />
@@ -856,7 +840,7 @@ export default function Settings() {
                 Containers survive app quit; cleanup removes resources permanently.
               </p>
             </section>
-            <section class="ws-section"><div class="ws-row"><div><h2>Cleanup</h2><p class="ws-muted small">{proposals().length ? `${proposals().length} ready to clean up. ` : ""}What agents left running, and what Philium could not stop, lives in Environments.</p></div><div class="ws-actions"><Show when={!status().pilot}><Button busy={busy()} onClick={() => act(async () => { const result = await rpc("reaper.sweep_now"); await loadCleanup(); if (result.errors?.length) setError(result.errors.map(e => e.error).join("\n")); else toast(`${result.removed.length} removed, ${result.proposals.length} pending confirmation`); })}>Sweep now</Button></Show><Button variant="primary" onClick={() => go("environments")}>Open Environments</Button></div></div></section>
+            <Cleanup pilot={status().pilot} />
           </Show>
           <Show when={showSec("about")}>
             <section class="ws-section"><h2>About</h2>

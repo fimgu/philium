@@ -1,5 +1,5 @@
-//! Human-operated, read-only Docker inspection across local container runtimes
-//! (OrbStack, Colima, Docker, Lima). Never use ambient Docker/kube contexts (`DOCKER_HOST`).
+//! Discovery of local container runtimes (OrbStack, Colima, Docker, Lima) for setup and
+//! check preflight. Never use ambient Docker/kube contexts (`DOCKER_HOST`).
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -9,12 +9,6 @@ fn valid_profile(s: &str) -> bool {
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-}
-
-pub(crate) fn valid_id(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// Resolve a direct local Unix socket under `base_dir` along `rel_segments`.
@@ -195,7 +189,7 @@ fn discover_runtimes(roots: &DiscoveryRoots) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn resolve_socket(roots: &DiscoveryRoots, selector: &str) -> Result<PathBuf, String> {
     if selector == "orbstack" {
         return direct_socket(&roots.orbstack_run, &["docker.sock"])
@@ -221,61 +215,6 @@ fn resolve_socket(roots: &DiscoveryRoots, selector: &str) -> Result<PathBuf, Str
 }
 
 #[cfg(unix)]
-async fn get(socket: PathBuf, path: &str, cap: usize) -> Result<(Vec<u8>, bool), String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .unix_socket(socket)
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|_| "Could not open local client")?;
-    let mut r = client
-        .get(format!("http://localhost{path}"))
-        .send()
-        .await
-        .map_err(|_| "Local runtime unavailable or timed out")?;
-    if !r.status().is_success() {
-        return Err(format!("Runtime returned {}", r.status()));
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = r
-        .chunk()
-        .await
-        .map_err(|_| "Runtime response interrupted")?
-    {
-        let room = cap - out.len();
-        out.extend_from_slice(&chunk[..room.min(chunk.len())]);
-        if chunk.len() > room {
-            return Ok((out, true));
-        }
-    }
-    Ok((out, false))
-}
-
-fn logs(bytes: &[u8]) -> String {
-    // Docker multiplexes non-TTY stdout/stderr with 8-byte headers. TTY output is raw.
-    let mut b = bytes;
-    let mut out = Vec::new();
-    if b.len() >= 8 && matches!(b[0], 1 | 2) && b[1..4] == [0, 0, 0] {
-        while b.len() >= 8 && matches!(b[0], 1 | 2) && b[1..4] == [0, 0, 0] {
-            let n = u32::from_be_bytes(b[4..8].try_into().unwrap()) as usize;
-            b = &b[8..];
-            let k = n.min(b.len());
-            out.extend_from_slice(&b[..k]);
-            b = &b[k..];
-        }
-    } else {
-        out.extend_from_slice(b);
-    }
-    let mut text: String = String::from_utf8_lossy(&out)
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n'))
-        .collect();
-    crate::guard::scan_text(&mut text, true, &mut crate::guard::Findings::new());
-    text
-}
-
-#[cfg(unix)]
 async fn inspect_roots(roots: &DiscoveryRoots, method: &str, args: Value) -> Result<Value, String> {
     if method == "runtimes" {
         return Ok(json!(discover_runtimes(roots)?));
@@ -287,45 +226,8 @@ async fn inspect_roots(roots: &DiscoveryRoots, method: &str, args: Value) -> Res
             .collect();
         return Ok(json!(ids));
     }
-    let selector = args["profile"].as_str().ok_or("Select a runtime")?;
-    let sock = resolve_socket(roots, selector)?;
-    match method {
-        "containers" => {
-            let (buf, cut) = get(sock, "/containers/json?all=1", 2 * 1024 * 1024).await?;
-            if cut {
-                return Err("Inventory exceeds 2 MiB; not showing an incomplete list".into());
-            }
-            let rows: Vec<Value> =
-                serde_json::from_slice(&buf).map_err(|_| "Invalid Docker inventory")?;
-            Ok(json!(rows
-                .iter()
-                .filter(|r| r["Id"].as_str().is_some_and(valid_id))
-                .map(|r| json!({
-                    "id": r["Id"],
-                    "name": r["Names"][0].as_str().unwrap_or("Unnamed").trim_start_matches('/'),
-                    "image": r["Image"],
-                    "status": r["Status"],
-                    "state": r["State"],
-                    "cluster": r["Labels"]["io.x-k8s.kind.cluster"],
-                    "project": r["Labels"]["com.docker.compose.project"],
-                }))
-                .collect::<Vec<_>>()))
-        }
-        "logs" => {
-            let id = args["id"]
-                .as_str()
-                .filter(|s| valid_id(s))
-                .ok_or("Select a full container ID")?;
-            let (b, cut) = get(
-                sock,
-                &format!("/containers/{id}/logs?stdout=1&stderr=1&timestamps=1&tail=100"),
-                65536,
-            )
-            .await?;
-            Ok(json!({ "text": logs(&b), "truncated": cut }))
-        }
-        _ => Err("Unknown read-only environment action".into()),
-    }
+    let _ = args;
+    Err("Unknown environment action".into())
 }
 
 pub async fn call(method: &str, args: Value) -> Result<Value, String> {
@@ -348,7 +250,6 @@ pub async fn call(method: &str, args: Value) -> Result<Value, String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -363,105 +264,6 @@ mod tests {
             .canonicalize()
             .unwrap_or_else(|_| std::env::temp_dir().canonicalize().unwrap())
             .join(format!("{prefix}-{}", &crate::db::new_id()[..8]))
-    }
-
-    #[tokio::test]
-    async fn direct_socket_only_and_bounded_tail() {
-        let home = temp_root("env");
-        let colima = home.join(".colima");
-        std::fs::create_dir_all(colima.join("one")).unwrap();
-        let _cleanup = Cleanup(home.clone());
-        let roots = DiscoveryRoots::from_home(&home, home.join("no-sys-run"));
-        let server = tokio::net::UnixListener::bind(colima.join("one/docker.sock")).unwrap();
-        std::os::unix::fs::symlink(colima.join("one"), colima.join("peer")).unwrap();
-
-        assert_eq!(
-            inspect_roots(&roots, "profiles", json!({})).await.unwrap(),
-            json!(["colima:one"])
-        );
-        assert_eq!(
-            inspect_roots(&roots, "runtimes", json!({})).await.unwrap(),
-            json!([{
-                "id": "colima:one",
-                "runtime": "colima",
-                "label": "Colima (one)",
-                "profile": "one"
-            }])
-        );
-        // Backwards-compatible socket(root, profile) helper.
-        assert_eq!(socket(&colima, "one").unwrap(), colima.join("one/docker.sock"));
-        assert!(socket(&colima, "peer").is_err());
-
-        for p in ["peer", "colima:peer", "missing", "../one", "colima:../one"] {
-            assert!(inspect_roots(&roots, "containers", json!({"profile": p}))
-                .await
-                .is_err());
-        }
-        assert!(inspect_roots(&roots, "delete", json!({"profile": "one"}))
-            .await
-            .is_err());
-        assert!(
-            inspect_roots(&roots, "logs", json!({"profile": "one", "id": "latest"}))
-                .await
-                .is_err()
-        );
-
-        let id = "a".repeat(64);
-        let target = id.clone();
-        let mock = tokio::spawn(async move {
-            for (i, expected) in [
-                "/containers/json?all=1".to_string(),
-                format!("/containers/{target}/logs?stdout=1&stderr=1&timestamps=1&tail=100"),
-                "/containers/json?all=1".to_string(),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let (mut s, _) = server.accept().await.unwrap();
-                let mut req = [0; 2048];
-                let n = s.read(&mut req).await.unwrap();
-                assert!(String::from_utf8_lossy(&req[..n])
-                    .starts_with(&format!("GET {expected} HTTP/")));
-                let body = if i == 1 {
-                    vec![b'a'; 70000]
-                } else {
-                    json!([{"Id": target, "Names": ["/fixture"], "Labels": {"io.x-k8s.kind.cluster": "test", "other": "not-for-ui"}}])
-                        .to_string()
-                        .into_bytes()
-                };
-                s.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-                s.write_all(&body).await.unwrap();
-            }
-        });
-        // Legacy bare Colima profile name still resolves.
-        let r = inspect_roots(&roots, "containers", json!({"profile": "one"}))
-            .await
-            .unwrap();
-        assert_eq!(r[0]["cluster"], "test");
-        assert!(!r.to_string().contains("not-for-ui"));
-        let t = inspect_roots(&roots, "logs", json!({"profile": "one", "id": id}))
-            .await
-            .unwrap();
-        assert_eq!(t["truncated"], true);
-        assert_eq!(t["text"].as_str().unwrap().len(), 65536);
-        // New namespaced Colima ID also resolves.
-        let r2 = inspect_roots(&roots, "containers", json!({"profile": "colima:one"}))
-            .await
-            .unwrap();
-        assert_eq!(r2[0]["cluster"], "test");
-        mock.await.unwrap();
-        assert_eq!(
-            logs(b"\x01\0\0\0\0\0\0\x04one\n\x02\0\0\0\0\0\0\x09two"),
-            "one\ntwo"
-        );
     }
 
     #[tokio::test]
@@ -533,21 +335,5 @@ mod tests {
         let sym_roots = DiscoveryRoots::from_home(&sym_home, sym_home.join("no-sys"));
         assert_eq!(inspect_roots(&sym_roots, "runtimes", json!({})).await.unwrap(), json!([]));
         assert!(resolve_socket(&sym_roots, "docker").is_err());
-    }
-
-    #[tokio::test]
-    #[ignore = "explicit local metadata only; never fetch logs"]
-    async fn selected_runtime_metadata() {
-        let p = std::env::var("PHILIUM_TEST_PROFILE").unwrap();
-        let r = call("containers", json!({"profile": p})).await.unwrap();
-        let rows = r.as_array().unwrap();
-        println!(
-            "{} containers, {} distinct kind clusters",
-            rows.len(),
-            rows.iter()
-                .filter_map(|v| v["cluster"].as_str())
-                .collect::<std::collections::HashSet<_>>()
-                .len()
-        );
     }
 }

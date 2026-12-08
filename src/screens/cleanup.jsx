@@ -1,5 +1,5 @@
 // What agents left on this machine, and the actions to clean it up. One list, one place:
-// Environments shows it, Home links to it.
+// Settings shows it, Home links to it.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { createResource } from "../lib/resource.js";
 import { Button, Badge, Dot, confirm, toast } from "../ui/kit.jsx";

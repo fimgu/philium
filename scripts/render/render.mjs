@@ -25,7 +25,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "board", "review", "environments", "chat", "terminals", "browser", "skills", "memory", "repos", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "board", "review", "chat", "terminals", "browser", "skills", "memory", "repos", "activity", "stats", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -344,16 +344,7 @@ const stub = (fx, setName, serveOnly = false) => {
           }
           return { origin, login: selections[origin] ?? null, token_saved: false };
         }
-        if(a.method==='managed.list' && a.args.task_id==='t2' && a.args.repo_id==='r1')return {tasks:[{id:'t2',agent:'a1',owner:'lion',title:'Refactor worktree cleanup'}],jobs:[{id:'board-job',task:'t2',agent:'a1',cid:'c'.repeat(64),state:'active',expires:Date.now()+60000}]};
-        if(a.method==='managed.logs' && a.args.id==='board-job') {if(a.args.task_id!=='t2'||a.args.repo_id!=='r1')throw Error('Unscoped task logs');return {text:'board task fixture output'};}
-        if(a.method==='managed.list') return {tasks:[{id:'t1',agent:'a1',owner:'lion',title:'Offline check'}],jobs:window.__test.managed?[{...window.__test.managed}]:[]};
-        if(a.method==='managed.launch') {if(a.args.repo_id!=='r1'||a.args.task_id!=='t1'||a.args.agent_id!=='a1'||a.args.profile!=='alpha'||a.args.command!=='echo marker')throw Error('Incorrect preview binding');return window.__test.managed={id:'j1',task_name:'Offline check',agent_name:'lion',profile:'alpha',cid:'b'.repeat(64),expires:Date.now()+60000,state:'active'};}
-        if(a.method==='managed.logs') return {text:'fixture marker',truncated:false};
-        if(a.method==='managed.release') {if(a.args.id!=='j1'||a.args.repo_id!=='r1')throw Error('Wrong release');Object.assign(window.__test.managed,{state:'released',receipt:'removal verified'});return window.__test.managed;}
         if(a.method==='environments.runtimes') return ['alpha','beta'].map(id=>({id,runtime:'docker',profile:id,label:id}));
-        if(a.method==='environments.profiles') return ['alpha','beta'];
-        if(a.method==='environments.containers') return [{id:'a'.repeat(64),name:`${a.args.profile}-node`,cluster:'sandbox',image:'fixture:local',status:'Up'}];
-        if(a.method==='environments.logs') {if(window.__test.holdLogs)await new Promise(resolve=>window.__test.releaseLogs=resolve);return {text:`${a.args.profile} fixture log`,truncated:false};}
         if (a.method === "agents.get_effort") return window.__test.efforts?.[a.args.id] ?? "default";
         // Plan mode latch (agents.rs set_plan/bump_plan_revision): sends while locked bump the revision.
         if (a.method.startsWith("agents.plan_")) {
@@ -592,21 +583,6 @@ for (const setName of sets) {
               && document.querySelector('.st-activity .segmented');
           }, { timeout: 3000 });
         } catch (e) { problems.push(`${w} Stats live account usage and activity: ${e.message}`); }
-      }
-      if(s==='environments' && setName==='populated') {
-        try {
-          await clickText(page,'button','Containers'); await page.waitForSelector('select option[value="alpha"]');
-          const sel='select:has(option[value="alpha"])'; await page.select(sel,'alpha');
-          await page.waitForSelector('[aria-label="Runtime inventory"] summary'); await page.click('[aria-label="Runtime inventory"] summary');
-          await clickText(page,'button','Logs'); await page.waitForFunction(()=>document.querySelector('aside pre')?.textContent==='alpha fixture log');
-          await page.evaluate(()=>window.__test.holdLogs=true);await page.click('aside[aria-label="Container logs"] .btn');await page.waitForFunction(()=>!!window.__test.releaseLogs);
-          await page.select(sel,'beta');await page.evaluate(()=>window.__test.releaseLogs());await page.waitForFunction(()=>document.querySelector('[aria-label="Runtime inventory"]')?.innerText.includes('beta'));
-          if(await page.$('aside[aria-label="Container logs"]'))throw Error('Stale peer logs remained visible');
-          await clickText(page,'button','Task sandboxes');if(await page.$('[aria-label="Runtime inventory"]')) throw Error('Machine inventory leaked into checkout');
-          await clickText(page,'button','New task sandbox');await page.waitForSelector('fieldset select option[value="t1"]');await page.select('fieldset select:has(option[value="t1"])','t1');await page.evaluate(()=>{const s=[...document.querySelectorAll('fieldset select')].find(x=>[...x.options].some(o=>o.value==='alpha'));s.value='alpha';s.dispatchEvent(new Event('change',{bubbles:true}));});await page.type('fieldset textarea','echo marker');
-          await clickText(page,'button','Preview sandbox');await page.waitForFunction(()=>document.body.innerText.includes('Start offline sandbox')&&!window.__test.managed);await clickText(page,'button','Start offline sandbox');await page.waitForSelector('[aria-label="Managed task sandboxes"] summary');await page.click('[aria-label="Managed task sandboxes"] summary');await clickText(page,'button','Sandbox logs');await page.waitForFunction(()=>document.body.innerText.includes('fixture marker'));
-          await page.click('[aria-label="Managed task sandboxes"] .ws-actions button:nth-child(2)');await clickText(page,'button','Release sandbox');await clickText(page,'button','Keep sandbox');if(await page.evaluate(()=>window.__test.managed.state)!=='active')throw Error('Dismissed release removed sandbox');await clickText(page,'button','Release sandbox');await clickText(page,'button','Confirm release');await page.waitForFunction(()=>document.body.innerText.includes('removal verified'));
-        } catch(e){problems.push(`${w} environments: ${e.message}`);}
       }
       if (setName === 'populated') {
         const live = { memory: checkMemoryLive, settings: checkMcpLive, skills: checkSkillsLive }[s];
