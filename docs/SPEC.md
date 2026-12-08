@@ -600,7 +600,7 @@ Tools inside the sandbox get `HTTPS_PROXY` pointing at the egress proxy. A tool 
 
 ```
 <app data dir>/            macOS: ~/Library/Application Support/app.philium
-  philium.db                SQLite: agents, messages, ledger, requests
+  store.db                  SQLite, schema versioned in schema.rs (old philium.db is renamed philium.db.old-DATE, untouched)
   hal.yaml                 generated, 0600
   activity/                request metadata, rotated
   terminals/               spilled terminal buffers, rotated

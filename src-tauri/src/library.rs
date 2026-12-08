@@ -8,11 +8,6 @@ use crate::ctx::Ctx;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS skills (
-  name TEXT PRIMARY KEY, description TEXT NOT NULL, body TEXT NOT NULL,
-  files TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL, updated_at INTEGER NOT NULL);
-";
 
 /// Standing rules every agent gets, tuned to Philium's tools. Editable via setting `agent_rules`.
 pub const DEFAULT_RULES: &str = "\
@@ -26,10 +21,6 @@ pub const DEFAULT_RULES: &str = "\
 - Do not create markdown notes, handoff or README files unless asked.
 - Use your skills: skill_list shows them, skill_get loads one.
 ";
-
-pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.with(|c| c.execute_batch(SCHEMA))
-}
 
 /// Rules injected into every agent's instructions.
 pub fn rules(ctx: &Ctx) -> String {
@@ -83,7 +74,6 @@ mod tests {
     #[test]
     fn rules_default_then_override() {
         let ctx = crate::ctx::Ctx::test();
-        init(&ctx).unwrap();
         assert_eq!(rules(&ctx), DEFAULT_RULES);
         assert!(set_rules(&ctx, "  ").is_err());
         set_rules(&ctx, "be brief").unwrap();

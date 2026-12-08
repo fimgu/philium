@@ -137,12 +137,6 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     for dir in [ctx.root.join("repos"), ctx.root.join("worktrees")] {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Root commits identify a repo after it is moved (see `relocate`).
-    if let Err(e) = ctx.db.exec("ALTER TABLE repos ADD COLUMN root_commits TEXT", []) {
-        if !e.contains("duplicate column") {
-            return Err(e);
-        }
-    }
     Ok(())
 }
 pub(crate) fn git(path: &Path, args: &[&str]) -> Result<String, String> {

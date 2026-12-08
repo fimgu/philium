@@ -394,10 +394,6 @@ pub fn merge(fresh: Account, r: Result<(), String>, last_good: Option<&Account>,
 }
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.exec(
-        "CREATE TABLE IF NOT EXISTS usage_samples (provider_id TEXT NOT NULL, window TEXT NOT NULL, ts INTEGER NOT NULL, pct REAL NOT NULL, resets_at INTEGER, PRIMARY KEY(provider_id, window, ts))",
-        [],
-    )?;
     ctx.db.exec("DELETE FROM usage_samples WHERE ts < ?1", [now_ms() - 8 * 86_400_000])?;
     Ok(())
 }

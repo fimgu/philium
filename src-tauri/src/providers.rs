@@ -1002,10 +1002,6 @@ pub fn migrate_legacy(ctx: &Ctx) {
 }
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    // Price provenance: 'live' (provider /models), 'catalog' (runtime catalog) or 'manual'.
-    for ddl in ["price_cache_read REAL", "price_source TEXT", "priced_at INTEGER"] {
-        let _ = ctx.db.exec(&format!("ALTER TABLE models ADD COLUMN {ddl}"), []);
-    }
     migrate_legacy(ctx);
     sync_routes(ctx);
     // Refresh stale model lists in the background (6h TTL) concurrently.

@@ -639,7 +639,6 @@ mod tests {
     #[tokio::test]
     async fn routed_helper_family_mails_across_models() {
         let ctx = Ctx::test();
-        crate::mail::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','ra','/x/ra',0)", []).unwrap();
         ctx.db.exec(
             "INSERT INTO agents(id,name,repo_id,model_ref,parent_id,strict,created_at,last_active_at) VALUES
@@ -674,7 +673,6 @@ mod tests {
     #[tokio::test]
     async fn skills_and_tools_respect_strict() {
         let ctx = Ctx::test();
-        crate::library::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','same','/one/same',0),('rb','same','/two/same',0)", []).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,model_ref,strict,created_at,last_active_at) VALUES('t1','owl','p/m',0,0,0),('s1','fox','p/m',1,0,0)", []).unwrap();
         ctx.db.exec("UPDATE agents SET repo_id='ra' WHERE id='t1'", []).unwrap();
@@ -685,7 +683,6 @@ mod tests {
             async move { dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap() }
         };
         let text = |r: &Value| r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
-        crate::mail::init(&ctx).unwrap();
         let roster = text(&call("t1","agent_status",json!({})).await);
         assert!(roster.contains("owl") && !roster.contains("ibis"));
         for to in ["all","ibis"] { assert_eq!(call("t1","mail_send",json!({"to":to,"body":"denied"})).await["result"]["isError"],true); }
@@ -838,8 +835,6 @@ mod tests {
     async fn generalized_access_grants_end_to_end() {
         let ctx = Ctx::test();
         crate::access::init(&ctx).unwrap();
-        crate::library::init(&ctx).unwrap();
-        crate::mail::init(&ctx).unwrap();
 
         // Two real git repos + one non-repo external folder containing docs, an image, and a secret.
         let init_git = |dir: &std::path::Path, file: &str, body: &str| {

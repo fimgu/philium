@@ -579,17 +579,7 @@ async fn serve(ctx: Arc<Ctx>, listener: TcpListener) {
     }
 }
 
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sandbox_egress(
-    id TEXT PRIMARY KEY, ts INTEGER NOT NULL, agent TEXT NOT NULL, host TEXT NOT NULL,
-    port INTEGER NOT NULL, allowed INTEGER NOT NULL, bytes INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS sandbox_egress_ts ON sandbox_egress(ts);";
-
-fn setup_db(ctx: &Ctx) -> Result<(), String> {
-    ctx.db.with(|c| c.execute_batch(SCHEMA))
-}
-
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    setup_db(ctx)?;
     let std_l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     std_l.set_nonblocking(true).map_err(|e| e.to_string())?;
     let port = std_l.local_addr().map_err(|e| e.to_string())?.port();
@@ -817,7 +807,6 @@ mod tests {
     #[tokio::test]
     async fn env_and_proxy_allow_deny() {
         let ctx = Ctx::test();
-        setup_db(&ctx).unwrap();
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _ = ctx.egress_url.set(format!("http://{}", l.local_addr().unwrap()));
         tokio::spawn(serve(ctx.clone(), l));
@@ -877,7 +866,6 @@ mod tests {
     #[tokio::test]
     async fn policy_allow_hosts_honored_by_egress_proxy() {
         let ctx = Ctx::test();
-        setup_db(&ctx).unwrap();
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _ = ctx.egress_url.set(format!("http://{}", l.local_addr().unwrap()));
         tokio::spawn(serve(ctx.clone(), l));
@@ -928,7 +916,6 @@ mod tests {
     #[tokio::test]
     async fn real_sandbox_probes() {
         let ctx = Ctx::test();
-        setup_db(&ctx).unwrap();
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _ = ctx.egress_url.set(format!("http://{}", l.local_addr().unwrap()));
         tokio::spawn(serve(ctx.clone(), l));

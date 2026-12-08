@@ -5,10 +5,6 @@ use crate::db::now;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.with(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS mail_reads(message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,agent TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(message_id,agent));"))
-}
-
 /// Root of an agent's helper family: follow parent_id to the top (bounded against cycles).
 fn family_root(ctx: &Ctx, name: &str) -> Option<(String, Value)> {
     let mut row = ctx.db.query("SELECT id,parent_id,repo_id,strict FROM agents WHERE name=?1", [name]).ok()?.pop()?;
@@ -119,7 +115,6 @@ mod tests {
     #[test]
     fn mail_is_redacted_delivered_and_marked_read() {
         let c = Ctx::test();
-        init(&c).unwrap();
         c.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('r1','r1','/tmp/philium-mail-r1',0)", []).unwrap();
         for (id, name) in [("a1", "alice"), ("a2", "bob")] {
             c.db.exec("INSERT INTO agents(id,name,model_ref,repo_id,created_at,last_active_at) VALUES(?1,?2,'p/m','r1',0,0)", [id, name]).unwrap();

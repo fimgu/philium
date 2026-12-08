@@ -20,11 +20,7 @@ const HOUR: i64 = 3_600_000;
 const TERM_GRACE_POLLS: u32 = if cfg!(test) { 10 } else { 50 };
 /// 100 ms polls for a stopped agent's command to exit on its own (3 s; shortened in tests).
 
-fn schema(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.with(|c|c.execute_batch("CREATE TABLE IF NOT EXISTS teardown_proposals (id TEXT PRIMARY KEY, resource_id TEXT NOT NULL, reason TEXT NOT NULL, unsaved INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS proposal_pending ON teardown_proposals(resource_id) WHERE state='pending';"))
-}
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    schema(ctx)?;
     let weak = Arc::downgrade(ctx);
     std::thread::Builder::new()
         .name("philium-reaper".into())
@@ -953,7 +949,6 @@ mod tests {
     #[test]
     fn ledger_proposals_and_approval() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let id = register(&ctx, None, "port", "42000", json!({"orphan":true}));
         assert_eq!(rows(&ctx, None, Some("live")).unwrap().len(), 1);
         let result = sweep(&ctx).unwrap();
@@ -967,7 +962,6 @@ mod tests {
     #[test]
     fn confirmed_removal_lets_go_of_agent_notes_it_cannot_tear_down() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,created_at,last_active_at) VALUES('a','e2e','m','stopped',0,0)", []).unwrap();
         // What agents really record: a free-text process with no PID and an `other` kind.
         let note = |n: &str| json!({ "agent_name": "e2e", "by": "agent", "note": n });
@@ -990,7 +984,6 @@ mod tests {
     #[test]
     fn forget_only_drops_leaked_records() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let leaked = register(&ctx, None, "process", "vite on :42103", json!({}));
         let live = register(&ctx, None, "process", "still running", json!({}));
         ctx.db.exec("UPDATE resources SET state='leaked' WHERE id=?1", [leaked.as_str()]).unwrap();
@@ -1004,7 +997,6 @@ mod tests {
     #[test]
     fn scratch_guard_and_leak() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let p = ctx.root.parent().unwrap().join("user-data");
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("precious"), "keep").unwrap();
@@ -1024,7 +1016,6 @@ mod tests {
     #[test]
     fn dismissed_proposals_do_not_reappear_on_next_sweep() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let id = register(&ctx, None, "port", "42000", json!({"orphan":true}));
         let plan = sweep(&ctx).unwrap();
         let pid = plan["proposals"][0]["id"].as_str().unwrap();
@@ -1037,7 +1028,6 @@ mod tests {
     #[test]
     fn the_spare_worktree_is_not_an_orphan_but_an_unknown_one_is() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let dir = ctx.root.join("worktrees").join("repo");
         std::fs::create_dir_all(dir.join(crate::workspace::STANDBY)).unwrap();
         std::fs::create_dir_all(dir.join("left-behind")).unwrap();
@@ -1048,7 +1038,6 @@ mod tests {
     #[test]
     fn manual_resources_are_not_immediately_orphaned() {
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         register(&ctx, None, "port", "42001", json!({}));
         let plan = sweep(&ctx).unwrap();
         assert_eq!(plan["kept"].as_array().unwrap().len(), 1);
@@ -1060,7 +1049,6 @@ mod tests {
     fn shutdown_stops_owned_group_but_preserves_peer_and_containers() {
         use std::os::unix::process::CommandExt;
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let mut owned = Command::new("sleep")
             .arg("60")
             .process_group(0)
@@ -1098,7 +1086,6 @@ mod tests {
     fn startup_reaps_previous_run_processes_and_releases_dead_ones() {
         use std::os::unix::process::CommandExt;
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let mut leftover = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
         let pid = leftover.id();
         register(&ctx, Some("a"), "process", &pid.to_string(), json!({"pid":pid,"pgid":pid,"what":"hal"}));
@@ -1123,7 +1110,6 @@ mod tests {
             os::unix::process::{CommandExt, ExitStatusExt},
         };
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let mut child = Command::new("sh")
             .args(["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"])
             .stdout(Stdio::piped())
@@ -1171,7 +1157,6 @@ mod tests {
         assert!(err.contains("No such file or directory"), "{err}");
 
         let ctx = Ctx::test();
-        schema(&ctx).unwrap();
         let scan = orphans(&ctx).unwrap();
         let errs = scan["errors"].as_array().unwrap();
         for e in errs {

@@ -112,7 +112,7 @@ fn parts(ctx: &Ctx) -> Vec<Part> {
         Part {
             key: "database",
             label: "Records",
-            paths: ["philium.db", "philium.db-wal"].iter().map(|f| d.join(f)).collect(),
+            paths: [crate::schema::FILE.to_string(), format!("{}-wal", crate::schema::FILE)].iter().map(|f| d.join(f)).collect(),
             rule: "Agents and reviews. Space is given back at start when much of it is free.",
         },
         Part { key: "worktrees", label: "Agent worktrees", paths: vec![ctx.root.join("worktrees")], rule: "One per agent, removed with the agent (Agents, Remove finished)." },

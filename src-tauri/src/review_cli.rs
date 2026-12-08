@@ -91,7 +91,7 @@ fn data_dir() -> Result<PathBuf, String> {
 fn open(data_dir: &PathBuf) -> Result<Arc<Ctx>, String> {
     std::fs::create_dir_all(data_dir).map_err(|e| format!("data folder: {e}"))?;
     crate::secrets::init(data_dir);
-    let db = Db::open(&data_dir.join("philium.db")).map_err(|e| format!("database: {e}"))?;
+    let db = Db::open(&data_dir.join(crate::schema::FILE)).map_err(|e| format!("database: {e}"))?;
     let ctx = Ctx::new(db, data_dir.clone(), crate::philium_root(), Gateway::new(hal::random_token(), None), String::new());
     crate::workspace::init(&ctx)?;
     Ok(ctx)

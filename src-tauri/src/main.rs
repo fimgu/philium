@@ -27,6 +27,7 @@ mod browser;
 mod browser_permission_tests;
 mod ctx;
 mod db;
+mod schema;
 mod gateway;
 mod guard;
 mod hunks;
@@ -397,7 +398,10 @@ fn main() {
                 }
             });
 
-            let db = db::Db::open(&data_dir.join("philium.db")).map_err(|e| format!("database: {e}"))?;
+            if let Some(old) = schema::retire_old(&data_dir) {
+                eprintln!("philium: old database kept as {}", old.display());
+            }
+            let db = db::Db::open(&data_dir.join(schema::FILE)).map_err(|e| format!("database: {e}"))?;
             let ctx = Ctx::new(db, data_dir, philium_root(), gateway.clone(), gateway_url);
             ctx.set_handle(app.handle().clone());
             updater::spawn_background(ctx.clone());
@@ -437,7 +441,7 @@ fn main() {
                 }
             });
 
-            // Keep philium.db-wal from growing without bound between restarts.
+            // Keep store.db-wal from growing without bound between restarts.
             let c_wal = ctx.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -448,9 +452,8 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 16] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 14] = [
                 ("access", access::init),
-                ("library", library::init),
                 ("providers", providers::init),
                 ("sandbox", sandbox::init),
                 ("mcp", mcp::init),
@@ -459,7 +462,6 @@ fn main() {
                 ("agents", agents::init),
                 // After agents: every agent is stopped now, so nothing builds while caches are trimmed.
                 ("storage", storage::init),
-                ("mail", mail::init),
                 ("browser", browser::init),
                 ("stats", stats::init),
                 ("usage", account_usage::init),
@@ -788,7 +790,6 @@ mod e2e {
         h.stop();
 
         // Exercise the production rules builder: standing instructions travel.
-        crate::library::init(&ctx).unwrap();
         let adir = dir.join("agent-hal");
         let mut setup = providers::hal_setup(&ctx, &adir.join("hal"), &providers::ConfigOpts::default());
         setup.config["prompt"] = json!({ "extra": crate::agents::prompt_rules(&ctx, false) });
@@ -819,7 +820,6 @@ mod e2e {
         let router = gw.router();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let ctx = Ctx::new(db::Db::memory(), dir.path().join("data"), dir.path().join("root"), gw.clone(), addr);
-        library::init(&ctx).unwrap();
         let p = Provider { id:"record".into(), name:"Loopback".into(), kind:Kind::OpenaiChat, base_url:url, trusted:true, guard:GuardMode::Redact, enabled:true, default_model:Some("up-model".into()) };
         providers::upsert(&ctx, &p).unwrap();
         gw.set_routes(vec![Route { provider:p, api_key:Some("fixture".into()) }]);

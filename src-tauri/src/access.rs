@@ -40,49 +40,6 @@ use tokio::sync::oneshot;
 
 use crate::ctx::{arg_opt_str, arg_str, Ctx, LockExt};
 
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS access_requests (
-  id TEXT PRIMARY KEY,
-  agent_id TEXT NOT NULL,
-  agent_name TEXT NOT NULL,
-  agent_repo_id TEXT,
-  strict INTEGER NOT NULL DEFAULT 0,
-  provider TEXT NOT NULL DEFAULT '',
-  target_kind TEXT NOT NULL,
-  target_hint TEXT NOT NULL,
-  resolved_repo_id TEXT,
-  resolved_repo_name TEXT,
-  resolved_path TEXT,
-  requested_scopes TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
-  grant_id TEXT,
-  decision_note TEXT,
-  created_at INTEGER NOT NULL,
-  resolved_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS access_requests_status_created ON access_requests(status, created_at);
-CREATE INDEX IF NOT EXISTS access_requests_agent_status ON access_requests(agent_id, status);
-
-CREATE TABLE IF NOT EXISTS access_grants (
-  id TEXT PRIMARY KEY,
-  agent_id TEXT,
-  source_repo_id TEXT,
-  target_kind TEXT NOT NULL,
-  target_repo_id TEXT,
-  target_path TEXT NOT NULL,
-  label TEXT NOT NULL,
-  scopes TEXT NOT NULL,
-  lifetime TEXT NOT NULL,
-  uses_remaining INTEGER,
-  strict_allowed INTEGER NOT NULL DEFAULT 0,
-  created_by TEXT NOT NULL DEFAULT 'user',
-  created_at INTEGER NOT NULL,
-  revoked_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS access_grants_agent_revoked ON access_grants(agent_id, revoked_at);
-CREATE INDEX IF NOT EXISTS access_grants_source_repo_revoked ON access_grants(source_repo_id, revoked_at);
-"#;
 
 const VALID_SCOPES: &[&str] = &["read", "code", "context", "communicate", "write"];
 const PERSONAL_FOLDERS: &[&str] = &[
@@ -137,7 +94,6 @@ impl Drop for WaiterGuard {
 /// Idempotently initialize the `access_requests` and `access_grants` tables
 /// and expire any stale pending requests left over from a previous crash.
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.with(|c| c.execute_batch(SCHEMA))?;
     let now = crate::db::now();
     ctx.db.exec(
         "UPDATE access_requests SET status='expired', resolved_at=?1 WHERE status='pending'",

@@ -4,17 +4,6 @@ use crate::{ctx::Ctx, db, gateway::Activity};
 use std::sync::{Arc, OnceLock};
 static SESSION: OnceLock<String> = OnceLock::new();
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.exec("CREATE TABLE IF NOT EXISTS stats_seen (session TEXT NOT NULL, activity_id INTEGER NOT NULL, PRIMARY KEY(session,activity_id))",[])?;
-    ctx.db.exec("CREATE TABLE IF NOT EXISTS stats_outcomes (request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE, state TEXT NOT NULL)",[])?;
-    let _ = ctx.db.exec("ALTER TABLE requests ADD COLUMN repo_id TEXT", []);
-    // 'estimated' (priced), 'included' (subscription) or 'unknown' (no runtime price).
-    let _ = ctx.db.exec("ALTER TABLE requests ADD COLUMN billing TEXT", []);
-    let _ = ctx.db.exec("ALTER TABLE models ADD COLUMN price_cache_read REAL", []);
-    ctx.db.exec("CREATE INDEX IF NOT EXISTS requests_repo_ts ON requests(repo_id, ts)", [])?;
-    let _ = ctx.db.exec(
-        "UPDATE requests SET repo_id = (SELECT a.repo_id FROM agents a WHERE a.name = requests.agent_id OR a.id = requests.agent_id LIMIT 1) WHERE repo_id IS NULL AND agent_id IS NOT NULL",
-        [],
-    );
     ctx.db.exec(
         "DELETE FROM requests WHERE ts < ?1",
         [db::now() - 30 * 86_400_000],
@@ -64,7 +53,6 @@ pub fn record(ctx: &Arc<Ctx>, a: &Activity) {
             _ => None,
         };
         tx.execute("INSERT INTO requests(ts,agent_id,provider_id,model,status,tokens_in,tokens_out,tokens_cached,ttft_ms,duration_ms,tps,cost,guard_action,repo_id,billing) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![a.started_ms as i64,a.agent,a.provider,model,a.status,a.input_tokens.unwrap_or(0).min(i64::MAX as u64) as i64,a.output_tokens.unwrap_or(0).min(i64::MAX as u64) as i64,a.cached_tokens.unwrap_or(0).min(i64::MAX as u64) as i64,a.ttft_ms.map(|n|n.min(i64::MAX as u64) as i64),a.duration_ms.map(|n|n.min(i64::MAX as u64) as i64),tps,cost,a.guard,repo_id,billing])?;
-        tx.execute("INSERT INTO stats_outcomes(request_id,state) VALUES(?1,?2)",rusqlite::params![tx.last_insert_rowid(),a.state])?;
         tx.commit()
     });
     if let Err(e) = result {

@@ -7,49 +7,8 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS pr_reviews(id TEXT PRIMARY KEY, repo TEXT NOT NULL, origin TEXT NOT NULL, pr INTEGER NOT NULL,
-  base TEXT NOT NULL, head TEXT NOT NULL, state TEXT NOT NULL, verdict TEXT NOT NULL DEFAULT 'pending',
-  lead TEXT, own INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
-  auto INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, finished INTEGER,
-  posted_url TEXT, summary TEXT, error TEXT, prev TEXT);
-CREATE INDEX IF NOT EXISTS pr_reviews_lookup ON pr_reviews(repo,pr,started);
-CREATE TABLE IF NOT EXISTS pr_items(id TEXT PRIMARY KEY, review TEXT NOT NULL REFERENCES pr_reviews(id) ON DELETE CASCADE,
-  key TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
-  author TEXT NOT NULL DEFAULT '', human INTEGER NOT NULL DEFAULT 1, required INTEGER NOT NULL DEFAULT 1,
-  path TEXT, line INTEGER, status TEXT NOT NULL DEFAULT 'open', severity INTEGER, origin TEXT, evidence TEXT,
-  agent TEXT, verify TEXT NOT NULL DEFAULT 'none', verifier TEXT, verify_evidence TEXT,
-  prev_status TEXT, prev_evidence TEXT, updated INTEGER NOT NULL, UNIQUE(review,key));
-CREATE TABLE IF NOT EXISTS pr_review_agents(review TEXT NOT NULL REFERENCES pr_reviews(id) ON DELETE CASCADE,
-  agent_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(review,agent_id));
-CREATE TABLE IF NOT EXISTS pr_notes(id TEXT PRIMARY KEY, repo TEXT NOT NULL, pr INTEGER NOT NULL, text TEXT NOT NULL,
-  must INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
-"#;
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
-    ctx.db.with(|c| c.execute_batch(SCHEMA))?;
-    // Added after the first cut: how a finding's verdict was established, and the PR-level
-    // coverage/errors a snapshot could not fully fetch. ALTER is idempotent; "duplicate column"
-    // means an earlier run already added it.
-    for sql in [
-        "ALTER TABLE pr_items ADD COLUMN basis TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN coverage TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN errors TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN github_login TEXT",
-        // Policy (docs/pr-review-policy.md): the effective policy JSON, the mode actually used
-        // and the level, tokens spent by the review's agent tree, and what observe would post.
-        "ALTER TABLE pr_reviews ADD COLUMN policy TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN mode TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN level TEXT",
-        "ALTER TABLE pr_reviews ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE pr_reviews ADD COLUMN would_post TEXT",
-    ] {
-        if let Err(e) = ctx.db.exec(sql, []) {
-            if !e.contains("duplicate column") {
-                return Err(e);
-            }
-        }
-    }
     // No process survives a restart: reviews that were running are resumable (their agent trees
     // are gone, so they are marked failed with a reason the person can rerun from).
     ctx.db.exec(
