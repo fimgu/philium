@@ -775,9 +775,9 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
         }
     }
     // Registered Git worktrees can survive manual moves, so also compare Git's own registry.
-    for r in ctx.db.query("SELECT * FROM repos", [])? {
+    for r in crate::repos::list(&ctx.db)? {
         match crate::workspace::git(
-            Path::new(strval(&r, "path")?),
+            &r.dir(),
             &["worktree", "list", "--porcelain"],
         ) {
             Ok(s) => {
@@ -787,7 +787,7 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
                         && !known("worktree", line)
                         && !found.iter().any(|f| f["handle"] == line)
                     {
-                        found.push(json!({"kind":"worktree","handle":line,"repo_id":r["id"],"unsaved":true}));
+                        found.push(json!({"kind":"worktree","handle":line,"repo_id":r.id,"unsaved":true}));
                     }
                 }
             }

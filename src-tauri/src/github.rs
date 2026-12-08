@@ -251,8 +251,8 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
         _ => {}
     }
     let repo = arg_str(&a, "repo_id")?;
-    let remote = ctx.db.query("SELECT remote_url FROM repos WHERE id=?", [&repo])?;
-    let o = origin(remote.first().and_then(|v| v["remote_url"].as_str()).unwrap_or(""))?;
+    let remote = crate::repos::get(&ctx.db, &repo)?;
+    let o = origin(remote.as_ref().map(|r| r.remote()).unwrap_or(""))?;
     match method {
  "accounts" => Ok(json!({"accounts": list_accounts().await?})),
  "connect" => {

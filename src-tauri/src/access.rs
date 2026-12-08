@@ -78,6 +78,12 @@ struct RepoInfo {
     path: String,
 }
 
+impl From<crate::repos::Repo> for RepoInfo {
+    fn from(r: crate::repos::Repo) -> Self {
+        RepoInfo { id: r.id, name: r.name, path: r.path }
+    }
+}
+
 fn pending_waiters() -> &'static Mutex<HashMap<String, oneshot::Sender<Value>>> {
     static WAITERS: OnceLock<Mutex<HashMap<String, oneshot::Sender<Value>>>> = OnceLock::new();
     WAITERS.get_or_init(Default::default)
@@ -344,16 +350,7 @@ fn load_agent(ctx: &Ctx, agent_id: &str) -> Option<AgentInfo> {
 }
 
 fn load_repo_by_id(ctx: &Ctx, repo_id: &str) -> Option<RepoInfo> {
-    let rows = ctx
-        .db
-        .query("SELECT id, name, path FROM repos WHERE id=?1", [repo_id])
-        .ok()?;
-    let r = rows.first()?;
-    Some(RepoInfo {
-        id: r["id"].as_str()?.to_string(),
-        name: r["name"].as_str().unwrap_or("").to_string(),
-        path: r["path"].as_str().unwrap_or("").to_string(),
-    })
+    crate::repos::get(&ctx.db, repo_id).ok().flatten().map(RepoInfo::from)
 }
 
 fn find_repo_by_hint(ctx: &Ctx, hint: &str) -> Option<RepoInfo> {
@@ -367,17 +364,8 @@ fn find_repo_by_hint(ctx: &Ctx, hint: &str) -> Option<RepoInfo> {
         if let Some(r) = load_repo_by_id(ctx, t) {
             return Some(r);
         }
-        if let Ok(rows) = ctx.db.query(
-            "SELECT id, name, path FROM repos WHERE name=?1 OR LOWER(name)=LOWER(?1) ORDER BY CASE WHEN name=?1 THEN 0 ELSE 1 END LIMIT 1",
-            [t],
-        ) {
-            if let Some(r) = rows.first() {
-                return Some(RepoInfo {
-                    id: r["id"].as_str()?.to_string(),
-                    name: r["name"].as_str().unwrap_or("").to_string(),
-                    path: r["path"].as_str().unwrap_or("").to_string(),
-                });
-            }
+        if let Some(r) = crate::repos::by_name(&ctx.db, t).ok().flatten() {
+            return Some(r.into());
         }
     }
 
@@ -385,17 +373,10 @@ fn find_repo_by_hint(ctx: &Ctx, hint: &str) -> Option<RepoInfo> {
     let expanded = expand_tilde_str(t);
     if expanded.is_absolute() {
         let target_variants = path_variants(&expanded);
-        if let Ok(rows) = ctx.db.query("SELECT id, name, path FROM repos", []) {
-            for r in rows {
-                let Some(rp) = r["path"].as_str() else { continue };
-                let repo_variants = path_variants(&expand_tilde_str(rp));
-                if target_variants.iter().any(|tv| repo_variants.contains(tv)) {
-                    return Some(RepoInfo {
-                        id: r["id"].as_str()?.to_string(),
-                        name: r["name"].as_str().unwrap_or("").to_string(),
-                        path: rp.to_string(),
-                    });
-                }
+        for r in crate::repos::list(&ctx.db).unwrap_or_default() {
+            let repo_variants = path_variants(&expand_tilde_str(&r.path));
+            if target_variants.iter().any(|tv| repo_variants.contains(tv)) {
+                return Some(r.into());
             }
         }
     }
@@ -1618,16 +1599,12 @@ fn rpc_revoke(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
 }
 
 fn rpc_catalog(ctx: &Ctx, args: &Value) -> Result<Value, String> {
-    let rows = match arg_opt_str(args, "exclude_repo_id").filter(|s| !s.is_empty()) {
-        Some(ex) => ctx.db.query(
-            "SELECT id, name, path, default_branch FROM repos WHERE id != ?1 ORDER BY LOWER(name) ASC, name ASC",
-            [ex],
-        )?,
-        None => ctx.db.query(
-            "SELECT id, name, path, default_branch FROM repos ORDER BY LOWER(name) ASC, name ASC",
-            [],
-        )?,
-    };
+    let ex = arg_opt_str(args, "exclude_repo_id").filter(|s| !s.is_empty());
+    let rows = crate::repos::list(&ctx.db)?
+        .into_iter()
+        .filter(|r| Some(&r.id) != ex.as_ref())
+        .map(|r| json!({"id": r.id, "name": r.name, "path": r.path, "default_branch": r.default_branch}))
+        .collect();
     Ok(Value::Array(rows))
 }
 

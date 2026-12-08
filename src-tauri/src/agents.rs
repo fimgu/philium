@@ -471,7 +471,7 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
         None => free_names(ctx, 1).remove(0),
     };
     if let Some(r) = &req.repo_id {
-        if ctx.db.query("SELECT id FROM repos WHERE id=?1", [r])?.is_empty() {
+        if crate::repos::get(&ctx.db, r)?.is_none() {
             return Err("unknown repo".into());
         }
     }
@@ -623,11 +623,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     let docs_fut = {
         let doc_root = worktree.clone().or_else(|| {
             row["repo_id"].as_str().and_then(|repo_id| {
-                ctx.db
-                    .query("SELECT path FROM repos WHERE id=?1 LIMIT 1", [repo_id])
-                    .ok()
-                    .and_then(|r| r.into_iter().next())
-                    .and_then(|r| r["path"].as_str().map(PathBuf::from))
+                crate::repos::get(&ctx.db, repo_id).ok().flatten().map(|r| r.dir())
             })
         });
         async move {

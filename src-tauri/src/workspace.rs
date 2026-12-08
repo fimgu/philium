@@ -239,12 +239,8 @@ fn safe_name(name: &str) -> Result<&str, String> {
         Ok(name)
     }
 }
-pub fn repo(ctx: &Arc<Ctx>, id: &str) -> Option<Value> {
-    ctx.db
-        .query("SELECT * FROM repos WHERE id=?1", [id])
-        .ok()?
-        .into_iter()
-        .next()
+pub fn repo(ctx: &Ctx, id: &str) -> Option<Value> {
+    crate::repos::get(&ctx.db, id).ok().flatten().map(|r| r.json())
 }
 /// The repo's folder, or a clear error when it was deleted, renamed or moved.
 pub fn repo_dir(r: &Value) -> Result<PathBuf, String> {
@@ -282,13 +278,10 @@ fn relocate(ctx: &Arc<Ctx>, id: &str, path: &str) -> Result<Value, String> {
         return Err(format!("{} is a different repository (no shared first commit or origin remote)", dir.display()));
     }
     let ds = dir.to_string_lossy().to_string();
-    if ctx.db.query("SELECT id FROM repos WHERE path=?1 AND id!=?2", params![ds, id])?.first().is_some() {
+    if crate::repos::by_path(&ctx.db, &ds)?.is_some_and(|o| o.id != id) {
         return Err("Another repo already uses that folder".into());
     }
-    ctx.db.exec(
-        "UPDATE repos SET path=?2, remote_url=COALESCE(?3, remote_url), root_commits=?4 WHERE id=?1",
-        params![id, ds, remote, roots.join(",")],
-    )?;
+    crate::repos::set_location(&ctx.db, id, &ds, remote.as_deref(), &roots.join(","))?;
     ctx.log_event("repo_relocated", None, &json!({"id":id,"from":old_path,"to":ds}));
     invalidate_status_cache();
     ctx.emit("workspace:changed", json!({"repo_id":id}));
@@ -318,13 +311,8 @@ fn add_repo(ctx: &Arc<Ctx>, path: &str) -> Result<Value, String> {
         .map_err(|_| format!("{} is not inside a Git repository", path.display()))?;
     let path = std::fs::canonicalize(top).map_err(|e| e.to_string())?;
     let path_str = path.to_string_lossy().to_string();
-    if let Some(row) = ctx
-        .db
-        .query("SELECT * FROM repos WHERE path=?1", [&path_str])?
-        .into_iter()
-        .next()
-    {
-        return Ok(row);
+    if let Some(r) = crate::repos::by_path(&ctx.db, &path_str)? {
+        return Ok(r.json());
     }
     let branch = git(
         &path,
@@ -337,10 +325,10 @@ fn add_repo(ctx: &Arc<Ctx>, path: &str) -> Result<Value, String> {
     let remote = git(&path, &["remote", "get-url", "origin"]).ok();
     let id = new_id();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,remote_url,added_at) VALUES(?1,?2,?3,?4,?5,?6)", params![id,name,path_str,branch,remote,now()])?;
-    let _ = ctx.db.exec("UPDATE repos SET root_commits=?2 WHERE id=?1", params![id, repo_identity(&path).0.join(",")]);
+    let roots = repo_identity(&path).0.join(",");
+    let r = crate::repos::insert(&ctx.db, &id, &name, &path_str, &branch, remote.as_deref(), Some(&roots).filter(|s| !s.is_empty()).map(String::as_str))?;
     changed(ctx);
-    repo(ctx, &id).ok_or_else(|| "Repository registration failed".into())
+    Ok(r.json())
 }
 /// The remote's own default branch as last fetched, read locally: (branch name, remote ref).
 /// Prefers `origin` when several remotes say, as `start_point` does.
@@ -391,7 +379,7 @@ pub fn agent_worktree(ctx: &Ctx, agent_id: &str) -> Result<PathBuf, String> {
     if w["repo_id"].as_str() != Some(repo) {
         return Err("Worktree does not belong to the agent's repository".into());
     }
-    let repo_path = ctx.db.query("SELECT path FROM repos WHERE id=?1", [repo])?.into_iter().next().and_then(|r| r["path"].as_str().map(PathBuf::from)).ok_or("unknown repo")?;
+    let repo_path = crate::repos::get(&ctx.db, repo)?.map(|r| r.dir()).ok_or("unknown repo")?;
     let wt = PathBuf::from(text(&w, "path")?);
     let common = |p: &Path| -> Result<PathBuf, String> {
         let dir = git(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
@@ -768,8 +756,9 @@ pub(crate) fn recover_worktree(ctx: &Arc<Ctx>, path: &Path) -> Result<String, St
     )?;
     let common = std::fs::canonicalize(common).map_err(|e| e.to_string())?;
     let mut matched = None;
-    for r in ctx.db.query("SELECT * FROM repos", [])? {
-        let p = Path::new(text(&r, "path")?);
+    for r in crate::repos::list(&ctx.db)? {
+        let p = r.dir();
+        let p = p.as_path();
         if let Ok(c) = git(
             p,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -781,10 +770,7 @@ pub(crate) fn recover_worktree(ctx: &Arc<Ctx>, path: &Path) -> Result<String, St
         }
     }
     let r = matched.ok_or("Orphan does not belong to a registered repository")?;
-    let base = r["integration_branch"]
-        .as_str()
-        .or(r["default_branch"].as_str())
-        .ok_or("Repository has no base")?;
+    let base = r.integration_branch.as_deref().unwrap_or(&r.default_branch);
     let base = git(path, &["merge-base", base, "HEAD"])?;
     let id = new_id();
     let owner = branch.split('/').nth(1).unwrap_or("");
@@ -794,7 +780,7 @@ pub(crate) fn recover_worktree(ctx: &Arc<Ctx>, path: &Path) -> Result<String, St
         .first()
         .and_then(|r| r["id"].as_str())
         .map(str::to_owned);
-    ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,text(&r,"id")?,agent,path.to_string_lossy(),branch,base,now()])?;
+    ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,r.id,agent,path.to_string_lossy(),branch,base,now()])?;
     ctx.log_event(
         "workspace:recovered",
         agent.as_deref(),
@@ -873,7 +859,11 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             Ok(json!({"repo_id":id,"path":r["path"],"agents":agents,"agent_total":all_agents.len(),"attention":needs,"coordinators":coordinators,"worktrees":worktrees,"resources":resources}))
         }
         "repos_list" => {
-            let mut rows = ctx.db.query("SELECT r.*,(SELECT count(*) FROM worktrees w WHERE w.repo_id=r.id) AS worktree_count FROM repos r ORDER BY name", [])?;
+            let mut rows: Vec<Value> = crate::repos::list(&ctx.db)?.iter().map(|r| r.json()).collect();
+            for r in &mut rows {
+                let n = ctx.db.query("SELECT count(*) AS n FROM worktrees WHERE repo_id=?1", [r["id"].as_str().unwrap_or("")])?;
+                r["worktree_count"] = n.first().map(|x| x["n"].clone()).unwrap_or(json!(0));
+            }
             let cache_key = (ctx.root.clone(), "repos_list".to_string());
             let fp = paths_fingerprint(rows.iter().filter_map(|r| r["path"].as_str()));
             let cache = STATUS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -903,7 +893,9 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                 if r["root_commits"].is_null() {
                     let roots = repo_identity(p).0.join(",");
                     if !roots.is_empty() {
-                        let _ = ctx.db.exec("UPDATE repos SET root_commits=?2 WHERE id=?1", params![text(r, "id")?, roots]);
+                        if let Err(e) = crate::repos::set_root_commits(&ctx.db, text(r, "id")?, &roots) {
+                            eprintln!("philium: repo root commits: {e}");
+                        }
                     }
                 }
                 match git(p, &["status", "--porcelain=v2", "--branch", "--untracked-files=all"]) {
@@ -980,7 +972,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             {
                 return Err("Remove managed worktrees before unregistering this repository".into());
             }
-            ctx.db.exec("DELETE FROM repos WHERE id=?1", [id])?;
+            crate::repos::delete(&ctx.db, &id)?;
             changed(ctx);
             Ok(Value::Null)
         }
@@ -999,10 +991,10 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                         )?;
                         start_point(Path::new(text(&r, "path")?), name)?;
                     }
-                    ctx.db.exec(
-                        &format!("UPDATE repos SET {key}=?1 WHERE id=?2"),
-                        params![v.as_str(), id],
-                    )?;
+                    match (key, v.as_str()) {
+                        ("default_branch", Some(b)) => crate::repos::set_default_branch(&ctx.db, &id, b)?,
+                        (_, b) => crate::repos::set_integration_branch(&ctx.db, &id, b)?,
+                    }
                 }
             }
             changed(ctx);
@@ -1022,7 +1014,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                     let prefix = format!("{remote}/");
                     let head_branch = sym.strip_prefix(&prefix).unwrap_or(&sym).trim();
                     if !head_branch.is_empty() && r["default_branch"].as_str() != Some(head_branch) {
-                        let _ = ctx.db.exec("UPDATE repos SET default_branch=?2 WHERE id=?1", params![id, head_branch]);
+                        crate::repos::set_default_branch(&ctx.db, &id, head_branch)?;
                     }
                 }
             }
@@ -1269,7 +1261,7 @@ fn path_status(path: &Path, target: &str) -> Value {
 
 /// Discover all worktrees of `repo_id` (main checkout + Philium-managed + pre-existing external git worktrees).
 pub fn discover_worktrees(ctx: &Ctx, repo_id: &str) -> Result<Vec<Value>, String> {
-    let r = ctx.db.query("SELECT * FROM repos WHERE id=?1", [repo_id])?.into_iter().next().ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
+    let r = repo(ctx, repo_id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
     let repo_path = repo_dir(&r)?;
     let target = r["integration_branch"]
         .as_str()
@@ -1433,7 +1425,7 @@ fn parse_branches_with_ab(out: &str, target: &str) -> Vec<Value> {
 
 /// Local Git landscape. Network PR reads are added only by the callers that request them.
 pub fn repo_landscape(ctx: &Ctx, repo_id: &str) -> Result<Value, String> {
-    let r = ctx.db.query("SELECT * FROM repos WHERE id=?1", [repo_id])?.into_iter().next().ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
+    let r = repo(ctx, repo_id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
     let p = repo_dir(&r)?;
     let target = r["integration_branch"]
         .as_str()

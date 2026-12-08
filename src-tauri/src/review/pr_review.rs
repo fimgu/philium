@@ -218,7 +218,7 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
     let invalid = |e: String| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":"invalid","error":e});
     let (mut eff, touches) = match repo_path(ctx, repo) {
         Ok(dir) => {
-            let remote = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo]).ok().and_then(|r| r.first().and_then(|v| v["remote_url"].as_str().map(str::to_string))).unwrap_or_default();
+            let remote = crate::repos::get(&ctx.db, repo).ok().flatten().and_then(|r| r.remote_url).unwrap_or_default();
             let env = crate::agents::account_git_env(ctx, &remote);
             match changed_files(&dir, base, head, &env).await {
                 // Without the changed files the rules cannot be matched: never resolve on [].
@@ -364,13 +364,12 @@ fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
 // -------- RPC --------
 
 fn origin_for(ctx: &Ctx, repo: &str) -> Result<String, String> {
-    let r = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo])?;
-    crate::github::origin_of(r.first().and_then(|v| v["remote_url"].as_str()).unwrap_or(""))
+    let r = crate::repos::get(&ctx.db, repo)?;
+    crate::github::origin_of(r.as_ref().map(|r| r.remote()).unwrap_or(""))
 }
 
 fn repo_path(ctx: &Ctx, repo: &str) -> Result<std::path::PathBuf, String> {
-    let r = ctx.db.query("SELECT path FROM repos WHERE id=?1", [repo])?;
-    r.first().and_then(|v| v["path"].as_str()).map(std::path::PathBuf::from).ok_or_else(|| "Checkout unavailable".into())
+    crate::repos::get(&ctx.db, repo)?.map(|r| r.dir()).ok_or_else(|| "Checkout unavailable".into())
 }
 
 fn parse_pr_url(url: &str, expected: &str) -> Result<i64, String> {
@@ -1152,10 +1151,10 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
         return Ok(());
     }
     let auto = ctx.db.kv_get("pr_review.auto").as_deref() == Some("1");
-    let repos = ctx.db.query("SELECT id,remote_url FROM repos", [])?;
+    let repos = crate::repos::list(&ctx.db)?;
     for repo in &repos {
-        let Some(id) = repo["id"].as_str() else { continue };
-        let Ok(origin) = crate::github::origin_of(repo["remote_url"].as_str().unwrap_or("")) else { continue };
+        let id = repo.id.as_str();
+        let Ok(origin) = crate::github::origin_of(repo.remote()) else { continue };
         let Some(login) = crate::github::selected_login(&origin) else { continue };
         if auto {
             if let Ok(prs) = pr_github::review_requested(&origin).await {

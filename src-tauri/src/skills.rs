@@ -21,9 +21,8 @@ pub fn global_dir() -> PathBuf {
 }
 
 fn repo_dir(ctx: &Ctx, repo_id: &str) -> Result<PathBuf, String> {
-    let rows = ctx.db.query("SELECT path FROM repos WHERE id=?1", [repo_id])?;
-    let p = rows.first().and_then(|r| r["path"].as_str()).ok_or("unknown repo")?;
-    Ok(Path::new(p).join(".philium/skills"))
+    let r = crate::repos::get(&ctx.db, repo_id)?.ok_or("unknown repo")?;
+    Ok(r.dir().join(".philium/skills"))
 }
 
 pub fn valid_name(name: &str) -> bool {

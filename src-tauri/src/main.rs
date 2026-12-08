@@ -27,6 +27,7 @@ mod browser;
 mod browser_permission_tests;
 mod ctx;
 mod db;
+mod repos;
 mod schema;
 mod gateway;
 mod guard;

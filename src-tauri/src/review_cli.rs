@@ -100,15 +100,10 @@ fn open(data_dir: &PathBuf) -> Result<Arc<Ctx>, String> {
 /// The repository and pull request a GitHub URL points at, and the review Philium has for it.
 fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), String> {
     let (origin, pr) = parse_pr_url(url)?;
-    let repos = ctx.db.query("SELECT id, remote_url FROM repos", [])?;
-    let id = repos
+    let id = crate::repos::list(&ctx.db)?
         .into_iter()
-        .find(|r| {
-            r["remote_url"]
-                .as_str()
-                .is_some_and(|u| crate::github::origin_of(u).is_ok_and(|o| o == origin))
-        })
-        .and_then(|r| r["id"].as_str().map(str::to_string))
+        .find(|r| crate::github::origin_of(r.remote()).is_ok_and(|o| o == origin))
+        .map(|r| r.id)
         .ok_or(format!("{origin} is not a repository in Philium"))?;
     let mut rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", rusqlite::params![id, pr])?;
     let review = rows.pop().map(|r| {

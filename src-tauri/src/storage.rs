@@ -325,7 +325,7 @@ fn cache_roots(ctx: &Ctx) -> Vec<PathBuf> {
 
 /// Shared Rust build folders (`cargo-target/<repo_id>`) of repositories no longer registered.
 fn orphan_build_dirs(ctx: &Ctx, freed: &mut u64, steps: &mut Vec<String>) {
-    let repos: std::collections::HashSet<String> = ctx.db.query("SELECT id FROM repos", []).unwrap_or_default().iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+    let repos: std::collections::HashSet<String> = crate::repos::list(&ctx.db).unwrap_or_default().into_iter().map(|r| r.id).collect();
     for (dir, what) in [("cargo-target", "shared Rust build folder")] {
         let Ok(rd) = std::fs::read_dir(ctx.data_dir.join(dir)) else { continue };
         let mut n = 0;
