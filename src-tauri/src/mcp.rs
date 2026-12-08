@@ -153,7 +153,7 @@ pub fn tool_list() -> Vec<Value> {
         t("mail_send", "Message a named agent in your workspace (same model and trust level, or your own Standard helper family: lead, helpers and their siblings), a Standard agent in another repo you hold a `communicate` grant for, or \"you\" for the human. No broadcasts.",
           json!({ "to": s, "body": s }), &["to", "body"]),
         t("mail_read", "Read your inbox (marks messages read). To wait for helpers, pass `wait_s` (max 300): it returns as soon as unread mail arrives or the time passes. Use it instead of sleeping with other tools.", json!({ "unread_only": b, "wait_s": i }), &[]),
-        t("agent_spawn", "Start a helper agent. It gets its own worktree of the same repo and its own session.",
+        t("agent_spawn", "Start a helper agent with its own session. It works in your checkout with you: give each helper its own files. Readers (explore, verify, escalate) cannot edit; edits to a file another agent is editing are refused until it is done.",
           json!({ "name": s, "brief": s, "model": s, "role": s,
                   "job": { "type": "string", "enum": ["explore", "test", "code", "verify", "escalate"], "description": "explore: read and search. test: build, run tests, exercise the product. code: write code (default). verify: decide on another agent's finding (default for reviewer/verifier roles). escalate: decide an escalated (disputed or P0/P1) review item on a stronger model. Philium picks the cheapest fitting model for explore, test and verify." } }), &["brief"]),
         t("helper_models", "Models you may give a helper in agent_spawn, with each provider's current usage and whether it is busy, plus who picks in this workspace (you, the workspace rules, or nobody). Disabled and untrusted providers never appear.", json!({}), &[]),
@@ -163,6 +163,7 @@ pub fn tool_list() -> Vec<Value> {
                   "text": s, "status": { "type": "string", "enum": ["pending", "active", "done", "blocked"] } }, "required": ["text"] } } }, "required": ["items"] } } }), &["intent", "phases"]),
         t("agent_status", "Status of workspace agents, or agents in a granted external repo (`repo`, requires `communicate` scope), or one by name.", json!({ "name": s, "repo": s }), &[]),
         t("agent_stop", "Stop a helper agent you spawned.", json!({ "name": s }), &["name"]),
+        t("file_locks", "Files in your tree's shared checkout that an agent is editing right now, and who. An edit to a file someone else holds is refused; it frees when their turn ends.", json!({}), &[]),
         t("shell_run", "Run a command in your persistent interactive shell (bash), visible live to the human. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id and wait_s: 60 until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
           json!({ "command": s, "cwd": s, "timeout_secs": i, "background": b, "title": s, "shell": s }), &["command"]),
         t("shell_open", "Open another persistent shell by name (for example \"dev\" or \"tests\") when your main shell is busy or you want a separate session. Use the name with shell_run's shell argument. Returns the terminal id.",
@@ -328,7 +329,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                     strict,
                     base: None,
                     route_reason: route_reason.clone(),
-                    // Reading, judging and escalating need no checkout of their own.
+                    // Reading, judging and escalating never edit the tree's checkout.
                     share_checkout: job.read_only(),
                 },
             )?;
@@ -558,6 +559,11 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
         "pr_item_result" => crate::review::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
         "pr_item_verify" => crate::review::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
         "pr_review_submit" => crate::review::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
+        "file_locks" => {
+            let owner = crate::agents::checkout_owner(ctx, agent);
+            let held = crate::locks::held(&owner, crate::db::now());
+            Ok(json!(held.iter().map(|(f, h)| json!({ "file": f, "agent": h.name, "mine": h.agent == agent })).collect::<Vec<_>>()))
+        }
         "resource_register" => {
             let kind = arg(&a, "kind")?;
             const KINDS: &[&str] =

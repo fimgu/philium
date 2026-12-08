@@ -167,7 +167,7 @@ CREATE INDEX IF NOT EXISTS worktrees_repo_state ON worktrees(repo_id, state);
 "#;
 
 /// Review items record why a check went to a stronger model (issue #5, item 26); read-only
-/// helpers work in another agent's checkout instead of their own worktree (item 27).
+/// helpers work in their tree root's checkout instead of their own worktree (items 27, 32).
 const V2: &str = "ALTER TABLE pr_items ADD COLUMN escalation TEXT;
 ALTER TABLE agents ADD COLUMN checkout_of TEXT;
 ALTER TABLE pr_items ADD COLUMN carried TEXT;

@@ -32,6 +32,7 @@ mod schema;
 mod gateway;
 mod guard;
 mod hunks;
+mod locks;
 mod inspect;
 mod hal;
 mod library;
@@ -814,6 +815,87 @@ mod e2e {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn tree_helpers_edit_one_checkout_under_file_locks() {
+        if !hal::server_path().exists() {
+            eprintln!("skipping: no sidecar at {}", hal::server_path().display());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("philium-locks-{}", hal::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Upstream: a brief naming FILE:<x> writes <x> once, then the helper says done.
+        let app = axum::Router::new().route(
+            "/v1/{*rest}",
+            axum::routing::any(|body: String| async move {
+                if !body.contains("\"stream\":true") {
+                    return ([("content-type", "application/json")], r#"{"data":[{"id":"up-model"}]}"#.to_string());
+                }
+                let file = ["a.txt", "b.txt"].into_iter().find(|f| body.contains(&format!("FILE:{f}")));
+                let delta = match file.filter(|_| !body.contains("\"role\":\"tool\"")) {
+                    Some(f) => {
+                        let args = serde_json::to_string(&json!({"path": f, "content": "hi\n"})).unwrap();
+                        json!({"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write","arguments":args}}]})
+                    }
+                    None => json!({"role":"assistant","content":"done"}),
+                };
+                let fin = if delta.get("tool_calls").is_some() { "tool_calls" } else { "stop" };
+                let sse = format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
+                    json!({"choices":[{"index":0,"delta":{},"finish_reason":fin}],"usage":{"prompt_tokens":21,"completion_tokens":2}}),
+                );
+                ([("content-type", "text/event-stream")], sse)
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let up = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let gw = Gateway::new(hal::random_token(), None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let router = gw.router();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let ctx = Ctx::new(db::Db::memory(), dir.join("data"), dir.join("root"), gw.clone(), addr);
+        let p = Provider { id:"record".into(), name:"Loopback".into(), kind:Kind::OpenaiChat, base_url:url, trusted:true, guard:GuardMode::Redact, enabled:true, default_model:Some("up-model".into()) };
+        providers::upsert(&ctx, &p).unwrap();
+        gw.set_routes(vec![Route { provider:p, api_key:Some("fixture".into()) }]);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README"), "x\n").unwrap();
+        for args in [&["init","-b","main"][..], &["add","README"], &["-c","user.name=Test","-c","user.email=fixture@example.invalid","commit","-m","fixture"]] { workspace::git(&repo,args).unwrap(); }
+        ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r','repo',?1,'main',0)", [repo.to_str().unwrap()]).unwrap();
+        ctx.db.exec("INSERT INTO agents(id,name,model_ref,repo_id,created_at,last_active_at) VALUES('lead','lead','record/up-model','r',0,0)", []).unwrap();
+        let wt = workspace::create_worktree(&ctx, "r", Some("lead"), "lead", None).unwrap().path;
+        // Another agent of the tree is editing b.txt.
+        crate::locks::claim("lead", "b.txt", "other", "other", db::now()).unwrap();
+        let mut ids = vec![];
+        for (n, f) in [("helper-a", "a.txt"), ("helper-b", "b.txt")] {
+            let r = mcp::call_tool(&ctx, "lead", "agent_spawn", json!({"name": n, "brief": format!("FILE:{f}"), "job": "code"})).await.unwrap();
+            ids.push(r["id"].as_str().unwrap().to_string());
+        }
+        for id in &ids {
+            let rt = (|| async {
+                for _ in 0..200 {
+                    if let Some(rt) = agents::runtime(id) { return rt; }
+                    if let Some(e) = ctx.db.kv_get(&format!("agent_error.{id}")).filter(|e| !e.is_empty()) { panic!("helper failed: {e}"); }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                panic!("helper did not start");
+            })().await;
+            assert_eq!(rt.cwd, wt, "helpers work in the lead's checkout");
+            let evs = wait_turn(&rt.hal, &rt.session).await;
+            assert!(evs.as_array().unwrap().iter().any(|e| e["type"] == "permission.requested"), "edits in the tree's checkout are arbitrated");
+        }
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "hi\n", "a free file lands");
+        assert!(!wt.join("b.txt").exists(), "a held file is refused");
+        let told = ctx.db.query("SELECT body FROM events WHERE kind='file_lock_busy' AND agent_id=?1", [&ids[1]]).unwrap();
+        assert!(told.iter().any(|r| r["body"].as_str().unwrap().contains("\"holder\":\"other\"")), "{told:?}");
+        for id in &ids { agents::stop(&ctx, id, "stopped"); }
+        crate::locks::release("other");
+        server.abort(); up.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn helper_keeps_workspace_and_session_across_resume() {
         struct Scratch(std::path::PathBuf);
         impl Scratch { fn path(&self) -> &std::path::Path { &self.0 } }
@@ -837,6 +919,8 @@ mod e2e {
             ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES(?1,'same',?2,'main',0)", [id,path.to_str().unwrap()]).unwrap();
         }
         ctx.db.exec("INSERT INTO agents(id,name,model_ref,repo_id,created_at,last_active_at) VALUES('parent-fixture','parent-fixture','record/up-model','r-a',0,0)", []).unwrap();
+        // The helper works in its lead's checkout.
+        workspace::create_worktree(&ctx, "r-a", Some("parent-fixture"), "parent-fixture", None).unwrap();
         let child = mcp::call_tool(&ctx,"parent-fixture","agent_spawn",json!({"name":"scoped-fixture","brief":"Reply OK"})).await.unwrap();
         let id = child["id"].as_str().unwrap();
         let ready = || async {

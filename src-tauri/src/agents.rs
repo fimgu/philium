@@ -2,8 +2,9 @@
 //!
 //! Every agent gets: its own HAL (own data dir and session), its own gateway
 //! token (attribution + provider allowlist), its own MCP token (Philium's agent
-//! tools), its own worktree when it works on a repo, a port block, a scratch dir
-//! and a TMPDIR. Agents on untrusted providers always run Strict: Seatbelt
+//! tools), a port block, a scratch dir and a TMPDIR. A tree (a lead and its helpers)
+//! shares one worktree and branch: the root's. Edits there go through per-file locks
+//! (`locks.rs`), and read-only helpers may not edit it. Agents on untrusted providers always run Strict: Seatbelt
 //! sandbox, egress proxy, no subscriptions, only that provider.
 //!
 //! HAL's built-in shell is denied by permission rules, so every command goes
@@ -58,7 +59,6 @@ pub struct Runtime {
     pub session: String,
     pub name: String,
     pub cwd: PathBuf,
-    #[allow(dead_code)]
     pub strict: bool,
     /// Environment for commands the agent runs (shell_run terminals).
     pub env: Vec<(String, String)>,
@@ -399,7 +399,18 @@ fn project_docs_prompt(repo_path: &Path) -> Option<String> {
 }
 
 /// Per-agent identity tail placed after the shared repo cache prefix.
-fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktree: Option<&Path>, shared: bool) -> String {
+/// How an agent uses its checkout.
+#[derive(Clone, Copy, PartialEq)]
+enum Checkout {
+    /// Its own worktree (a tree root, or a Strict helper).
+    Own,
+    /// The tree's checkout, reading only.
+    Read,
+    /// The tree's checkout, editing under per-file locks.
+    Write,
+}
+
+fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktree: Option<&Path>, checkout: Checkout) -> String {
     let mut s = format!("## You\n- Your agent name is \"{name}\" (role: `{role}`).\n");
     s.push_str("- Use `agent_spawn` when delegating work the person should be able to follow in the Agents sidebar. Create separate Board tasks for changes that can be reviewed independently.\n");
     if let Some(p) = parent_name {
@@ -413,7 +424,7 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
                 "- You coordinate:\n\
                  1. Read the task and the project docs above. Use `session_search` when you need more.\n\
                  2. Delegate only when independent work or a second check is worth another session. Handle small or sequential work yourself. Spawn one or two focused helpers first, and add more only when they can work independently. Set `job` to `explore`, `code`, or `verify`. Call `helper_models` first: it says whether you pick each helper's model or the workspace rules do, and lists the models you may use with their current load. Do not duplicate builds or tests across helpers.\n\
-                 3. Follow them with `agent_status` and `mail_read`. To wait for helpers, call `mail_read {wait_s: 120}`; never sleep with browser or shell tools. Before finishing, check each worker's branch with `git diff` in your shell.\n\
+                 3. Follow them with `agent_status` and `mail_read`. To wait for helpers, call `mail_read {wait_s: 120}`; never sleep with browser or shell tools. Your helpers edit your checkout: before finishing, read the combined `git diff` in your shell and commit the tree's work yourself.\n\
                  4. Send the person one summary.\n",
             );
         }
@@ -425,12 +436,18 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
         _ => {}
     }
     match worktree {
-        Some(w) if shared => s.push_str(&format!(
+        Some(w) if checkout == Checkout::Write => s.push_str(&format!(
+            "- You work in your lead's checkout {}, shared with the other agents of this tree, on its branch. Edit only the files your brief is about. \
+             An edit to a file another agent is editing is refused: call `file_locks` to see who holds it, do other work, and retry later or mail them. \
+             Never switch branches, check out, reset, stash, rebase or commit: your lead commits the tree's work.\n",
+            w.display()
+        )),
+        Some(w) if checkout == Checkout::Read => s.push_str(&format!(
             "- You work read-only in your lead's checkout {}, shared with other helpers. Never edit files, switch branches, check out, reset, stash or commit there. \
              To look at another revision use `git show <rev>:<path>` or `git diff`; to run another revision, `git worktree add --detach $TMPDIR/rev <rev>` and remove it when done.\n",
             w.display()
         )),
-        Some(w) => s.push_str(&format!("- Your git worktree is {} on your own branch. Stay inside it.\n", w.display())),
+        Some(w) => s.push_str(&format!("- Your git worktree is {} on your own branch. Stay inside it. Your helpers work in it with you, each on their own files.\n", w.display())),
         None => {}
     }
     s
@@ -449,7 +466,8 @@ pub struct SpawnReq {
     pub base: Option<String>,
     /// Why helper routing picked this model. None: not routed.
     pub route_reason: Option<String>,
-    /// A read-only helper: work in the parent's checkout (no worktree of its own, no edits).
+    /// A read-only helper (explore, verify, escalate): it shares the tree's checkout and may
+    /// not edit it. Other Standard helpers share it too and edit under per-file locks.
     pub share_checkout: bool,
 }
 
@@ -496,11 +514,13 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     if base.is_some() && req.repo_id.is_none() {
         return Err("A starting point needs a checkout".into());
     }
-    // The checkout's owner: the parent, or whoever the parent itself shares with.
-    let checkout_of = match req.parent_id.as_deref().filter(|_| req.share_checkout && !strict && req.repo_id.is_some()) {
+    // One checkout per tree (issue #5, item 32): a Standard helper works in its tree root's
+    // worktree. Strict helpers run sandboxed in a worktree of their own.
+    let checkout_of = match req.parent_id.as_deref().filter(|_| !strict && req.repo_id.is_some()) {
         Some(p) => Some(get_row(ctx, p).and_then(|r| r["checkout_of"].as_str().map(str::to_string)).unwrap_or_else(|| p.to_string())),
         None => None,
     };
+    let read_only = checkout_of.is_some() && req.share_checkout;
     let id = new_id();
     let t = now();
     ctx.db.exec(
@@ -530,6 +550,9 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     }
     if req.parent_id.is_none() {
         ctx.gateway.set_cap(&id, tree_cap(ctx, &id));
+    }
+    if read_only {
+        ctx.db.kv_set(&format!("agent.readonly.{id}"), "1")?;
     }
     ctx.log_event("agent_spawned", Some(&id), &json!({ "name": name, "model": model_ref, "strict": strict }));
     ctx.emit("agents:changed", json!({ "id": id }));
@@ -593,7 +616,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         crate::reaper::register(ctx, Some(id), "scratch_dir", &dir.to_string_lossy(), json!({ "agent": name }));
     }
 
-    // Worktree: a read-only helper works in its owner's checkout and never gets its own.
+    // Worktree: a helper works in its tree's checkout and never gets its own.
     let mut worktree: Option<PathBuf> = None;
     let shared = row["checkout_of"].as_str().filter(|_| !strict);
     if let Some(owner) = shared {
@@ -636,13 +659,22 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     let mut config = setup.config;
     config["server"]["workspace"] = json!(cwd);
     config["permissions"] = permission_rules(strict, &[&tmp, &scratch]);
-    if let (Some(rules), Some(w)) = (config["permissions"].as_array_mut(), worktree.as_ref().filter(|_| shared.is_some())) {
-        // Shared checkout: reading only. Last match wins, so these follow the broad edit allows.
-        rules.push(json!({"action": "edit", "resource": "**", "effect": "deny"}));
-        rules.push(json!({"action": "edit", "resource": format!("{}/**", w.display()), "effect": "deny"}));
+    let read_only = shared.is_some() && ctx.db.kv_get(&format!("agent.readonly.{id}")).as_deref() == Some("1");
+    // Every Standard agent with a checkout can gain helpers, so its edits there go through the
+    // locks from the start (a lone agent's claims always succeed).
+    let in_tree = !strict && worktree.is_some();
+    if let (Some(rules), Some(w)) = (config["permissions"]["rules"].as_array_mut(), worktree.as_ref().filter(|_| in_tree)) {
+        // Shared checkout. Last match wins, so these follow the broad edit allows. A reader may
+        // not edit it; a writer's every edit there is asked, and Philium answers from the
+        // per-file locks (`locks.rs`) so two agents never edit one file at once.
+        let effect = if read_only { "deny" } else { "ask" };
+        rules.push(json!({"action": "edit", "resource": "**", "effect": effect}));
+        rules.push(json!({"action": "edit", "resource": format!("{}/**", w.display()), "effect": effect}));
         for d in [&tmp, &scratch] {
             rules.push(json!({"action": "edit", "resource": format!("{}/**", d.display()), "effect": "allow"}));
         }
+        rules.push(json!({"action": "edit", "resource": "../**", "effect": "deny"}));
+        rules.push(json!({"action": "edit", "resource": "**/.env*", "effect": "deny"}));
     }
     config["limits"] = json!({ "workspace": { "allow_outside": false } });
     let role = row["role"].as_str().unwrap_or("worker").to_string();
@@ -670,7 +702,12 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         extra.push_str(&docs);
     }
     extra.push_str("\n<!-- PHILIUM_CACHE_BREAK -->\n");
-    extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref(), shared.is_some()));
+    let checkout = match (shared.is_some(), read_only) {
+        (false, _) => Checkout::Own,
+        (true, true) => Checkout::Read,
+        (true, false) => Checkout::Write,
+    };
+    extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref(), checkout));
     if crate::playbooks::grill_me_enabled(ctx, id, row["repo_id"].as_str()) {
         extra.push_str("\n## Grill-me mode (enabled)\n");
         extra.push_str(crate::playbooks::GRILL_ME);
@@ -973,6 +1010,7 @@ fn on_hal_exit(ctx: &Arc<Ctx>, id: &str, hal: &Arc<Hal>, reason: &str) {
         crate::sandbox::revoke(&n);
     }
     crate::mcp::revoke(id);
+    crate::locks::release(id);
     crate::access::cleanup_agent(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     hal.stop();
@@ -1305,6 +1343,7 @@ fn apply_event(
         }
         if let Some(s) = next_state(current_state, ty) {
             if s == "idle" {
+                crate::locks::release(id);
                 deliver_mail(ctx, id);
                 flush_now = true;
             }
@@ -1326,7 +1365,9 @@ fn apply_event(
     }
     match ty {
         "permission.requested" => {
-            ctx.emit("agents:approval", json!({ "id": id, "event": ev }));
+            if !arbitrate_edit(ctx, id, ev) {
+                ctx.emit("agents:approval", json!({ "id": id, "event": ev }));
+            }
             flush_now = true;
         }
         "turn.failed" => {
@@ -1606,6 +1647,7 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
         }
     }
     crate::mcp::revoke(id);
+    crate::locks::release(id);
     crate::access::cleanup_agent(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     set_state(ctx, id, state);
@@ -1891,6 +1933,45 @@ pub fn tree_members(ctx: &Ctx, root: &str) -> Result<Vec<(String, String, String
         i += 1;
     }
     Ok(out)
+}
+
+/// The checkout a tree member edits in: its own id when it owns one, else the owner's.
+pub fn checkout_owner(ctx: &Ctx, id: &str) -> String {
+    get_row(ctx, id).and_then(|r| r["checkout_of"].as_str().map(str::to_string)).unwrap_or_else(|| id.to_string())
+}
+
+/// Answer a shared-checkout edit request from the per-file locks. True when handled: the
+/// edit is approved (file free or already this agent's) or denied (another agent holds it,
+/// and the agent is told who). Anything else (absolute paths, other actions) stays with the
+/// person.
+fn arbitrate_edit(ctx: &Arc<Ctx>, id: &str, ev: &Value) -> bool {
+    if ev["action"] != "edit" {
+        return false;
+    }
+    let Some(file) = ev["resource"].as_str().and_then(crate::locks::file_key) else { return false };
+    let Some(rid) = ev["request_id"].as_str().map(str::to_string) else { return false };
+    let Some(rt) = runtime(id) else { return false };
+    if rt.strict {
+        return false;
+    }
+    let owner = checkout_owner(ctx, id);
+    let verdict = crate::locks::claim(&owner, &file, id, &rt.name, now());
+    let (path, body) = match &verdict {
+        Ok(()) => ("approve", Some(json!({ "scope": "once" }))),
+        Err(_) => ("deny", None),
+    };
+    if let Err(h) = &verdict {
+        ctx.log_event("file_lock_busy", Some(id), &json!({ "file": file, "holder": h.name }));
+        let note = format!("Philium: {file} is being edited by {}, so your edit was refused. Work on something else and retry later, or mail {} to coordinate. `file_locks` lists who holds what.", h.name, h.name);
+        ctx.or_log(ctx.db.exec("INSERT INTO agent_queue(agent_id,text,images,created_at) VALUES(?1,?2,'[]',?3)", rusqlite::params![id, note, now()]));
+    }
+    let session = rt.session.clone();
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return false };
+    let c = ctx.clone();
+    handle.spawn(async move {
+        c.or_log(rt.hal.call(reqwest::Method::POST, &format!("/sessions/{session}/permissions/{rid}/{path}"), body).await);
+    });
+    true
 }
 
 /// The default token budget for an agent tree, from Settings (`tree_budget_tokens`). Unset is
@@ -3033,7 +3114,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_only_helpers_share_the_owner_checkout() {
+    async fn every_helper_shares_the_tree_checkout() {
         let ctx = routing_fixture();
         let req = |parent: &str, share: bool| SpawnReq {
             name: None, role: None, model: Some("a/m1".into()), repo_id: Some("r".into()), brief: None,
@@ -3046,8 +3127,13 @@ mod tests {
         let g = spawn(&ctx, req(h["id"].as_str().unwrap(), true)).unwrap();
         assert_eq!(get_row(&ctx, g["id"].as_str().unwrap()).unwrap()["checkout_of"], "lead");
         let w = spawn(&ctx, req("lead", false)).unwrap();
-        assert!(get_row(&ctx, w["id"].as_str().unwrap()).unwrap()["checkout_of"].is_null(), "code/test helpers get their own worktree");
-        let tail = agent_identity_tail("h", "worker", Some("lead"), Some(Path::new("/w")), true);
+        let w = w["id"].as_str().unwrap();
+        assert_eq!(get_row(&ctx, w).unwrap()["checkout_of"], "lead", "writers share the tree's checkout too");
+        assert_eq!(ctx.db.kv_get(&format!("agent.readonly.{}", h["id"].as_str().unwrap())).as_deref(), Some("1"));
+        assert!(ctx.db.kv_get(&format!("agent.readonly.{w}")).is_none(), "writers edit under file locks");
+        let tail = agent_identity_tail("w", "worker", Some("lead"), Some(Path::new("/w")), Checkout::Write);
+        assert!(tail.contains("file_locks") && tail.contains("Never switch branches"));
+        let tail = agent_identity_tail("h", "worker", Some("lead"), Some(Path::new("/w")), Checkout::Read);
         assert!(tail.contains("read-only") && tail.contains("Never edit"));
     }
 
