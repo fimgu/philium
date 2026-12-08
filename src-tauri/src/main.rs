@@ -25,6 +25,8 @@ use review::pr_review;
 mod browser;
 #[cfg(test)]
 mod browser_permission_tests;
+#[cfg(test)]
+mod memory_live_tests;
 mod ctx;
 mod db;
 mod repos;
