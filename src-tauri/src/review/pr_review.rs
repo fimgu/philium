@@ -16,13 +16,28 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         let id = r["id"].as_str().unwrap_or("");
         rs::apply(&ctx.db, id, None, State::Failed, Change { error: Some("Interrupted by a restart; start again."), ..Default::default() })?;
     }
+    // Spend guard: the gateway counts every request of a review's tree and refuses past the
+    // cap. Here a running review tree's spend is recorded, and past the cap the review stops.
+    let w = Arc::downgrade(ctx);
+    ctx.gateway.set_spend_cb(Arc::new(move |tree, used, _cap| {
+        let Some(ctx) = w.upgrade() else { return };
+        let tree = tree.to_string();
+        // Stopping agents waits on processes: keep that off the gateway's request path.
+        tauri::async_runtime::spawn_blocking(move || {
+            let live = ctx.db.query("SELECT id FROM pr_reviews WHERE lead=?1 AND state='running'", [&tree]).unwrap_or_default();
+            for r in live {
+                if let Err(e) = enforce_budget_at(&ctx, r["id"].as_str().unwrap_or(""), used as i64) {
+                    ctx.log_event("pr_review_budget_error", None, &json!({ "error": e }));
+                }
+            }
+        });
+    }));
     let weak = Arc::downgrade(ctx);
     // init runs on the main thread outside any Tokio context, so use Tauri's runtime.
-    crate::supervisor::spawn("review-watcher", "pr_review", "checks watched pull requests and budgets every 2 minutes", async move {
+    crate::supervisor::spawn("review-watcher", "pr_review", "checks watched pull requests every 2 minutes", async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             let Some(ctx) = weak.upgrade() else { break };
-            check_budgets(&ctx);
             if let Err(e) = tick(&ctx).await {
                 ctx.log_event("pr_review_watcher_error", None, &json!({ "error": e }));
             }
@@ -340,9 +355,15 @@ fn tree_tokens(ctx: &Ctx, review: &str, lead: &str, since: i64) -> Result<i64, S
 /// Update tokens_used and, past the budget, stop the tree and wait for the person.
 /// Returns true when the budget is exceeded.
 fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
+    enforce_budget_at(ctx, review, 0)
+}
+
+/// `enforce_budget` with `seen`, the gateway's live count for the tree, as a floor: the
+/// ledger row of the request that just finished may not be written yet.
+fn enforce_budget_at(ctx: &Arc<Ctx>, review: &str, seen: i64) -> Result<bool, String> {
     let r = row(ctx, review)?;
     let Some(lead) = r["lead"].as_str().filter(|l| !l.is_empty()) else { return Ok(false) };
-    let used = tree_tokens(ctx, review, lead, r["started"].as_i64().unwrap_or(0))?.max(r["tokens_used"].as_i64().unwrap_or(0));
+    let used = tree_tokens(ctx, review, lead, r["started"].as_i64().unwrap_or(0))?.max(r["tokens_used"].as_i64().unwrap_or(0)).max(seen);
     ctx.db.exec("UPDATE pr_reviews SET tokens_used=?1 WHERE id=?2", params![used, review])?;
     let Some(budget) = r["policy"]["budget_tokens"].as_i64() else { return Ok(false) };
     if used < budget || r["state"].as_str() != Some("running") {
@@ -506,6 +527,8 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
     })?;
     let lead = spawned["id"].as_str().ok_or("Orchestrator did not start")?;
     ctx.db.exec("UPDATE pr_reviews SET lead=?1 WHERE id=?2", params![lead, review])?;
+    // The gateway refuses the tree's requests past the budget.
+    ctx.gateway.set_cap(lead, r["policy"]["budget_tokens"].as_u64());
     Ok(())
 }
 
@@ -1129,14 +1152,6 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
 
 /// Watcher: auto-start reviews for PRs with review requested, rerun reviews whose head moved,
 /// and promote queued reviews up to the cap of 2 running at once.
-/// A review over its token cap stops and waits for the person. Local only, runs even while hidden.
-fn check_budgets(ctx: &Arc<Ctx>) {
-    for r in ctx.db.query("SELECT id FROM pr_reviews WHERE state='running'", []).unwrap_or_default() {
-        if let Err(e) = enforce_budget(ctx, r["id"].as_str().unwrap_or("")) {
-            ctx.log_event("pr_review_budget_error", None, &json!({ "error": e }));
-        }
-    }
-}
 
 async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
     if agents::paused() {
@@ -1830,12 +1845,13 @@ mod tests {
     }
 
     #[test]
-    fn budgets_are_checked_without_network() {
+    fn the_gateway_count_stops_a_review_before_the_ledger_catches_up() {
         let ctx = Ctx::test();
         policy_fixture(&ctx, "standard", Some(100));
-        ctx.db.exec("INSERT INTO requests(ts,agent_id,provider_id,model,tokens_in,tokens_out) VALUES(?1,'lead','p','m',200,0)", [now()]).unwrap();
-        check_budgets(&ctx);
-        assert_eq!(row(&ctx, "rv").unwrap()["state"], "needs_you");
+        assert!(!enforce_budget_at(&ctx, "rv", 99).unwrap());
+        assert!(enforce_budget_at(&ctx, "rv", 150).unwrap(), "no ledger rows yet, the live count is enough");
+        let r = row(&ctx, "rv").unwrap();
+        assert_eq!((r["state"].as_str(), r["tokens_used"].as_i64()), (Some("needs_you"), Some(150)));
     }
 
     #[tokio::test]

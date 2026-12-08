@@ -603,7 +603,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
 
     // Tokens: gateway (model traffic, attribution) and MCP (agent tools).
     let only = if strict || row["parent_id"].is_string() { Some(vec![provider.id.clone()]) } else { None };
-    let gw_token = ctx.gateway.issue_token(&name, only.clone());
+    let gw_token = ctx.gateway.issue_token(&name, &tree_root(ctx, id), only.clone());
     let mcp_token = crate::mcp::issue_token(id);
 
     let setup = providers::hal_setup(
@@ -1550,6 +1550,20 @@ pub fn deliver_mail(ctx: &Arc<Ctx>, id: &str) {
 
 /// Stop the HAL and everything that runs on the agent's behalf. Keeps the
 /// worktree, scratch and record so it can resume or be reviewed.
+/// The root of `id`'s agent tree: follow parents up to an agent with none.
+pub fn tree_root(ctx: &Ctx, id: &str) -> String {
+    let mut me = id.to_string();
+    let mut seen = vec![me.clone()];
+    while let Some(p) = get_row(ctx, &me).and_then(|r| r["parent_id"].as_str().filter(|p| !p.is_empty()).map(str::to_string)) {
+        if seen.contains(&p) {
+            break;
+        }
+        seen.push(p.clone());
+        me = p;
+    }
+    me
+}
+
 pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
     if let Some(rt) = runtimes().lk().remove(id) {
         rt.pump.abort();

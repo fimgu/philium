@@ -102,6 +102,8 @@ pub struct Activity {
 
 struct Record {
     summary: Activity,
+    /// Root agent of the requesting agent's tree, for the spend guard.
+    tree: Option<String>,
     /// The request exactly as it left the machine (after redaction).
     request: String,
     response_head: String,
@@ -109,6 +111,15 @@ struct Record {
 }
 
 type LearnedEffortsFn = dyn Fn(&str, &str, Vec<String>) + Send + Sync;
+/// Called after each finished agent request: (tree, tokens the tree used, its cap).
+type SpendFn = dyn Fn(&str, u64, Option<u64>) + Send + Sync;
+
+/// Tokens one agent tree spent through the gateway, and its cap if it has one.
+#[derive(Default, Clone, Copy)]
+struct Spend {
+    used: u64,
+    cap: Option<u64>,
+}
 
 pub struct Gateway {
     pub token: String,
@@ -116,7 +127,10 @@ pub struct Gateway {
     routes: RwLock<HashMap<String, Route>>,
     /// Extra tokens (one per agent) -> agent name, for attribution and
     /// per-agent revocation. The desk token is `token`.
-    agent_tokens: RwLock<HashMap<String, (String, Option<Vec<String>>)>>,
+    agent_tokens: RwLock<HashMap<String, AgentToken>>,
+    /// Spend guard: tokens per agent tree, refused past the tree's cap.
+    spend: Mutex<HashMap<String, Spend>>,
+    spend_cb: RwLock<Option<Arc<SpendFn>>>,
     /// Dynamic reasoning effort per agent (and desk chat under key `""`), applied at the gateway
     /// so custom provider effort values and token budgets work regardless of HAL's internal enum.
     efforts: RwLock<HashMap<String, String>>,
@@ -200,6 +214,8 @@ impl Gateway {
                 .unwrap_or_default(),
             routes: RwLock::new(HashMap::new()),
             agent_tokens: RwLock::new(HashMap::new()),
+            spend: Mutex::new(HashMap::new()),
+            spend_cb: RwLock::new(None),
             efforts: RwLock::new(HashMap::new()),
             learned_efforts_cb: RwLock::new(None),
             log: Mutex::new(VecDeque::new()),
@@ -218,6 +234,46 @@ impl Gateway {
 
     pub fn set_learned_efforts_cb(&self, cb: Arc<LearnedEffortsFn>) {
         *self.learned_efforts_cb.wr() = Some(cb);
+    }
+
+    pub fn set_spend_cb(&self, cb: Arc<SpendFn>) {
+        *self.spend_cb.wr() = Some(cb);
+    }
+
+    /// Cap the tokens agent tree `tree` may spend. `None` lifts the cap.
+    pub fn set_cap(&self, tree: &str, cap: Option<u64>) {
+        self.spend.lk().entry(tree.to_string()).or_default().cap = cap;
+    }
+
+    /// Tokens tree `tree` spent since Philium started.
+    pub fn tree_spend(&self, tree: &str) -> u64 {
+        self.spend.lk().get(tree).map_or(0, |s| s.used)
+    }
+
+    /// Every tree that spent or has a cap: tree -> {used, cap}.
+    pub fn spend_snapshot(&self) -> Value {
+        let s = self.spend.lk();
+        Value::Object(s.iter().map(|(t, v)| (t.clone(), json!({"used": v.used, "cap": v.cap}))).collect())
+    }
+
+    /// The refusal for a tree that is at or past its cap.
+    fn over_cap(&self, tree: &str) -> Option<String> {
+        let s = *self.spend.lk().get(tree)?;
+        let cap = s.cap?;
+        (s.used >= cap).then(|| format!("This agent tree's token budget is spent ({} of {cap}). Philium refused the request; stop working.", s.used))
+    }
+
+    /// Count a finished request against its tree and tell the owner when the tree has a cap.
+    fn charge(&self, tree: &str, tokens: u64) {
+        let s = {
+            let mut all = self.spend.lk();
+            let s = all.entry(tree.to_string()).or_default();
+            s.used = s.used.saturating_add(tokens);
+            *s
+        };
+        if let Some(cb) = self.spend_cb.rd().clone() {
+            cb(tree, s.used, s.cap);
+        }
     }
 
     /// Set the active reasoning effort for an agent (`Some(name)`) or desk chat (`None`).
@@ -259,17 +315,18 @@ impl Gateway {
         None
     }
 
-    /// Issue a gateway token for an agent. Optional provider allowlist.
-    pub fn issue_token(&self, agent: &str, providers: Option<Vec<String>>) -> String {
+    /// Issue a gateway token for an agent in tree `tree` (its root agent's id). Optional
+    /// provider allowlist. Every request made with it is charged to the tree.
+    pub fn issue_token(&self, agent: &str, tree: &str, providers: Option<Vec<String>>) -> String {
         let t = crate::hal::random_token();
         let mut tokens = self.agent_tokens.wr();
-        tokens.retain(|_, (a, _)| a != agent);
-        tokens.insert(t.clone(), (agent.to_string(), providers));
+        tokens.retain(|_, a| a.name != agent);
+        tokens.insert(t.clone(), AgentToken { name: agent.to_string(), tree: tree.to_string(), providers });
         t
     }
 
     pub fn revoke_agent(&self, agent: &str) {
-        self.agent_tokens.wr().retain(|_, (a, _)| a != agent);
+        self.agent_tokens.wr().retain(|_, a| a.name != agent);
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
@@ -436,11 +493,17 @@ impl Gateway {
     fn update(&self, id: u64, f: impl FnOnce(&mut Record)) {
         let mut log = self.log.lk();
         let Some(rec) = log.iter_mut().find(|r| r.summary.id == id) else { return };
+        let was_pending = rec.summary.state == "pending";
         f(rec);
         let s = rec.summary.clone();
+        // Charged once, when the request leaves pending.
+        let finished_tree = rec.tree.clone().filter(|_| was_pending && s.state != "pending");
         drop(log);
         if s.state != "pending" {
             self.persist(&s);
+            if let Some(tree) = finished_tree {
+                self.charge(&tree, s.input_tokens.unwrap_or(0).saturating_add(s.output_tokens.unwrap_or(0)));
+            }
         }
         let _ = self.events.send(s);
     }
@@ -453,7 +516,7 @@ impl Gateway {
     }
 
     /// `Some(None)` = desk token, `Some(Some(agent))` = agent token.
-    fn who(&self, headers: &HeaderMap) -> Option<Option<(String, Option<Vec<String>>)>> {
+    fn who(&self, headers: &HeaderMap) -> Option<Option<AgentToken>> {
         let presented = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -468,6 +531,16 @@ impl Gateway {
         let agents = self.agent_tokens.rd();
         agents.iter().find(|(t, _)| eq(t)).map(|(_, a)| Some(a.clone()))
     }
+}
+
+/// Who a gateway token belongs to.
+#[derive(Clone)]
+struct AgentToken {
+    name: String,
+    /// Root agent id of the agent's tree.
+    tree: String,
+    /// Providers the agent may use; `None` means any.
+    providers: Option<Vec<String>>,
 }
 
 fn error_response(status: StatusCode, kind: &str, message: String) -> Response {
@@ -570,12 +643,17 @@ async fn proxy(
     let Some(credential) = gw.who(&headers) else {
         return error_response(StatusCode::UNAUTHORIZED, "philium_auth", "invalid gateway token".into());
     };
-    if let Some((a, Some(allowed))) = &credential {
-            if !allowed.contains(&provider) {
-                return error_response(StatusCode::FORBIDDEN, "philium_route", format!("agent {a} may not use provider {provider}"));
-            }
+    if let Some(AgentToken { name, providers: Some(allowed), .. }) = &credential {
+        if !allowed.contains(&provider) {
+            return error_response(StatusCode::FORBIDDEN, "philium_route", format!("agent {name} may not use provider {provider}"));
+        }
     }
-    let agent = credential.map(|(name, _)| name);
+    // Spend guard: a tree past its cap cannot start another request.
+    if let Some(msg) = credential.as_ref().and_then(|c| gw.over_cap(&c.tree)) {
+        return error_response(StatusCode::PAYMENT_REQUIRED, "philium_budget", msg);
+    }
+    let tree = credential.as_ref().map(|c| c.tree.clone());
+    let agent = credential.map(|c| c.name);
     // Backstop for "Pause all agents": a HAL that outlived its stop cannot spend.
     if agent.is_some() && crate::agents::paused() {
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "philium_paused", crate::agents::PAUSED_MSG.into());
@@ -662,6 +740,7 @@ async fn proxy(
     };
     gw.push(Record {
         summary,
+        tree,
         request: if blocked {
             format!("[not sent: blocked by guard ({})]", guard::summarize(&findings))
         } else if redacted {
@@ -1349,7 +1428,7 @@ mod tests {
             Box::pin(async { Ok(crate::oauth::Creds { access: "synthetic".into(), ..Default::default() }) })
         }));
         let response = reqwest::Client::new().post(format!("{url}/responses"))
-            .bearer_auth(gw.issue_token("agent", None)).json(&json!({"model":"m","input":"hi"}))
+            .bearer_auth(gw.issue_token("agent", "agent", None)).json(&json!({"model":"m","input":"hi"}))
             .send().await.unwrap();
         assert_eq!(response.text().await.unwrap(), final_event);
         let a = settle(&gw).await;
@@ -1367,7 +1446,7 @@ mod tests {
         next.input_tokens = None;
         next.output_tokens = None;
         next.cached_tokens = None;
-        gw.push(Record { summary: next.clone(), request: String::new(), response_head: String::new(), response_tail: String::new() });
+        gw.push(Record { summary: next.clone(), tree: None, request: String::new(), response_head: String::new(), response_tail: String::new() });
         let stats = gw.agent_stats();
         assert_eq!(stats["other"]["pending_requests"], 1);
         assert!(stats["other"]["cache_hit_pct"].is_null());
@@ -1474,6 +1553,37 @@ mod tests {
         let a = settle(&gw).await;
         assert_ne!(a.state, "pending");
         assert!(a.duration_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn spend_guard_charges_the_tree_and_refuses_past_its_cap() {
+        let (base, seen) = upstream().await;
+        let (gw, url) = gateway(&base, Kind::OpenaiChat, GuardMode::Redact).await;
+        let calls: Arc<Mutex<Vec<(String, u64, Option<u64>)>>> = Default::default();
+        let c2 = calls.clone();
+        gw.set_spend_cb(Arc::new(move |t, used, cap| c2.lk().push((t.to_string(), used, cap))));
+        gw.set_cap("lead", Some(20));
+        let (lead, helper) = (gw.issue_token("lead-name", "lead", None), gw.issue_token("helper", "lead", None));
+        let c = reqwest::Client::new();
+        let send = |t: &str| c.post(format!("{url}/chat/completions")).bearer_auth(t).json(&body()).send();
+        // 12 + 3 tokens per request (see `upstream`): the first two pass, the cap is then spent.
+        for t in [&lead, &helper] {
+            let r = send(t).await.unwrap();
+            assert_eq!(r.status(), 200);
+            r.text().await.unwrap();
+            settle(&gw).await;
+        }
+        assert_eq!(gw.tree_spend("lead"), 30, "both agents charge one tree");
+        assert_eq!(calls.lk().last().unwrap(), &("lead".to_string(), 30, Some(20)));
+        let r = send(&helper).await.unwrap();
+        assert_eq!(r.status(), 402);
+        assert!(r.text().await.unwrap().contains("philium_budget"));
+        assert_eq!(seen.lk().len(), 2, "the refused request never left");
+        // Other trees and a lifted cap are unaffected.
+        let other = gw.issue_token("solo", "solo", None);
+        assert_eq!(send(&other).await.unwrap().status(), 200);
+        gw.set_cap("lead", None);
+        assert_eq!(send(&lead).await.unwrap().status(), 200);
     }
 
     #[tokio::test]
@@ -1710,7 +1820,7 @@ mod tests {
             Box::pin(async { Ok(crate::oauth::Creds { access: "test".into(), ..Default::default() }) })
         }));
         let mut progress = gw.progress.subscribe();
-        let token = gw.issue_token("fixture-agent", None);
+        let token = gw.issue_token("fixture-agent", "fixture-agent", None);
         let response = reqwest::Client::new().post(format!("{url}/responses"))
             .bearer_auth(token).json(&json!({"model":"fixture"})).send().await.unwrap();
         assert_eq!(response.status(), 200);
