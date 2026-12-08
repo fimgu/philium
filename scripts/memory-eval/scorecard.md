@@ -23,3 +23,21 @@ Misses of the shipped mode:
 - heldout "my bash script uses sed -i and fails" wanted ["sed-mac"], got []
 - heldout "what JavaScript framework is the app built on" wanted ["solid-not-react"], got []
 - heldout "sandboxed agent cannot reach a website" wanted ["strict"], got []
+
+## Live run with a real model
+
+`scripts/memory-eval/live.sh` runs two real `claude` agents against Philium's MCP server (throwaway
+database, this checkout registered, the CLI's own auto memory off). Agent wren works out how to run
+the src/lib JS tests. Agent newt then gets the start-up index Philium builds for its task and is
+asked the same thing.
+
+| Run | wren saved a note | newt's start-up index | newt |
+|---|---|---|---|
+| 1 | yes | has wren's note | answered from it in 1 turn |
+| 2 | yes | has wren's note | answered from it in 1 turn |
+| 3 | yes | has wren's note | answered from it in 1 turn |
+| 4 | no | empty | searched, abstained, rediscovered in 4 turns and saved |
+
+All four saved notes were one sentence with the exact command, the right kind (howto), the right
+files and useful keys. Before the save rule moved into the end-of-task report step, wren saved in
+1 of 5 runs. Each newt turn costs about $0.11 with the note and $0.17 without it.

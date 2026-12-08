@@ -126,3 +126,39 @@ async fn agents_share_repo_memory_through_real_hal_and_mcp() {
     drop(fx);
     assert!(!dir.exists(), "fixture removed");
 }
+
+/// Harness for a check with a real model: serves Philium's MCP on a throwaway database with
+/// this checkout registered, and hands out tokens for two agents. Driven by
+/// scripts/memory-eval/live.sh; does nothing unless PHILIUM_LIVE_MEMORY names a folder.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives a real model through scripts/memory-eval/live.sh"]
+async fn live_memory_harness() {
+    let Ok(out) = std::env::var("PHILIUM_LIVE_MEMORY") else { return };
+    let out = std::path::PathBuf::from(out);
+    let ctx = Ctx::test();
+    mcp::init(&ctx).unwrap();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    repos::insert(&ctx.db, "self", "philium", &repo.to_string_lossy(), "main", None, None).unwrap();
+    ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,created_at,last_active_at) VALUES('w','wren','self','p/m',0,0),('n','newt','self','p/m',0,0)", []).unwrap();
+    // The real prompt line that tells agents about memory.
+    let rules = agents::prompt_rules(&ctx, false);
+    let line = rules.lines().filter(|l| l.contains("memory_")).map(str::trim).collect::<Vec<_>>().join("\n");
+    assert!(line.contains("Repo memory:") && line.contains("Before that report"), "memory lines in prompt: {line}");
+    let url = ctx.mcp_url.get().unwrap().clone();
+    let cfg = |id: &str| json!({"mcpServers":{"philium":{"type":"http","url":url,"headers":{"Authorization":format!("Bearer {}", mcp::issue_token(id))}}}});
+    std::fs::write(out.join("wren.json"), cfg("w").to_string()).unwrap();
+    std::fs::write(out.join("newt.json"), cfg("n").to_string()).unwrap();
+    std::fs::write(out.join("prompt-line.txt"), &line).unwrap();
+    std::fs::write(out.join("ready"), "").unwrap();
+    // Phase 2: build newt's start-up index for its task, as provision would.
+    while !out.join("phase2").exists() { tokio::time::sleep(Duration::from_millis(200)).await; }
+    let task = std::fs::read_to_string(out.join("phase2")).unwrap();
+    let index = memory::index(&ctx.db, "self", Some(repo), &task, memory::INDEX_BUDGET).unwrap().unwrap_or_default();
+    std::fs::write(out.join("newt-index.md"), &index).unwrap();
+    std::fs::write(out.join("indexed"), "").unwrap();
+    while !out.join("stop").exists() { tokio::time::sleep(Duration::from_millis(200)).await; }
+    let notes = ctx.db.query("SELECT kind,title,body,files,keys,author,uses FROM memories WHERE status='active'", []).unwrap();
+    std::fs::write(out.join("memories.json"), serde_json::to_string_pretty(&notes).unwrap()).unwrap();
+    let saves = ctx.db.query("SELECT count(*) AS n FROM events WHERE kind='memory_save'", []).map(|r| r[0]["n"].clone()).unwrap_or_default();
+    std::fs::write(out.join("done"), saves.to_string()).unwrap();
+}
