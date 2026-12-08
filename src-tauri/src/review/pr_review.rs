@@ -3,6 +3,7 @@
 //! verifier, and Philium itself decides and posts Approve or Request changes to GitHub with
 //! fixed rules. The person only acts on "Needs you". See `docs/pr-reviewer.md`.
 use crate::{agents, ctx::Ctx, db::now, review::pr_github};
+use crate::review::state::{self as rs, Change, State};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -11,10 +12,10 @@ use std::sync::Arc;
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // No process survives a restart: reviews that were running are resumable (their agent trees
     // are gone, so they are marked failed with a reason the person can rerun from).
-    ctx.db.exec(
-        "UPDATE pr_reviews SET state='failed', error='Interrupted by a restart; start again.', finished=?1 WHERE state IN ('running','posting')",
-        params![now()],
-    )?;
+    for r in ctx.db.query("SELECT id FROM pr_reviews WHERE state IN ('running','posting')", [])? {
+        let id = r["id"].as_str().unwrap_or("");
+        rs::apply(&ctx.db, id, None, State::Failed, Change { error: Some("Interrupted by a restart; start again."), ..Default::default() })?;
+    }
     let weak = Arc::downgrade(ctx);
     // init runs on the main thread outside any Tokio context, so use Tauri's runtime.
     tauri::async_runtime::spawn(async move {
@@ -355,7 +356,7 @@ fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
         "INSERT OR IGNORE INTO pr_items(id,review,key,kind,title,detail,url,author,human,required,status,evidence,updated) VALUES(?1,?2,'budget','note',?3,?4,'','philium',1,1,'blocked',?4,?5)",
         params![gen_id(), review, text, format!("{text}. The agents were stopped; raise budget_tokens or restart the review."), now()],
     )?;
-    ctx.db.exec("UPDATE pr_reviews SET state='needs_you', verdict='needs_you' WHERE id=?1", [review])?;
+    rs::apply(&ctx.db, review, Some(&[State::Running]), State::NeedsYou, Change { verdict: Some("needs_you"), ..Default::default() })?;
     ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
     crate::attention::announce(ctx);
     Ok(true)
@@ -405,7 +406,7 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     // Supersede runs for an older head or a different GitHub account.
     let olds = ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND state IN ('queued','running','needs_you','observed')", params![repo, pr])?;
     for o in &olds {
-        supersede(ctx, o["id"].as_str().unwrap_or("")).await?;
+        supersede(ctx, o["id"].as_str().unwrap_or(""), State::Superseded).await?;
     }
     let prev = ctx.db.query("SELECT id,head FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", params![repo, pr])?.pop();
     let id = gen_id();
@@ -446,9 +447,11 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     row(ctx, &id)
 }
 
-async fn supersede(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> {
+/// End a review that is still live or waiting to be published (`to` is superseded, or stopped
+/// when the person asked), then remove its agent tree.
+async fn supersede(ctx: &Arc<Ctx>, review: &str, to: State) -> Result<(), String> {
     let r = row(ctx, review)?;
-    ctx.db.exec("UPDATE pr_reviews SET state='superseded', finished=?1 WHERE id=?2", params![now(), review])?;
+    rs::apply(&ctx.db, review, None, to, Change::default())?;
     if let Some(lead) = r["lead"].as_str().filter(|l| !l.is_empty()) {
         let _ = agents::call(ctx, "remove_many", json!({"scope":"tree","root":lead,"force":true})).await;
     }
@@ -502,7 +505,7 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
         brief: Some(text), parent_id: None, strict: false, base: Some(head.clone()), route_reason: None,
     })?;
     let lead = spawned["id"].as_str().ok_or("Orchestrator did not start")?;
-    ctx.db.exec("UPDATE pr_reviews SET lead=?1, state='running' WHERE id=?2", params![lead, review])?;
+    ctx.db.exec("UPDATE pr_reviews SET lead=?1 WHERE id=?2", params![lead, review])?;
     Ok(())
 }
 
@@ -805,7 +808,9 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
     match v["verdict"].as_str() {
         Some("pending") => return Err(format!("The checklist is not done: {} item(s) still open or waiting for verification. Keep working.", v["open"].as_array().map_or(0, Vec::len) + v["needs_you"].as_array().map_or(0, Vec::len))),
         Some("needs_you") => {
-            ctx.db.exec("UPDATE pr_reviews SET state='needs_you', verdict='needs_you' WHERE id=?1", [&id])?;
+            if rs::get(&ctx.db, &id)? != Some(State::NeedsYou) {
+                rs::apply(&ctx.db, &id, Some(&[State::Running]), State::NeedsYou, Change { verdict: Some("needs_you"), ..Default::default() })?;
+            }
             ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
             crate::attention::announce(ctx);
             return Err(format!("{} required item(s) are blocked and need the person. The review waits in Needs you.", v["needs_you"].as_array().map_or(0, Vec::len)));
@@ -813,7 +818,9 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
         _ => {}
     }
     // The person unblocked what was waiting on them: the review runs again.
-    ctx.db.exec("UPDATE pr_reviews SET state='running' WHERE id=?1 AND state='needs_you'", [&id])?;
+    if rs::get(&ctx.db, &id)? == Some(State::NeedsYou) {
+        rs::apply(&ctx.db, &id, Some(&[State::NeedsYou]), State::Running, Change::default())?;
+    }
     let origin = r["origin"].as_str().unwrap_or("").to_string();
     let pr = r["pr"].as_i64().unwrap_or(0);
     let login = r["github_login"].as_str().ok_or("Restart this review to bind it to the repository's GitHub account.")?;
@@ -823,7 +830,7 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
     }
     let current_head = snapshot["head"].as_str().unwrap_or("").to_string();
     if current_head != r["head"].as_str().unwrap_or("") {
-        ctx.db.exec("UPDATE pr_reviews SET state='superseded', finished=?1 WHERE id=?2", params![now(), id])?;
+        rs::apply(&ctx.db, &id, None, State::Superseded, Change::default())?;
         let repo = r["repo"].as_str().unwrap_or("").to_string();
         let started = start_review(ctx, &repo, pr, r["auto"].as_i64().unwrap_or(0) != 0).await?;
         return Err(format!("The pull request moved to a new head while you worked. This review is superseded; a fresh one has started (id {}).", started["id"].as_str().unwrap_or("")));
@@ -833,11 +840,7 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
     let own = r["own"].as_i64() == Some(1);
     if mode == "observe" || own {
         let event = decide_event(v["verdict"].as_str().unwrap_or(""), own, "observe", &r["policy"]).0;
-        ctx.db.exec(
-            "UPDATE pr_reviews SET state='observed', verdict=?1, would_post=?2, summary=?3, finished=?4 WHERE id=?5 AND state='running'",
-            params![v["verdict"].as_str(), event, summary, now(), id],
-        )?;
-        if row(ctx, &id)?["state"].as_str() != Some("observed") {
+        if rs::apply(&ctx.db, &id, Some(&[State::Running]), State::Observed, Change { verdict: v["verdict"].as_str(), would_post: Some(event), summary: Some(summary), ..Default::default() }).is_err() {
             return Err("This review is no longer running (superseded or stopped meanwhile).".into());
         }
         ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
@@ -847,16 +850,7 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
         }
         return Ok(json!({"observed": true, "would_post": event, "verdict": v["verdict"]}));
     }
-    post_review(ctx, &r, &items, &v, summary, &mode, login, &current_head, "running").await
-}
-
-/// Atomically move a review from `from` to `to`. Exactly one caller wins; anyone else (a
-/// second publish, a review superseded or stopped meanwhile) is refused before posting.
-fn claim(ctx: &Ctx, id: &str, from: &str, to: &str) -> Result<(), String> {
-    match ctx.db.exec("UPDATE pr_reviews SET state=?1 WHERE id=?2 AND state=?3", params![to, id, from])? {
-        1 => Ok(()),
-        _ => Err(format!("This review is no longer {from} (it was published, superseded, or stopped meanwhile); nothing was posted.")),
-    }
+    post_review(ctx, &r, &items, &v, summary, &mode, login, &current_head, State::Running).await
 }
 
 /// The person is finished with a review. Its result stays in the app; the lead, its helpers
@@ -878,7 +872,9 @@ async fn mark_done(ctx: &Arc<Ctx>, id: &str) -> Result<Value, String> {
     if !leads.is_empty() {
         cleanup = agents::call(ctx, "remove_many", json!({"scope":"selected","ids":leads,"force":true})).await?;
     }
-    ctx.db.exec("UPDATE pr_reviews SET state='done', finished=COALESCE(finished, ?1) WHERE id=?2 AND state!='posting'", params![now(), id])?;
+    if rs::get(&ctx.db, id)? != Some(State::Done) {
+        rs::apply(&ctx.db, id, None, State::Done, Change::default())?;
+    }
     ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
     crate::attention::refresh(ctx);
     Ok(json!({"review": row(ctx, id)?, "cleanup": cleanup}))
@@ -904,7 +900,7 @@ async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str) -> Result<Value
     let v = verdict(&items_of(ctx, &review)?);
     let mut nudged = false;
     if r["state"].as_str() == Some("needs_you") && v["verdict"].as_str() != Some("needs_you") {
-        ctx.db.exec("UPDATE pr_reviews SET state='running' WHERE id=?1 AND state='needs_you'", [&review])?;
+        rs::apply(&ctx.db, &review, Some(&[State::NeedsYou]), State::Running, Change::default())?;
         if let Some(lead) = r["lead"].as_str().filter(|l| agents::runtime(l).is_some()) {
             let text = format!("Philium: the person marked \"{}\" as not needed ({reason}). If nothing else is open, call pr_review_submit now.", item["title"].as_str().unwrap_or(""));
             nudged = agents::send(ctx, lead, &text).await.is_ok();
@@ -917,16 +913,18 @@ async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str) -> Result<Value
 
 /// Post a finished review under `mode` (comment or enforce) and mark it posted.
 #[allow(clippy::too_many_arguments)]
-async fn post_review(ctx: &Arc<Ctx>, r: &Value, items: &[Value], v: &Value, summary: &str, mode: &str, login: &str, head: &str, from: &str) -> Result<Value, String> {
+async fn post_review(ctx: &Arc<Ctx>, r: &Value, items: &[Value], v: &Value, summary: &str, mode: &str, login: &str, head: &str, from: State) -> Result<Value, String> {
     let id = r["id"].as_str().unwrap_or("").to_string();
     let origin = r["origin"].as_str().unwrap_or("");
     let pr = r["pr"].as_i64().unwrap_or(0);
     let own = r["own"].as_i64() == Some(1);
-    claim(ctx, &id, from, "posting")?;
+    // Exactly one caller wins; a second publish, or a review superseded or stopped meanwhile,
+    // is refused before anything is posted.
+    rs::apply(&ctx.db, &id, Some(&[from]), State::Posting, Change::default())?;
     let (event, why) = decide_event(v["verdict"].as_str().unwrap_or(""), own, mode, &r["policy"]);
     // Last guard: your own pull request only ever gets a comment.
     if own && event != "COMMENT" {
-        ctx.db.exec("UPDATE pr_reviews SET state=?1 WHERE id=?2 AND state='posting'", params![from, id])?;
+        rs::apply(&ctx.db, &id, Some(&[State::Posting]), from, Change::default())?;
         return Err("On your own pull request Philium only posts a comment.".into());
     }
     let (mut body, inline) = build_body(r, items, v, summary);
@@ -937,14 +935,11 @@ async fn post_review(ctx: &Arc<Ctx>, r: &Value, items: &[Value], v: &Value, summ
     let posted = match pr_github::post(origin, login, pr, head, event, &body, &inline).await {
         Ok(p) => p,
         Err(e) => {
-            ctx.db.exec("UPDATE pr_reviews SET state='failed', error=?1, finished=?2 WHERE id=?3 AND state='posting'", params![e.clone(), now(), id])?;
+            rs::apply(&ctx.db, &id, Some(&[State::Posting]), State::Failed, Change { error: Some(&e), ..Default::default() })?;
             return Err(e);
         }
     };
-    ctx.db.exec(
-        "UPDATE pr_reviews SET state='posted', verdict=?1, posted_url=?2, summary=?3, mode=?4, finished=?5 WHERE id=?6 AND state='posting'",
-        params![v["verdict"].as_str(), posted["url"].as_str(), summary, mode, now(), id],
-    )?;
+    rs::apply(&ctx.db, &id, Some(&[State::Posting]), State::Posted, Change { verdict: v["verdict"].as_str(), posted_url: posted["url"].as_str(), summary: Some(summary), mode: Some(mode), ..Default::default() })?;
     ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
     crate::attention::announce(ctx);
     Ok(json!({"posted": posted, "verdict": v["verdict"], "event": event}))
@@ -984,7 +979,7 @@ async fn publish(ctx: &Arc<Ctx>, id: &str, wanted: &str) -> Result<Value, String
     }
     let current_head = snapshot["head"].as_str().unwrap_or("").to_string();
     if current_head != r["head"].as_str().unwrap_or("") {
-        ctx.db.exec("UPDATE pr_reviews SET state='superseded', finished=?1 WHERE id=?2", params![now(), id])?;
+        rs::apply(&ctx.db, id, None, State::Superseded, Change::default())?;
         let repo = r["repo"].as_str().unwrap_or("").to_string();
         let started = start_review(ctx, &repo, pr, r["auto"].as_i64().unwrap_or(0) != 0).await?;
         return Err(format!("The pull request moved to a new head since this review. It is superseded; a fresh one has started (id {}).", started["id"].as_str().unwrap_or("")));
@@ -992,7 +987,7 @@ async fn publish(ctx: &Arc<Ctx>, id: &str, wanted: &str) -> Result<Value, String
     let items = items_of(ctx, id)?;
     let v = verdict(&items);
     let summary = r["summary"].as_str().unwrap_or("").to_string();
-    post_review(ctx, &r, &items, &v, &summary, mode, &login, &current_head, "observed").await
+    post_review(ctx, &r, &items, &v, &summary, mode, &login, &current_head, State::Observed).await
 }
 
 // -------- RPC entry --------
@@ -1057,10 +1052,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         }
         "stop" => {
             let id = crate::ctx::arg_str(&a, "id")?;
-            supersede(ctx, &id).await?;
-            // supersede() always writes 'superseded', so the old `state!='superseded'` guard never
-            // matched and a stopped review looked superseded. Record the person's stop.
-            ctx.db.exec("UPDATE pr_reviews SET state='stopped' WHERE id=?1", [&id])?;
+            supersede(ctx, &id, State::Stopped).await?;
             row(ctx, &id)
         }
         "done" => {
@@ -1181,9 +1173,10 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
         if running >= 2 { break; }
         let Some(next) = ctx.db.query("SELECT id FROM pr_reviews WHERE state='queued' ORDER BY started LIMIT 1", [])?.pop() else { break };
         let id = next["id"].as_str().unwrap_or("").to_string();
-        ctx.db.exec("UPDATE pr_reviews SET state='running' WHERE id=?1", [&id])?;
-        if spawn_orchestrator(ctx, &id).await.is_err() {
-            ctx.db.exec("UPDATE pr_reviews SET state='failed', error='Could not start the orchestrator', finished=?1 WHERE id=?2", params![now(), id])?;
+        rs::apply(&ctx.db, &id, Some(&[State::Queued]), State::Running, Change::default())?;
+        if let Err(e) = spawn_orchestrator(ctx, &id).await {
+            let error = format!("Could not start the orchestrator: {e}");
+            rs::apply(&ctx.db, &id, None, State::Failed, Change { error: Some(&error), ..Default::default() })?;
         }
     }
     Ok(())
@@ -1558,10 +1551,11 @@ mod tests {
         let ctx = Ctx::test();
         policy_fixture(&ctx, "standard", None);
         ctx.db.exec("UPDATE pr_reviews SET state='observed' WHERE id='rv'", []).unwrap();
-        assert!(claim(&ctx, "rv", "observed", "posting").is_ok());
-        assert!(claim(&ctx, "rv", "observed", "posting").is_err(), "a second publish must not post");
+        let claim = |from| rs::apply(&ctx.db, "rv", Some(&[from]), State::Posting, Change::default());
+        assert!(claim(State::Observed).is_ok());
+        assert!(claim(State::Observed).is_err(), "a second publish must not post");
         ctx.db.exec("UPDATE pr_reviews SET state='superseded' WHERE id='rv'", []).unwrap();
-        assert!(claim(&ctx, "rv", "running", "posting").is_err(), "a superseded review never posts");
+        assert!(claim(State::Running).is_err(), "a superseded review never posts");
     }
 
     #[test]

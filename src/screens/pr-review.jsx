@@ -212,7 +212,7 @@ function ReviewCard(props) {
           </Show>
           <Show when={coverage()}>{c => <p><small class={c().warn ? 'warn' : ''}>{c().text}</small></p>}</Show>
         </div>
-        <Show when={r() && !['posted', 'observed', 'superseded', 'stopped', 'done'].includes(r().state)}>
+        <Show when={r() && ['queued', 'running', 'needs_you'].includes(r().state)}>
           <Button size="sm" variant="ghost" onClick={() => props.onStop?.(r().id)}>Stop</Button>
         </Show>
         <Show when={r() && ['stopped', 'failed', 'superseded', 'done'].includes(r().state)}>

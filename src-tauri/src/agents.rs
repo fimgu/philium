@@ -114,7 +114,10 @@ pub fn set_paused(ctx: &Arc<Ctx>, on: bool) -> Result<Value, String> {
 fn record_pause(ctx: &Ctx, on: bool) -> Result<(), String> {
     ctx.db.kv_set("agents.paused", if on { "1" } else { "0" })?;
     if on {
-        ctx.db.exec("UPDATE pr_reviews SET state='stopped', finished=COALESCE(finished, ?1) WHERE state IN ('running','queued')", [crate::db::now()])?;
+        use crate::review::state::{apply, Change, State};
+        for r in ctx.db.query("SELECT id FROM pr_reviews WHERE state IN ('running','queued')", [])? {
+            apply(&ctx.db, r["id"].as_str().unwrap_or(""), Some(&[State::Running, State::Queued]), State::Stopped, Change::default())?;
+        }
     }
     Ok(())
 }
