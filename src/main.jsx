@@ -19,7 +19,7 @@ import { ScreenVisibilityProvider } from "./lib/visibility.js";
 import { soundEnabled, setSoundEnabled, playSound } from "./lib/sound.js";
 import "./lib/alerts.js";
 import "./styles/sheet.css";
-import "./styles/surfaces-memory.css";
+import "./styles/memory.css";
 
 const SCREENS = [
   { id: "home", label: "Home", icon: "home", group: "work", load: () => import("./screens/home.jsx") },
@@ -31,7 +31,6 @@ const SCREENS = [
   { id: "code", label: "Code", icon: "graph", group: "workbench", load: () => import("./screens/code.jsx") },
   { id: "terminals", label: "Terminals", icon: "terminal", group: "workbench", load: () => import("./screens/terminals.jsx") },
   { id: "browser", label: "Browser", icon: "globe", group: "workbench", load: () => import("./screens/browser.jsx") },
-  { id: "surfaces", label: "Apps", icon: "layers", group: "workbench", load: () => import("./screens/surfaces.jsx") },
   { id: "skills", label: "Skills", icon: "spark", group: "workbench", load: () => import("./screens/skills.jsx") },
   { id: "providers", label: "Providers", icon: "key", group: "system", load: () => import("./screens/providers.jsx") },
   { id: "repos", label: "Repos", icon: "repo", group: "system", load: () => import("./screens/repos.jsx") },

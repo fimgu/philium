@@ -14,7 +14,7 @@ import {
   targetDisplay,
   targetKindLabel,
 } from "../lib/access-helpers.js";
-import "../styles/surfaces-memory.css";
+import "../styles/memory.css";
 import "../styles/access.css";
 
 const TIER = {

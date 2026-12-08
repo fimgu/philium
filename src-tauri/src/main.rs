@@ -65,7 +65,7 @@ mod publish;
 mod pilot;
 mod stats;
 mod storage;
-mod surfaces;
+mod shims;
 mod native;
 mod native_fixture;
 mod native_vm;
@@ -255,7 +255,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "reaper" => reaper::call(&ctx, m, args).await,
         "library" => library::call(&ctx, m, args).await,
         "skills" => skills::call(&ctx, m, args).await,
-        "surfaces" => surfaces::call(&ctx, m, args).await,
         "selfdev" => selfdev::call(&ctx, m, args).await,
         "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
         "mcp" => mcp::call(&ctx, m, args).await,
@@ -512,11 +511,10 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 25] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 24] = [
                 ("workday", workday::init),
                 ("access", access::init),
                 ("library", library::init),
-                ("surfaces", surfaces::init),
                 ("providers", providers::init),
                 ("sandbox", sandbox::init),
                 ("mcp", mcp::init),

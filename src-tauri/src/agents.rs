@@ -299,7 +299,6 @@ fn shared_instructions(strict: bool) -> String {
          - Changes: `code_impact` lists what your change touches and who calls it. Philium adds a note to your next tool result when your work overlaps another agent's.\n\
          - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
-         - App surfaces: `surface_catalog`, `surface_launch`, `surface_exec`, `surface_screenshot`, `surface_stop` run isolated GUI/CLI apps (KiCad, DBeaver, Chromium) off the host desktop.\n\
          - Native desktop tests: `native_status`, then `native_lease` (acquire, ready), `native_checkout`, `native_exec`, `native_gui`, `native_fixture`, `native_case` run a real macOS or Windows test machine that a person registered. Only those count as native acceptance. If `native_status` lists missing setup, record the case as blocked with exactly what is missing.\n\
          - Memory: `memory_slate`, `memory_search`, `memory_save`, `working_note_get`, `working_note_set` manage repository facts and handoff notes (Standard mode only).\n\
          - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, code index, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `code_*`, `memory_*`, `working_note_get`, `board_list`, `agent_status`.\n\
@@ -825,13 +824,13 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     }
     crate::mcp_servers::merge(ctx, &mut config, row["repo_id"].as_str(), strict);
 
-    let _ = crate::surfaces::ensure_shims(ctx);
+    let _ = crate::shims::ensure_shims(ctx);
     let path = format!(
         "{}:{}",
         ctx.data_dir.join("bin").display(),
         std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
     );
-    let open_shim = crate::surfaces::open_shim_path(ctx).to_string_lossy().into_owned();
+    let open_shim = crate::shims::open_shim_path(ctx).to_string_lossy().into_owned();
     let mut env = vec![
         ("PHILIUM_AGENT".to_string(), name.clone()),
         ("PHILIUM_PORT_BASE".into(), port.to_string()),
@@ -843,9 +842,9 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         ("PATH".into(), path),
     ];
     if !strict && cfg!(target_os = "macos") {
-        env.push(("PHILIUM_BUILD_SLOTS".into(), crate::surfaces::build_slots(ctx).to_string()));
+        env.push(("PHILIUM_BUILD_SLOTS".into(), crate::shims::build_slots(ctx).to_string()));
         env.push(("PHILIUM_BUILD_SLOT_DIR".into(), ctx.data_dir.join("build-slots").to_string_lossy().into()));
-        env.push(("PHILIUM_COMPILE_SLOTS".into(), crate::surfaces::compile_slots().to_string()));
+        env.push(("PHILIUM_COMPILE_SLOTS".into(), crate::shims::compile_slots().to_string()));
         if ctx.setting("build.go_trimpath", "true") == "true" {
             env.push(("PHILIUM_GO_TRIMPATH".into(), "1".into()));
             env.push(("PHILIUM_GO_TRIMPATH_TESTS".into(), "auto".into()));
@@ -857,7 +856,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     if !strict {
         let go_cache = ctx.data_dir.join("go-build");
         if std::fs::create_dir_all(&go_cache).is_ok() {
-            crate::surfaces::hide_from_spotlight(&go_cache);
+            crate::shims::hide_from_spotlight(&go_cache);
             env.push(("GOCACHE".into(), go_cache.to_string_lossy().into()));
         }
     }
@@ -2725,7 +2724,6 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
         }
     }
     crate::browser::forget_agent(ctx, &id);
-    crate::surfaces::forget_agent(ctx, &id);
     crate::terminals::forget_agent(ctx, &id);
     // Its tasks must not stay handed to an agent that no longer exists.
     crate::board::unassign_removed_agent(ctx, &id);
@@ -2764,7 +2762,7 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
     let list = ids.clone();
     tokio::spawn(async move {
         // Starting an agent is heavy (worktree, HAL, first turn): as many at once as builds.
-        let gate = Arc::new(tokio::sync::Semaphore::new(crate::surfaces::build_slots(&c)));
+        let gate = Arc::new(tokio::sync::Semaphore::new(crate::shims::build_slots(&c)));
         let mut tasks = Vec::new();
         for id in list {
             let Ok(admission) = ProvisionAdmission::acquire(&id) else { continue };
@@ -2796,7 +2794,7 @@ pub(crate) fn account_git_env(ctx: &Ctx, remote_url: &str) -> Vec<(String, Strin
     let Ok(origin) = crate::release::release_intake::origin_of(remote_url) else { return vec![] };
     let (Some(login), Some(host)) = (crate::release::release_intake::selected_login(&origin), remote_host(remote_url)) else { return vec![] };
     let mut env = vec![("PHILIUM_GH_USER".into(), login), ("PHILIUM_GH_HOST".into(), host.clone())];
-    env.extend(git_credential_env(&crate::surfaces::shim_bin_dir(ctx).join("gh"), &host));
+    env.extend(git_credential_env(&crate::shims::shim_bin_dir(ctx).join("gh"), &host));
     env
 }
 
@@ -3320,9 +3318,9 @@ mod tests {
         let huge = "handoff detail ".repeat(250);
         crate::library::working_note_set(&ctx, "repo:ra", &huge, "Use SQLite", "", "Finish wiring", None, "user").unwrap();
 
-        // Shared prefix lists surface_* and memory tools cleanly and NEVER includes working note or reminders.
+        // Shared prefix lists memory tools cleanly and NEVER includes working note or reminders.
         let prefix = prompt_rules(&ctx, false);
-        for tok in ["surface_catalog", "surface_launch", "surface_exec", "surface_screenshot", "surface_stop", "memory_slate", "memory_search", "memory_save", "working_note_get", "working_note_set"] {
+        for tok in ["memory_slate", "memory_search", "memory_save", "working_note_get", "working_note_set"] {
             assert!(prefix.contains(tok), "shared_instructions missing {tok}");
         }
         assert!(!prefix.contains("Run cargo check first") && !prefix.contains("handoff detail"));

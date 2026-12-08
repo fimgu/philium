@@ -27,16 +27,6 @@ export async function checkMcpLive(page) {
   await until(page, (b) => { const t = [...document.querySelectorAll("summary")].find((s) => s.textContent.includes("MCP servers"))?.querySelector(".badge")?.textContent.trim(); return t && t !== b && /^1 custom$/.test(t); }, before, "Settings MCP count after mcp:changed");
 }
 
-export async function checkSurfacesLive(page) {
-  const name = "Live app marker";
-  await page.evaluate((name) => {
-    const row = { id: "live-app", name, category: "custom", description: "Added elsewhere", image: "example/app" };
-    window.__fixtures["surfaces.catalog"] = [...(window.__fixtures["surfaces.catalog"] ?? []), row];
-    window.__emit("surfaces:changed", { recipe: "live-app" });
-  }, name);
-  await until(page, (n) => document.querySelector(".main")?.innerText.includes(n), name, "Apps catalog after surfaces:changed");
-}
-
 export async function checkHomeSetupLive(page) {
   const want = "0 skills, 1 MCP servers.";
   if (!(await page.evaluate(() => !!document.querySelector(".home-setup")))) throw new Error("setup card not shown");

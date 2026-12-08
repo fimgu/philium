@@ -36,7 +36,6 @@ export { agentHue, AgentChip, RoleBadge, KvBadge, WarningPills, SpawnModal };
 const AgentTerminals = lazy(() => import("../ui/agent-terminals.jsx").then((m) => ({ default: m.AgentTerminals })));
 const AgentBrowser = lazy(() => import("../ui/agent-browser.jsx").then((m) => ({ default: m.AgentBrowser })));
 const AgentContext = lazy(() => import("../ui/agent-context.jsx").then((m) => ({ default: m.AgentContext })));
-const AgentSurfaces = lazy(() => import("../ui/agent-surfaces.jsx").then((m) => ({ default: m.AgentSurfaces })));
 
 const STATE = {
   provisioning: ["busy", "Starting"],
@@ -1020,9 +1019,6 @@ function AgentView(props) {
           <button type="button" class={`icon-btn ${aside() === "browser" ? "on" : ""}`} aria-pressed={aside() === "browser"} onClick={() => toggleAside("browser")} title="Browser: isolated agent browser" aria-label="Browser">
             <Icon name="globe" size={14} /><Show when={browserPing()}><span class="ping" /></Show>
           </button>
-          <button type="button" class={`icon-btn ${aside() === "surfaces" ? "on" : ""}`} aria-pressed={aside() === "surfaces"} onClick={() => toggleAside("surfaces")} title="Apps: isolated KiCad, DBeaver, Chromium" aria-label="Apps">
-            <Icon name="layers" size={14} />
-          </button>
           <button type="button" class={`icon-btn ${aside() === "context" ? "on" : ""}`} aria-pressed={aside() === "context"} onClick={() => toggleAside("context")} aria-label="Memory"
             title={memoryHint(a()) ? `Memory: ${Number(a()?.memory_count) || 0} memories${a()?.has_working_note ? " + working note" : ""}, injected automatically` : "Memory: workspace memory & notes"}>
             <Icon name="brain" size={14} />
@@ -1099,8 +1095,8 @@ function AgentView(props) {
           <div class="aside-grip" onPointerDown={drag} title="Drag to resize" />
           <Show when={aside() !== "none"}>
             <div class="aside-header">
-              <Icon name={aside() === "terminal" ? "terminal" : aside() === "browser" ? "globe" : aside() === "surfaces" ? "layers" : "brain"} size={13} />
-              <span class="grow">{aside() === "terminal" ? "Shell" : aside() === "browser" ? "Browser" : aside() === "surfaces" ? "Apps" : "Memory & Context"}</span>
+              <Icon name={aside() === "terminal" ? "terminal" : aside() === "browser" ? "globe" : "brain"} size={13} />
+              <span class="grow">{aside() === "terminal" ? "Shell" : aside() === "browser" ? "Browser" : "Memory & Context"}</span>
               <button type="button" class="icon-btn" onClick={() => setAside("none")} title="Close inspector panel" aria-label="Close inspector panel">
                 <Icon name="x" size={13} />
               </button>
@@ -1117,13 +1113,6 @@ function AgentView(props) {
             <div class="aside-body">
               <Suspense fallback={<div class="small dim" role="status">Loading browser…</div>}>
                 <AgentBrowser agent={props.id} name={a()?.name} strict={a()?.strict} provider={a()?.model_ref?.split("/")[0]} active={screenVisible() && aside() === "browser"} visible={screenVisible() && aside() === "browser"} onActivity={() => setBrowserPing(true)} />
-              </Suspense>
-            </div>
-          </Show>
-          <Show when={aside() === "surfaces"}>
-            <div class="aside-body">
-              <Suspense fallback={<div class="small dim" role="status">Loading isolated apps…</div>}>
-                <AgentSurfaces agentId={props.id} repoId={a()?.repo_id} />
               </Suspense>
             </div>
           </Show>

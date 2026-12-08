@@ -1,4 +1,4 @@
-/* Memory, Context Slate Inspector, and Embedded App Surfaces styles. */
+/* Memory and Context Slate Inspector styles. */
 
 .ctx-panel {
   display: flex;
@@ -213,81 +213,6 @@
   line-height: 1.45;
   background: var(--bg-sunken);
   resize: vertical;
-}
-
-/* ---------- Embedded App Surfaces ---------- */
-.surf-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.surf-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-raised);
-  flex: none;
-  flex-wrap: wrap;
-}
-
-.surf-stage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-sunken);
-  position: relative;
-}
-
-.surf-frame {
-  flex: 1;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  background: var(--bg-sunken);
-}
-
-.surf-catalog {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.surf-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  transition: border-color 140ms var(--ease), transform 140ms var(--ease), background 140ms var(--ease);
-}
-
-.surf-card:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-hover);
-}
-
-.surf-card-desc {
-  font-size: var(--fs-s);
-  color: var(--text-dim);
-  line-height: 1.45;
-  margin: 0;
-  flex: 1;
-}
-
-.surf-aside-list {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  overflow: auto;
-  flex: 1;
 }
 
 .hover-actions .card-actions {

@@ -7,7 +7,7 @@ import { rpc } from "../lib/rpc.js";
 import { useStore, activeRepoId } from "../lib/store.js";
 import { useVisibleEvent } from "../lib/visibility.js";
 import { MEMORY_CATEGORIES, categoryLabel, memoryTitle, fileChips, relTime, modelsSummary, dreamSummary, dreamChanges } from "../lib/memory-format.js";
-import "../styles/surfaces-memory.css";
+import "../styles/memory.css";
 
 const TIER = {
   user_direct: { label: "Direct", tone: "secure" },

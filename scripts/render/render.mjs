@@ -13,7 +13,7 @@ import { checkStoppedHistory } from "./stopped-history.mjs";
 import { checkEffortProgress, checkLiveTps } from "./effort-progress.mjs";
 import { checkCodeGraph } from "./code-review.mjs";
 import { checkReviewPreview } from "./review-preview.mjs";
-import { checkMemoryLive, checkMcpLive, checkSkillsLive, checkSurfacesLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
+import { checkMemoryLive, checkMcpLive, checkSkillsLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
 const SETS = { empty: EMPTY, populated: POPULATED, failing: FAILING, slow: SLOW, huge: HUGE, stale: STALE, full: FULL };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -26,7 +26,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "board", "review", "environments", "chat", "terminals", "browser", "surfaces", "skills", "memory", "repos", "code", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "board", "review", "environments", "chat", "terminals", "browser", "skills", "memory", "repos", "code", "activity", "stats", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -382,16 +382,6 @@ const stub = (fx, setName, serveOnly = false) => {
           { name: "direct egress to 1.1.1.1:443", ok: true, detail: "blocked" },
           { name: "allowed host via proxy", ok: true, detail: "200 ok" },
         ] };
-        if (a.method === "surfaces.catalog") return structuredClone(window.__test.recipes ??= [
-          { id: "kicad", name: "KiCad", category: "eda", description: "PCB design", builtin: 1 },
-          { id: "grafana-local", name: "Grafana (local)", category: "custom", description: "grafana/grafana:latest", builtin: 0 },
-        ]);
-        if (a.method === "surfaces.remove_recipe") {
-          const r = (window.__test.recipes ?? []).find((x) => x.id === a.args.id);
-          if (r?.builtin) throw "built-in surface recipes cannot be deleted";
-          window.__test.recipes = (window.__test.recipes ?? []).filter((x) => x.id !== a.args.id);
-          return null;
-        }
         if (a.method === "app.settings_get" && localStorage.getItem("route") === "review") return { ...(fx["app.settings_get"] ?? {}), release_engineering_tools: "true" };
         if (a.method === "agents.set_effort") {
           if (window.__test.holdEffort) await new Promise((resolve) => { window.__test.releaseEffort = resolve; });
@@ -639,7 +629,7 @@ for (const setName of sets) {
         } catch(e){problems.push(`${w} environments: ${e.message}`);}
       }
       if (setName === 'populated') {
-        const live = { memory: checkMemoryLive, settings: checkMcpLive, skills: checkSkillsLive, surfaces: checkSurfacesLive }[s];
+        const live = { memory: checkMemoryLive, settings: checkMcpLive, skills: checkSkillsLive }[s];
         if (live) { try { await live(page); } catch (e) { problems.push(`${w} ${s} live: ${e.message}`); } }
       }
       // The setup card only shows while setup is incomplete, which is the empty set.

@@ -266,11 +266,6 @@ const pending = agents.filter((a) => a.state === "waiting").slice(0, 3).map((a, 
   };
 });
 const browserTabs = agents.filter((a) => a.live).slice(0, 12).map((a, i) => ({ id: `b${i}`, url: pick(["http://localhost:3000/checkout", "https://docs.rs/tokio", "https://github.com/acme/web/pull/" + (480 + i), "https://vitest.dev/api/"]), title: `${a.name} · preview`, agent: a.name, visible: false, loading: i % 5 === 2, error: null }));
-const surfaces = [
-  { id: "sf1", name: "Grafana (local)", recipe_id: "grafana-local", state: "running" },
-  { id: "sf2", name: "KiCad", recipe_id: "kicad", state: "running" },
-  { id: "sf3", name: "pgAdmin", recipe_id: "pgadmin", state: "stopped" },
-];
 const termBuf = Buffer.from([
   "\x1b[38;5;110mlion\x1b[38;5;244m web $\x1b[0m pnpm vitest run",
   "", " \x1b[32m✓\x1b[0m src/lib/rate-limit.test.ts \x1b[2m(4 tests)\x1b[0m", " \x1b[32m✓\x1b[0m src/api/checkout/route.test.ts \x1b[2m(6 tests)\x1b[0m",
@@ -340,8 +335,6 @@ export const FULL = {
   "library.count": { count: memories.length },
   "library.status": { memories: memories.length, proposed: memories.filter((m) => m.status === "proposed").length },
   "browser.tabs": browserTabs,
-  "surfaces.list": surfaces,
-  "surfaces.status": { runtime: "docker" },
   "hal GET /sessions": sessions,
   ...Object.fromEntries(sessions.map((s, i) => [`hal GET /sessions/${s.id}/events`, i === 0 ? chatEvents : []])),
 };
