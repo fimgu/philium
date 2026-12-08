@@ -1134,7 +1134,9 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         "stop" => {
             let id = crate::ctx::arg_str(&a, "id")?;
             supersede(ctx, &id).await?;
-            ctx.db.exec("UPDATE pr_reviews SET state='stopped' WHERE id=?1 AND state!='superseded'", [&id])?;
+            // supersede() always writes 'superseded', so the old `state!='superseded'` guard never
+            // matched and a stopped review looked superseded. Record the person's stop.
+            ctx.db.exec("UPDATE pr_reviews SET state='stopped' WHERE id=?1", [&id])?;
             row(ctx, &id)
         }
         "done" => {
@@ -1230,22 +1232,16 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
         if auto {
             if let Ok(prs) = pr_github::review_requested(&origin).await {
                 for pr in prs {
-                    let already = ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND github_login=?3 AND state IN ('queued','running','needs_you','posted','observed','done')", params![id, pr, login])?;
-                    if already.is_empty() {
+                    if auto_start_wanted(ctx, id, pr, &login)? {
                         let _ = start_review(ctx, id, pr, true).await;
                     }
                 }
             }
         }
-        // Rerun on moved head for every posted/observed/running/needs_you review.
-        let active = ctx.db.query("SELECT id,pr,head FROM pr_reviews WHERE repo=?1 AND github_login=?2 AND state IN ('posted','observed','running','needs_you') ORDER BY started DESC", params![id, login])?;
-        let mut seen_prs = std::collections::HashSet::new();
-        for r in active {
-            let Some(pr) = r["pr"].as_i64() else { continue };
-            if !seen_prs.insert(pr) { continue; }
+        for (pr, old_head) in rerun_candidates(ctx, id, &login)? {
             if let Ok(snapshot) = pr_github::snapshot(&origin, pr).await {
                 if let Some(head) = snapshot["head"].as_str() {
-                    if head != r["head"].as_str().unwrap_or("") {
+                    if head != old_head {
                         let _ = start_review(ctx, id, pr, auto).await;
                     }
                 }
@@ -1264,6 +1260,35 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Auto review picks up a PR only the first time for this account. Once any review exists, the
+/// person owns it: a stopped review stays stopped, a failed one (app restart, orchestrator
+/// failure) waits for an explicit restart, and new heads are handled by `rerun_candidates`.
+/// Without this, every 2-minute tick restarted stopped and failed reviews from scratch.
+fn auto_start_wanted(ctx: &Ctx, repo: &str, pr: i64, login: &str) -> Result<bool, String> {
+    Ok(ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND github_login=?3 LIMIT 1", params![repo, pr, login])?.is_empty())
+}
+
+/// The latest review per PR that should rerun when the head moves, with the head it reviewed.
+/// Only the latest review of each PR counts, so a PR whose latest review was stopped, failed or
+/// marked done is not resurrected through an older posted one. A review halted at its token
+/// budget waits for the person: rerunning it on every push would spend the budget again each time.
+fn rerun_candidates(ctx: &Ctx, repo: &str, login: &str) -> Result<Vec<(i64, String)>, String> {
+    let rows = ctx.db.query(
+        "SELECT r.pr AS pr, r.head AS head FROM pr_reviews r \
+         WHERE r.repo=?1 AND r.github_login=?2 AND r.state IN ('posted','observed','running','needs_you') \
+         AND r.started = (SELECT MAX(l.started) FROM pr_reviews l WHERE l.repo=r.repo AND l.pr=r.pr AND l.github_login=r.github_login) \
+         AND NOT EXISTS (SELECT 1 FROM pr_items i WHERE i.review=r.id AND i.key='budget') \
+         ORDER BY r.started DESC",
+        params![repo, login],
+    )?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| Some((r["pr"].as_i64()?, r["head"].as_str().unwrap_or("").to_string())))
+        .filter(|(pr, _)| seen.insert(*pr))
+        .collect())
 }
 
 /// How many reviews need the person: state `needs_you`.
@@ -1784,6 +1809,42 @@ mod tests {
         assert!(deep_rejects(Some("deep"), "risk", "pass", Some("source_trace")));
         assert!(!deep_rejects(Some("standard"), "risk", "pass", Some("source_trace")));
         assert!(!deep_rejects(Some("deep"), "claim", "pass", Some("source_trace")));
+    }
+
+    fn review_at(ctx: &Ctx, id: &str, pr: i64, head: &str, state: &str, started: i64) {
+        ctx.db.exec(
+            "INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,started,github_login) VALUES(?1,'r1','o/inv',?2,'b',?3,?4,?5,'me')",
+            params![id, pr, head, state, started],
+        ).unwrap();
+    }
+
+    #[test]
+    fn watcher_never_auto_restarts_a_stopped_or_failed_review() {
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        // Each of these used to be invisible to the "already reviewed" check, so auto review
+        // started a fresh full review every 2 minutes.
+        for (pr, state) in [(1, "stopped"), (2, "failed"), (3, "superseded"), (4, "done"), (5, "posted")] {
+            review_at(&ctx, &format!("rv{pr}"), pr, "h", state, 10);
+            assert!(!auto_start_wanted(&ctx, "r1", pr, "me").unwrap(), "{state} review restarted");
+        }
+        assert!(auto_start_wanted(&ctx, "r1", 9, "me").unwrap(), "a never-reviewed PR is picked up");
+        assert!(auto_start_wanted(&ctx, "r1", 1, "someone-else").unwrap(), "per account");
+    }
+
+    #[test]
+    fn head_move_reruns_only_the_latest_live_review_without_a_budget_stop() {
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        // PR 1: posted long ago, then the person stopped a later run. Must stay stopped.
+        review_at(&ctx, "old", 1, "h0", "posted", 10);
+        review_at(&ctx, "new", 1, "h1", "stopped", 20);
+        // PR 2: halted at its token budget. Must wait for the person, not burn the budget again.
+        review_at(&ctx, "capped", 2, "h0", "needs_you", 10);
+        ctx.db.exec("INSERT INTO pr_items(id,review,key,kind,title,updated) VALUES('i','capped','budget','note','Token budget 1 reached at 2',10)", []).unwrap();
+        // PR 3: a normal posted review still follows the head.
+        review_at(&ctx, "live", 3, "h7", "posted", 10);
+        assert_eq!(rerun_candidates(&ctx, "r1", "me").unwrap(), vec![(3, "h7".to_string())]);
     }
 
     #[tokio::test]
