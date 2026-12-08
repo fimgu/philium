@@ -953,7 +953,7 @@ mod tests {
         let mr = crate::mcp::router(ctx.clone());
         tokio::spawn(async move { axum::serve(ml, mr).await.unwrap() });
         ctx.db.kv_set("library.imported_at", "fixture").unwrap();
-        for f in [crate::library::init, crate::codeindex::init, crate::terminals::init, crate::workspace::init, crate::board::init, crate::reaper::init, init] {
+        for f in [crate::library::init, crate::terminals::init, crate::workspace::init, crate::board::init, crate::reaper::init, init] {
             f(&ctx).unwrap();
         }
         let p = Provider { id: "stub".into(), name: "Stub".into(), kind: Kind::OpenaiChat, base_url: up, trusted: true, guard: GuardMode::Redact, enabled: true, default_model: Some("up-model".into()) };

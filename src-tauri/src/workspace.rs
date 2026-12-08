@@ -384,6 +384,33 @@ pub(crate) fn start_point(repo: &Path, base: &str) -> Result<(String, String), S
         "Agents here start from {base}, and this checkout has no such branch or commit, locally or from origin. Fetch it in the checkout (git fetch origin {base}), or choose another starting branch for this checkout under Repos."
     ))
 }
+
+/// The agent's active worktree, after checking that it is a real checkout of the agent's
+/// own repository: same git common dir, and the folder is the checkout's top level.
+pub fn agent_worktree(ctx: &Ctx, agent_id: &str) -> Result<PathBuf, String> {
+    let a = ctx.db.query("SELECT repo_id FROM agents WHERE id=?1", [agent_id])?.into_iter().next().ok_or("unknown agent")?;
+    let repo = a["repo_id"].as_str().ok_or("agent has no repo")?;
+    let w = ctx
+        .db
+        .query("SELECT * FROM worktrees WHERE agent_id=?1 AND state='active' ORDER BY created_at DESC LIMIT 1", [agent_id])?
+        .into_iter()
+        .next()
+        .ok_or("Worktree unavailable")?;
+    if w["repo_id"].as_str() != Some(repo) {
+        return Err("Worktree does not belong to the agent's repository".into());
+    }
+    let repo_path = ctx.db.query("SELECT path FROM repos WHERE id=?1", [repo])?.into_iter().next().and_then(|r| r["path"].as_str().map(PathBuf::from)).ok_or("unknown repo")?;
+    let wt = PathBuf::from(text(&w, "path")?);
+    let common = |p: &Path| -> Result<PathBuf, String> {
+        let dir = git(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        Path::new(dir.trim()).canonicalize().map_err(|_| "Git identity unavailable".into())
+    };
+    let top = git(&wt, &["rev-parse", "--show-toplevel"])?;
+    if common(&repo_path)? != common(&wt)? || Path::new(top.trim()).canonicalize().ok() != wt.canonicalize().ok() {
+        return Err("Worktree checkout identity mismatch".into());
+    }
+    Ok(wt)
+}
 pub fn create_worktree(
     ctx: &Arc<Ctx>,
     repo_id: &str,
@@ -690,10 +717,6 @@ pub fn remove_worktree(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<(), Stri
     }
     ctx.db.exec("UPDATE resources SET state='released',released_at=?1 WHERE kind='worktree' AND handle=?2 AND state!='released'",params![now(),text(&w,"path")?])?;
     ctx.db.exec("DELETE FROM worktrees WHERE id=?1", [id])?;
-    // The checkout is gone, so its index rows are of no use; tidy would also catch them later.
-    if let Err(e) = crate::codeindex::forget_worktree(ctx, id) {
-        ctx.log_event("codeindex:forget_failed", w["agent_id"].as_str(), &json!({"id": id, "error": e}));
-    }
     ctx.log_event(
         "workspace:remove",
         w["agent_id"].as_str(),
@@ -1084,12 +1107,21 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             let mut out = json!({"stat":stat,"patch":patch,"truncated":cut,"untracked":untracked,"note":"New files that are not added yet are listed. Small text files are shown in full."});
             // The same patch as `git diff` piped through delta, when delta is installed.
             if args["render"] == "delta" && !patch.is_empty() {
-                match crate::codeindex::render_delta(&patch) {
+                match crate::inspect::render_delta(&patch) {
                     Ok((ansi, capped)) => { out["delta"] = json!(ansi); out["delta_truncated"] = json!(capped); }
                     Err(notice) => out["delta_notice"] = json!(notice),
                 }
             }
             Ok(out)
+        }
+        // Composer @-mentions: list a worktree's files and read one, bounded and private-safe.
+        "files" => {
+            let w = worktree(ctx, &arg_str(&args, "worktree_id")?)?;
+            crate::inspect::files(Path::new(text(&w, "path")?))
+        }
+        "source" => {
+            let w = worktree(ctx, &arg_str(&args, "worktree_id")?)?;
+            crate::inspect::source(Path::new(text(&w, "path")?), &arg_str(&args, "path")?)
         }
         "hunks" => {
             let w = worktree(ctx, &arg_str(&args, "worktree_id")?)?;
@@ -1371,26 +1403,6 @@ async fn github_prs_as(origin: &str, token: &str, fake: Option<&str>) -> Value {
     prs
 }
 
-/// Detailed PR lookup scoped to the registered repository, not the worktree's gh defaults.
-pub(crate) async fn github_pr_view(ctx: &Ctx, repo_id: &str, pr_number: u64) -> Result<Value, String> {
-    let row = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo_id])?.pop().ok_or("Unknown repository")?;
-    let origin = crate::release::release_intake::origin_of(row["remote_url"].as_str().unwrap_or(""))?;
-    let token = crate::release::release_intake::github_cli_read_token(&origin).await?;
-    github_pr_view_as(&origin, &token, pr_number, None).await
-}
-
-async fn github_pr_view_as(origin: &str, token: &str, pr_number: u64, fake: Option<&str>) -> Result<Value, String> {
-    let n = pr_number.to_string();
-    let pr = github_pr_json(origin, token, &[
-        "pr", "view", &n, "--json",
-        "number,title,state,isDraft,headRefName,baseRefName,author,body,reviewDecision,statusCheckRollup,reviews,comments,files,url",
-    ], 5, fake).await?;
-    if pr["number"].as_u64() != Some(pr_number) {
-        return Err("GitHub returned a different pull request".into());
-    }
-    Ok(pr)
-}
-
 fn parse_branches_with_ab(out: &str, target: &str) -> Vec<Value> {
     let origin_target = format!("origin/{target}");
     out.lines()
@@ -1541,10 +1553,6 @@ esac
         assert_eq!(personal["open"][0]["title"], "personal-open");
         assert_eq!(personal["recently_merged"][0]["title"], "personal-merged");
         assert_eq!(github_prs_as(origin, "test-work-token", fake).await, work);
-        let pr = github_pr_view_as(origin, "test-personal-token", 17, fake).await.unwrap();
-        assert_eq!(pr["title"], "personal");
-        assert!(github_pr_view_as(origin, "", 17, fake).await.unwrap_err().contains("No GitHub credential"));
-        assert!(github_pr_view_as("other/project", "test-work-token", 17, fake).await.is_err());
     }
 
     #[test]

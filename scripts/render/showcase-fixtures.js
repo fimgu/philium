@@ -223,10 +223,6 @@ export const SHOWCASE = {
   },
   "stats.timeseries": points,
   "stats.efficiency": { cached_share: 0.63, cache_available: true, output_input_ratio: 0.15, cost_per_: 0.033 },
-  "codeindex.status": { files: 412, symbols: 3870, indexed_at: now - 2 * min, state: "ready" },
-  "codeindex.tree": { files: [] },
-  "codeindex.graph": { nodes: [], edges: [] },
-  "codeindex.clashes": { clashes: [] },
   "skills.list": {
     global_dir: "~/.philium/skills",
     skills: [

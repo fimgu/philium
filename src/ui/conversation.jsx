@@ -802,9 +802,8 @@ export function Composer(props) {
     const gen = ++mentionGen;
     mentionTimer = setTimeout(async () => {
       try {
-        treeCache ??= await rpc("codeindex.tree", target).then((r) => r?.files || []);
-        const syms = at.query.length >= 2 ? await rpc("codeindex.find", { ...target, query: at.query }).then((r) => r?.items || []).catch(() => []) : [];
-        if (gen === mentionGen) { setSuggest(rankSuggestions(treeCache, syms, at.query)); setSuggestIdx(0); }
+        treeCache ??= await rpc("workspace.files", target).then((r) => r?.files || []);
+        if (gen === mentionGen) { setSuggest(rankSuggestions(treeCache, [], at.query)); setSuggestIdx(0); }
       } catch { if (gen === mentionGen) setSuggest([]); }
     }, 120);
   };
@@ -822,7 +821,7 @@ export function Composer(props) {
     if (!used.length || !props.mentionTarget) return "";
     const resolved = await Promise.all(used.map(async (m) => {
       try {
-        const src = await rpc("codeindex.source", { ...props.mentionTarget, path: m.path });
+        const src = await rpc("workspace.source", { ...props.mentionTarget, path: m.path });
         if (src?.text == null) return { ...m, error: "not readable as text" };
         if (m.kind === "symbol") return { ...m, ...symbolSlice(src.text, m.line) };
         return { ...m, text: src.text, truncated: !!src.truncated };

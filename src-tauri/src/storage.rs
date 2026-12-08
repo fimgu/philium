@@ -7,7 +7,7 @@
 //!   the agent is not working (every agent is stopped when Philium starts);
 //! - Go build caches Philium owns are shared by every agent and check, and held to
 //!   a budget, oldest files first, at most once a day and only while nothing builds;
-//! - the database keeps records and drops bulk (`codeindex::tidy`, `Ctx::log_event`).
+//! - the database keeps records and drops bulk (`Ctx::log_event`).
 //!
 //! Nothing outside Philium's own folders is measured or removed: in the main app the
 //! home folder's caches are the person's, so only the side-by-side Pilot, whose home
@@ -556,13 +556,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         // start, so the same rules run again while Philium is open. Safe for the same reason.
         loop {
             std::thread::sleep(PERIODIC);
-            let mut out = clean(&c, false);
-            // Index rows of worktrees removed since the last run go too, and their space back to the disk.
-            if let Ok(Some(said)) = crate::codeindex::tidy(&c) {
-                if let Some(s) = out["steps"].as_array_mut() {
-                    s.push(json!(said));
-                }
-            }
+            let out = clean(&c, false);
             if out["freed"].as_u64().unwrap_or(0) > 0 {
                 c.log_event("storage_cleaned", None, &out);
             }
@@ -583,14 +577,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "clean" => {
             let c = ctx.clone();
-            let mut out = tokio::task::spawn_blocking(move || clean(&c, false)).await.map_err(|e| e.to_string())?;
-            // The records too: give back space the database no longer uses.
-            let c = ctx.clone();
-            if let Ok(Ok(Some(said))) = tokio::task::spawn_blocking(move || crate::codeindex::tidy(&c)).await {
-                if let Some(s) = out["steps"].as_array_mut() {
-                    s.push(json!(said));
-                }
-            }
+            let out = tokio::task::spawn_blocking(move || clean(&c, false)).await.map_err(|e| e.to_string())?;
             let _ = ctx.db.kv_set("storage.last", &out.to_string());
             invalidate_status_cache(&ctx.data_dir);
             ctx.log_event("storage_cleaned", None, &out);

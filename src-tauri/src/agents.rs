@@ -295,8 +295,7 @@ fn shared_instructions(strict: bool) -> String {
          Philium's tools (prefixed `mcp_philium_`) are connected.\n\
          \n\
          ## Tools\n\
-         - Code: the `## Codebase map` below lists the most-used files and symbols with line spans. `code_find` locates symbols by name or by words (\"retry backoff\"), `code_symbol` returns one symbol's source with its callers and callees, `code_outline` a file's symbols with line spans, `code_refs` the callers of a symbol. Read a bounded range rather than a whole file. Use grep through `shell_run` for text that is not a symbol name: messages, config keys, comments.\n\
-         - Changes: `code_impact` lists what your change touches and who calls it. Philium adds a note to your next tool result when your work overlaps another agent's.\n\
+         - Code: search with `rg` and `git grep` through `shell_run`, then read a bounded range rather than a whole file. Use `git diff` to see what you changed.\n\
          - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
          - Native desktop tests: `native_status`, then `native_lease` (acquire, ready), `native_checkout`, `native_exec`, `native_gui`, `native_fixture`, `native_case` run a real macOS or Windows test machine that a person registered. Only those count as native acceptance. If `native_status` lists missing setup, record the case as blocked with exactly what is missing.\n\
@@ -521,15 +520,15 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
         "orchestrator" | "coordinator" => {
             s.push_str(
                 "- You coordinate:\n\
-                 1. Read `## Codebase map` and `## Worktrees and branches` above. Use `repo_context` and `session_search` when you need more.\n\
+                 1. Read the task and the project docs above. Use `session_search` when you need more.\n\
                  2. Delegate only when independent work or a second check is worth another session. Handle small or sequential work yourself. Spawn one or two focused helpers first, and add more only when they can work independently. Set `job` to `explore`, `code`, or `verify`. Call `helper_models` first: it says whether you pick each helper's model or the workspace rules do, and lists the models you may use with their current load. Do not duplicate builds or tests across helpers.\n\
-                 3. Follow them with `agent_status` and `mail_read`. To wait for helpers, call `mail_read {wait_s: 120}`; never sleep with browser or shell tools. Before finishing, check each worker's branch with `repo_context {branch}`. `repo_context` also lists clashes between worktrees.\n\
+                 3. Follow them with `agent_status` and `mail_read`. To wait for helpers, call `mail_read {wait_s: 120}`; never sleep with browser or shell tools. Before finishing, check each worker's branch with `git diff` in your shell.\n\
                  4. Send the person one summary.\n",
             );
         }
         "reviewer" => {
             s.push_str(
-                "- You review: `repo_context {branch}` shows the symbols a branch changed, `code_refs` who calls them. Run real checks with `shell_run` before you give a verdict.\n",
+                "- You review: `git diff` shows what a branch changed, and `rg` who calls it. Run real checks with `shell_run` before you give a verdict.\n",
             );
         }
         _ => {}
@@ -699,7 +698,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         helper_scope(ctx, parent, row["repo_id"].as_str(), Some(&model_ref), row["task_id"].as_str(), strict)?;
     }
     let port = row["port_base"].as_i64().unwrap_or(42000);
-    let (provider, model_id) = providers::resolve(ctx, Some(&model_ref))?;
+    let (provider, _) = providers::resolve(ctx, Some(&model_ref))?;
     if strict {
         crate::sandbox::available()?;
     }
@@ -726,7 +725,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
                     "The agent's worktree folder {p} is missing (deleted or moved). Remove the agent, or restore the folder and press Resume."
                 ));
             }
-            Some(_) => Some(crate::codeindex::resolve_agent(ctx, id)?.wt.ok_or("Worktree unavailable")?.path),
+            Some(_) => Some(crate::workspace::agent_worktree(ctx, id)?),
             None => {
                 let (c, repo, n, aid) = (ctx.clone(), repo.to_string(), name.clone(), id.to_string());
                 let base = row["base_ref"].as_str().map(str::to_string);
@@ -763,21 +762,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     let mut extra = prompt_rules(ctx, strict);
     let seed_query = brief.as_deref().unwrap_or("");
     // Personal/imported memories are not standing rules. Agents may query ID-bound memory only.
-    // Run codebase map, project docs, and session memory context concurrently to cut startup latency.
-    let cmap_fut = {
-        let repo_id = row["repo_id"].as_str().map(str::to_string);
-        let tokens = crate::codeindex::map_tokens(providers::context_window(ctx, &provider.id, &model_id));
-        let coordinates = matches!(role.as_str(), "orchestrator" | "coordinator" | "reviewer");
-        let (c_map, wt) = (ctx.clone(), worktree.clone());
-        async move {
-            let Some(rid) = repo_id else { return Ok::<Option<String>, String>(None); };
-            tokio::task::spawn_blocking(move || {
-                crate::codeindex::prompt_map(&c_map, &rid, wt.as_deref(), tokens, coordinates)
-            })
-            .await
-            .map_err(|e| e.to_string())
-        }
-    };
+    // Load project docs and session memory context concurrently to cut startup latency.
     let docs_fut = {
         let doc_root = worktree.clone().or_else(|| {
             row["repo_id"].as_str().and_then(|repo_id| {
@@ -796,10 +781,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         }
     };
     let mem_fut = agent_session_context_async(ctx, strict, row["repo_id"].as_str(), Some(&model_ref), seed_query);
-    let (cmap_res, docs_res, session_ctx) = tokio::join!(cmap_fut, docs_fut, mem_fut);
-    if let Some(cmap) = cmap_res? {
-        extra.push_str(&cmap);
-    }
+    let (docs_res, session_ctx) = tokio::join!(docs_fut, mem_fut);
     if let Some(docs) = docs_res? {
         extra.push_str(&docs);
     }
@@ -1882,7 +1864,6 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
 struct LiveSnapshot {
     runtimes: HashMap<String, (PathBuf, u32)>,
     stats: HashMap<String, Value>,
-    clashes: Vec<Value>,
     errors: HashMap<String, String>,
     retries: HashMap<String, Value>,
     memory_counts: HashMap<String, i64>,
@@ -1899,7 +1880,6 @@ impl LiveSnapshot {
             .map(|(k, rt)| (k.clone(), (rt.cwd.clone(), rt.hal.pid)))
             .collect();
         let stats = ctx.gateway.agent_stats();
-        let clashes = crate::codeindex::cached_clashes();
         let mut errors = HashMap::new();
         let mut retries = HashMap::new();
         let mut plans = HashMap::new();
@@ -1951,7 +1931,7 @@ impl LiveSnapshot {
                 helpers.entry(p.to_string()).or_default().push(h);
             }
         }
-        Self { runtimes, stats, clashes, errors, retries, memory_counts, working_note_scopes, plans, helpers }
+        Self { runtimes, stats, errors, retries, memory_counts, working_note_scopes, plans, helpers }
     }
 }
 
@@ -1992,36 +1972,10 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
             "avg_ttft_ms": Value::Null,
         })
     });
-    let clashes: Vec<Value> = snap
-        .clashes
-        .iter()
-        .filter(|c| c["a"].as_str() == Some(&name) || c["b"].as_str() == Some(&name))
-        .cloned()
-        .collect();
     let mut warnings: Vec<Value> = vec![];
     if row["state"].as_str() == Some("failed") || row.get("error").and_then(Value::as_str).is_some() {
         let msg = row["error"].as_str().unwrap_or("Agent failed");
         warnings.push(json!({ "kind": "failed", "severity": "high", "text": msg }));
-    }
-    for c in &clashes {
-        let sev = c["severity"].as_str().unwrap_or("");
-        if sev != "same_symbol" {
-            continue;
-        }
-        let peer = if c["a"].as_str() == Some(&name) {
-            c["b"].as_str().unwrap_or("peer")
-        } else {
-            c["a"].as_str().unwrap_or("peer")
-        };
-        let detail = c["detail"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).take(2).collect::<Vec<_>>().join("; "))
-            .unwrap_or_default();
-        warnings.push(json!({
-            "kind": "clash",
-            "severity": "med",
-            "text": format!("Same symbol overlap with {peer}: {detail}"),
-        }));
     }
     let reqs = kv["cache_requests"].as_u64().unwrap_or(0);
     let inp = kv["cache_input_tokens"].as_u64().unwrap_or(0);
@@ -2077,7 +2031,6 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
     row["memory_count"] = json!(memory_count);
     row["has_working_note"] = json!(has_working_note);
     row["kv"] = kv;
-    row["clashes"] = json!(clashes);
     row["warnings"] = json!(warnings);
     row
 }
@@ -2087,7 +2040,7 @@ fn with_live(ctx: &Ctx, row: Value) -> Value {
     with_live_snapshot(&snap, row)
 }
 
-/// Same live projection as `agents.list` (state, error, warnings incl. clashes) for any rows,
+/// Same live projection as `agents.list` (state, error, warnings) for any rows,
 /// so summaries elsewhere (workspace overview) cannot disagree with the Agents screen.
 pub fn enrich_rows(ctx: &Ctx, rows: Vec<Value>) -> Vec<Value> {
     let snap = LiveSnapshot::capture(ctx);
@@ -3675,7 +3628,6 @@ mod tests {
 
         let mut snap = LiveSnapshot::capture(&ctx);
         // Simulate fresh agent below new Cold KV cache threshold (reqs=3, inp=15k, hit=20)
-        // plus benign same_file clash and high-signal same_symbol clash.
         snap.stats.insert(
             "lion".into(),
             json!({ "cache_requests": 3, "cache_input_tokens": 15_000, "cache_hit_pct": 20, "guard_alerts": 0, "rate_limits": 0 }),
@@ -3684,12 +3636,6 @@ mod tests {
             "owl".into(),
             json!({ "cache_requests": 4, "cache_input_tokens": 25_000, "cache_hit_pct": 10, "guard_alerts": 0, "rate_limits": 0 }),
         );
-        snap.clashes = vec![
-            json!({ "a": "lion", "b": "fox", "severity": "same_file", "detail": ["src/a.rs"] }),
-            json!({ "a": "lion", "b": "bear", "severity": "same_symbol", "detail": ["src/a.rs: foo"] }),
-            json!({ "a": "owl", "b": "fox", "severity": "dependent", "detail": ["src/b.rs: bar"] }),
-        ];
-
         let std_row = with_live_snapshot(&snap, get_row(&ctx, "std1").unwrap());
         let str_row = with_live_snapshot(&snap, get_row(&ctx, "str1").unwrap());
 
@@ -3699,20 +3645,16 @@ mod tests {
         assert_eq!(str_row["memory_count"], 0);
         assert_eq!(str_row["has_working_note"], false);
 
-        // Waiting pill removed; fresh KV cache not warned; only same_symbol clash warned (not same_file).
+        // Waiting pill removed; fresh KV cache not warned.
         let std_w = std_row["warnings"].as_array().unwrap();
         assert!(!std_w.iter().any(|w| w["kind"] == "waiting"), "{std_w:?}");
         assert!(!std_w.iter().any(|w| w["kind"] == "kv_cache"), "{std_w:?}");
-        assert_eq!(std_w.len(), 1, "{std_w:?}");
-        assert_eq!(std_w[0]["kind"], "clash");
-        assert_eq!(std_w[0]["severity"], "med");
-        assert!(std_w[0]["text"].as_str().unwrap().contains("Same symbol overlap"));
+        assert!(std_w.is_empty(), "{std_w:?}");
 
-        // Owl exceeds new Cold KV cache threshold (reqs>=4, inp>=20k, hit<15) and has dependent clash.
+        // Owl exceeds new Cold KV cache threshold (reqs>=4, inp>=20k, hit<15). 
         let str_w = str_row["warnings"].as_array().unwrap();
         assert!(!str_w.iter().any(|w| w["kind"] == "waiting"), "{str_w:?}");
         assert!(str_w.iter().any(|w| w["kind"] == "kv_cache"), "{str_w:?}");
-        assert!(!str_w.iter().any(|w| w["kind"] == "clash"), "{str_w:?}");
 
         let _ = std::fs::remove_dir_all(ctx.data_dir.parent().unwrap());
     }

@@ -29,7 +29,6 @@ const catchUp = (id, events, setEvents, stillCurrent) =>
 import { useScreenVisible, useVisibleEvent, useClock } from "../lib/visibility.js";
 import { liveTps, sampleLiveTps } from "../lib/live-tps.js";
 import "../styles/agents.css";
-import "../styles/code.css";
 
 export { agentHue, AgentChip, RoleBadge, KvBadge, WarningPills, SpawnModal };
 
@@ -161,25 +160,6 @@ function Terminals(props) {
   );
 }
 
-function Impact(props) {
-  const [imp] = createResource(() => props.id, (id) => rpc("codeindex.impact", { agent: id }).catch(() => null));
-  const byFile = (list) => { const m = new Map(); for (const x of list ?? []) { if (!m.has(x.path)) m.set(x.path, []); m.get(x.path).push(x); } return [...m.entries()]; };
-  return (
-    <Show when={imp() && ((imp().changed ?? []).length || (imp().dependents ?? []).length)}>
-      <div class="impact">
-        <h3>Impact</h3>
-        <div class="xs faint" title='"name match" means same symbol name only, not confirmed via resolution.'>Changed symbols and callers.</div>
-        <div class="small dim" style={{ "margin-top": "8px" }}>Changed symbols ({imp().changed.length})</div>
-        <For each={byFile(imp().changed)}>{([path, xs]) => (<><div class="ifile">{path}</div><For each={xs}>{(x) => <div class="irow">{x.kind} {x.name} :{x.line}</div>}</For></>)}</For>
-        <Show when={(imp().dependents ?? []).length}>
-          <div class="small dim" style={{ "margin-top": "8px" }}>Used by ({imp().dependents.length})</div>
-          <For each={byFile(imp().dependents)}>{([path, xs]) => (<><div class="ifile">{path}</div><For each={xs}>{(x) => <div class={`irow ${x.exact ? "" : "possible"}`}>{x.name} :{x.line} uses {x.via}{x.exact ? "" : " (name match)"}</div>}</For></>)}</For>
-        </Show>
-      </div>
-    </Show>
-  );
-}
-
 function Checkpoints(props) {
   const [cps, { refetch }] = createResource(() => props.id, (id) => rpc("agents.checkpoints", { id }).catch(() => null));
   const [note, setNote] = createSignal("");
@@ -231,18 +211,13 @@ function Changes(props) {
     <div class="page-body changes-body">
       <div class="row" style={{ "margin-bottom": "8px", "flex-wrap": "wrap" }}>
         <span class="small dim grow">{summary() || "Changes since this agent started"}</span>
-        <Show when={a()?.repo_id}>
-          <Button size="sm" variant="ghost" onClick={() => go("code", { repo_id: a().repo_id, ...(a().worktree_id ? { worktree_id: a().worktree_id } : {}) })}>
-            <Icon name="graph" size={12} /> Open in Code
-          </Button>
-        </Show>
         <Button size="sm" variant="ghost" onClick={() => props.onOpenShell ? props.onOpenShell() : go("terminals")}>
           <Icon name="terminal" size={12} /> Terminal
         </Button>
       </div>
       <Show when={diff()?.error}><div class="err small">{diff().error}</div></Show>
       <Show when={diff() && !diff().error && !diff().patch}><Empty title="No changes yet" /></Show>
-      <Show when={diff()?.truncated || diff()?.delta_truncated}><p class="small dim">Too large to show in full. Open in Code or a terminal for the rest.</p></Show>
+      <Show when={diff()?.truncated || diff()?.delta_truncated}><p class="small dim">Too large to show in full. Open a terminal for the rest.</p></Show>
       <Show when={diff()?.patch}>
         <Show when={diff().delta} fallback={
           <pre class="conv-pre plain-diff">{(diff().patch ?? "").split("\n").map((l) => <div class={lineClass(l)}>{l || " "}</div>)}</pre>
@@ -255,7 +230,6 @@ function Changes(props) {
         <Show when={toolsOpen()}>
           <Show when={a()?.worktree_id}><HunkReview worktreeId={a().worktree_id} onChanged={refetch} /></Show>
           <Checkpoints id={props.id} onRestored={refetch} />
-          <Impact id={props.id} />
         </Show>
       </details>
     </div>

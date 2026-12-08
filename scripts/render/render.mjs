@@ -11,7 +11,6 @@ import { FULL } from "./full-fixture.js";
 import { checkAgentMessaging, checkChatMessaging } from "./robustness.mjs";
 import { checkStoppedHistory } from "./stopped-history.mjs";
 import { checkEffortProgress, checkLiveTps } from "./effort-progress.mjs";
-import { checkCodeGraph } from "./code-review.mjs";
 import { checkReviewPreview } from "./review-preview.mjs";
 import { checkMemoryLive, checkMcpLive, checkSkillsLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
 const SETS = { empty: EMPTY, populated: POPULATED, failing: FAILING, slow: SLOW, huge: HUGE, stale: STALE, full: FULL };
@@ -26,7 +25,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "board", "review", "environments", "chat", "terminals", "browser", "skills", "memory", "repos", "code", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "board", "review", "environments", "chat", "terminals", "browser", "skills", "memory", "repos", "activity", "stats", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -72,13 +71,11 @@ const stub = (fx, setName, serveOnly = false) => {
   const fixtures = fx;
   window.__permissionCalls = [];
   const listeners = new Map();
-  window.__test = { sends: [], mode: "reject", holdShell: false, codeCalls: [] };
+  window.__test = { sends: [], mode: "reject", holdShell: false };
   // 1x1 PNG referenced by the populated agent transcript.
   window.__test.blobs = new Map([["abababababababababababababababababababababababababababababababab", Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))]]);
   if (setName === "populated") {
     fixtures["workspace.worktrees"].forEach((w) => { w.state = "active"; });
-    fixtures["codeindex.tree"].files.unshift({ path: "src/review.py", syms: [{ name: "review", kind: "function", line: 3 }] });
-    fixtures["codeindex.graph"].nodes.push({ id: "src/review.py", path: "src/review.py", label: "review.py", kind: "file", group: "src", weight: 8, changed_by: [{ worktree_id: "w1", agent: "lion" }] });
   }
   const nativeScale = CanvasRenderingContext2D.prototype.scale;
   CanvasRenderingContext2D.prototype.scale = function(x, y) { this.canvas.__graphScale = x; return nativeScale.call(this, x, y); };
@@ -411,23 +408,6 @@ const stub = (fx, setName, serveOnly = false) => {
             return {};
           }
         }
-        if (["codeindex.source", "codeindex.changes", "codeindex.file_diff"].includes(a.method)) {
-          window.__test.codeCalls.push({ method: a.method, ...a.args });
-          const live = !!(a.args.worktree_id || a.args.working_tree);
-          const base = { base_commit: "abc123base", revision: live ? `working-tree:${a.args.worktree_id || 'local'}` : "abc123base", worktree_id: a.args.worktree_id || null, path: a.args.path, truncated: false };
-          if (window.__test.slowSource && a.method === "codeindex.source") await new Promise((r) => setTimeout(r, 400));
-          if (a.method === "codeindex.changes") return { ...base, files: live ? [
-            { path: "src/review.py", status: "M", added: 1, removed: 1 },
-            { path: "src/new.py", status: "?", added: 2, removed: 0 },
-            { path: "src/deleted.py", status: "D", added: 0, removed: 3 },
-            { path: "image.bin", status: "M", added: null, removed: null },
-          ] : [], note: live ? "" : "Base commit has no working-tree changes." };
-          const deleted = a.args.path === "src/deleted.py";
-          const binary = a.args.path === "image.bin";
-          if (a.method === "codeindex.source") return { ...base, exists: !deleted, binary, language: "python", text: deleted || binary ? "" : `# ${base.revision}\n\ndef review():\n    return ${live ? 42 : 1}\n`, note: deleted ? "File was deleted in this worktree." : binary ? "Binary file." : "" };
-          const delta = a.args.render === "delta" && live && !binary ? { delta: `\x1b[1;38;2;255;255;255m${a.args.path}\x1b[0m\n\x1b[38;2;143;184;255m\u2022 \x1b[0m\x1b[38;2;143;184;255m@@ -3,2 +3,2 @@\x1b[0m def review():\n\x1b[48;2;60;20;28m-    return 1\x1b[0m\n\x1b[48;2;20;60;32m+    return \x1b[48;2;30;110;50m42\x1b[0m\n`, delta_truncated: false } : {};
-          return { ...base, ...delta, ...(a.args.render === "delta" && window.__test.deltaMissing ? { delta: null, delta_notice: "Delta is not installed on the login PATH. Showing native diff." } : {}), ...(delta.delta && window.__test.deltaTruncated ? { delta_truncated: true } : {}), binary, patch: !live || binary ? "" : `diff --git a/${a.args.path} b/${a.args.path}\n--- a/${a.args.path}\n+++ b/${a.args.path}\n@@ -3,2 +3,2 @@\n def review():\n-    return 1\n+    return 42\n`, note: binary ? "Binary files differ." : !live ? "No changes in base commit view." : "" };
-        }
         if (["agents.cancel", "agents.stop"].includes(a.method) && window.__test.failCancel) throw 'Cancellation unavailable';
         if (a.method === "agents.shell" && window.__test.holdShell) {
           await new Promise((resolve) => { window.__test.releaseShell = resolve; });
@@ -685,9 +665,6 @@ for (const setName of sets) {
           }
         } else if (setName === "populated") problems.push(`${w} browser approval: agent detail did not open`);
         if (await clickText(page, "button", "New agent")) { await sleep(300); await shot(page, "modal-new-agent"); }
-      }
-      if (s === "code" && setName === "populated") {
-        for (const error of await checkCodeGraph(page, shot)) problems.push(`${w} code review: ${error}`);
       }
       if (s === "repos" && setName === "populated") {
         try {

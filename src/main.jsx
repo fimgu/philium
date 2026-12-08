@@ -28,7 +28,6 @@ const SCREENS = [
   { id: "review", label: "Review", icon: "pr", group: "work", load: () => import("./screens/review.jsx") },
   { id: "memory", label: "Memory", icon: "brain", group: "work", load: () => import("./screens/memory.jsx") },
   { id: "settings", label: "Settings", icon: "settings", group: "work", load: () => import("./screens/settings.jsx") },
-  { id: "code", label: "Code", icon: "graph", group: "workbench", load: () => import("./screens/code.jsx") },
   { id: "terminals", label: "Terminals", icon: "terminal", group: "workbench", load: () => import("./screens/terminals.jsx") },
   { id: "browser", label: "Browser", icon: "globe", group: "workbench", load: () => import("./screens/browser.jsx") },
   { id: "skills", label: "Skills", icon: "spark", group: "workbench", load: () => import("./screens/skills.jsx") },

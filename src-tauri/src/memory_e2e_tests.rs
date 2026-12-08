@@ -63,7 +63,6 @@ async fn memory_e2e_real_agent_models_recall_and_dream() {
     crate::providers::init(&ctx).unwrap();
     crate::workspace::init(&ctx).unwrap();
     crate::agents::init(&ctx).unwrap();
-    crate::codeindex::init(&ctx).unwrap();
     crate::dream::init(&ctx).unwrap();
     let ml = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     ctx.mcp_url.set(format!("http://{}/mcp", ml.local_addr().unwrap())).unwrap();

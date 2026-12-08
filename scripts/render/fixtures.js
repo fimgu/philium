@@ -17,10 +17,6 @@ export const EMPTY = {
   "stats.summary": { totals: { requests: 0 }, by_agent: [], by_provider: [], by_model: [] },
   "stats.timeseries": { points: [] },
   "stats.efficiency": {},
-  "codeindex.status": { error: "No repository selected" },
-  "codeindex.tree": { files: [] },
-  "codeindex.graph": { nodes: [], edges: [] },
-  "codeindex.clashes": { clashes: [] },
   "hal GET /sessions": [],
 };
 
@@ -53,7 +49,6 @@ for (let i = 0; i < 24; i++) rows.push({
 });
 const statRow = (name, i) => ({ id: name, name, agent: name, provider: name, provider_id: name, model: name, requests: 120 - i * 20, tokens_in: 90000 - i * 10000, tokens_out: 24000 - i * 3000, input_tokens: 90000 - i * 10000, output_tokens: 24000 - i * 3000, cost: 4.2 - i, avg_ttft_ms: 420 + i * 90, avg_tps: 60 - i * 5, error_rate: i * 0.01, guard_actions: i });
 const points = Array.from({ length: 24 }, (_, i) => ({ t: now - (24 - i) * 3600000, ts: now - (24 - i) * 3600000, requests: 10 + ((i * 7) % 13), tokens_in: 8000 + i * 600, tokens_out: 2000 + i * 100, cost: 0.2 + (i % 5) * 0.1 }));
-const tree = { files: ["src/main.rs", "src/db.rs", "src/gateway.rs", "src/agents.rs", "src/ui/kit.jsx"].map((path, i) => ({ path, lines: 100 + i * 40, syms: [{ name: "init", kind: "function", line: 3 }, { name: "Config", kind: "struct", line: 20 }], language: path.endsWith("rs") ? "rust" : "js" })) };
 
 const tev = (seq, type, o) => ({ seq, type, ...o });
 const chatEvents = [
@@ -129,35 +124,6 @@ const terms = [
 ];
 
 // Realistic code graph: ~300 files across modules, weighted edges, a couple of agent changes.
-const codeGraph = (() => {
-  let s = 7; const rnd = () => ((s = Math.imul(s ^ (s >>> 15), 2246822507) + 0x6d2b79f5 | 0) >>> 0) / 4294967296;
-  const mods = [["src-tauri/src", 70, "rs"], ["src/screens", 40, "jsx"], ["src/ui", 34, "jsx"], ["src/lib", 26, "js"], ["src/styles", 22, "css"], ["crates/hal", 38, "rs"], ["crates/gateway", 30, "rs"], ["scripts/render", 12, "mjs"], ["docs", 10, "md"], ["tests", 18, "rs"]];
-  const words = ["agent", "board", "chat", "code", "db", "gateway", "hal", "index", "kit", "nav", "rpc", "sandbox", "shell", "stats", "terminal", "worktree", "provider", "guard", "events", "session", "router", "layout", "theme", "cache", "store", "auth", "config", "util", "model", "graph"];
-  const nodes = [];
-  for (const [dir, n, ext] of mods) for (let i = 0; i < n; i++) {
-    const name = `${words[(i * 7 + dir.length) % words.length]}${i >= words.length ? "_" + i : ""}.${ext}`;
-    nodes.push({ id: `${dir}/${name}`, label: name, kind: "file", path: `${dir}/${name}`, group: dir, rank: rnd(), syms: 2 + Math.floor(rnd() ** 2 * 60), changed_by: [] });
-  }
-  const edges = [], seen = new Set();
-  const hubs = nodes.filter((_, i) => i % 9 === 0);
-  for (const a of nodes) {
-    const k = 1 + Math.floor(rnd() * 4);
-    for (let j = 0; j < k; j++) {
-      const same = rnd() < 0.7;
-      const pool = same ? nodes.filter((b) => b.group === a.group) : hubs;
-      const b = pool[Math.floor(rnd() ** 1.6 * pool.length)];
-      if (!b || b === a || seen.has(a.id + b.id)) continue;
-      seen.add(a.id + b.id);
-      edges.push({ source: a.id, target: b.id, weight: 1 + Math.floor(rnd() ** 3 * 24), kind: "uses" });
-    }
-  }
-  const deg = new Map();
-  for (const e of edges) { const s0 = deg.get(e.source) ?? [0, 0], t0 = deg.get(e.target) ?? [0, 0]; s0[1] += e.weight; t0[0] += e.weight; deg.set(e.source, s0); deg.set(e.target, t0); }
-  for (const n of nodes) { const [i, o] = deg.get(n.id) ?? [0, 0]; n.refs_in = i; n.refs_out = o; n.weight = i + o; }
-  nodes[3].changed_by = [{ worktree_id: "w1", agent: "lion" }];
-  nodes[75].changed_by = [{ worktree_id: "w2", agent: "otter" }];
-  return { nodes, edges, truncated: false, level: "file" };
-})();
 
 export const POPULATED = {
   ...EMPTY,
@@ -255,10 +221,6 @@ export const POPULATED = {
   "stats.efficiency": [],
   "stats.insights": insights,
   "usage.accounts": usageAccounts,
-  "codeindex.status": { files: 5, symbols: 42, indexed_at: now - 60000, state: "ready" },
-  "codeindex.tree": tree,
-  "codeindex.graph": codeGraph,
-  "codeindex.clashes": { clashes: [{ a: "lion", b: "otter", severity: "high", detail: ["src/gateway.rs"] }] },
   "hal GET /sessions": sessions,
   "hal GET /sessions/s1/events": chatEvents,
   "hal GET /sessions/s2/events": [],

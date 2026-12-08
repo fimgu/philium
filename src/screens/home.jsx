@@ -56,7 +56,6 @@ function GlobalHome() {
   const [stats, st] = createResource(() => rpc("stats.summary", { range: "24h" }).catch(() => null));
   const [events, ev] = createResource(() => rpc("app.events", { limit: 30 }).catch(() => []));
   const [disk] = createResource(() => rpc("app.disk").catch(() => null));
-  const [clashes, cl] = createResource(() => rpc("codeindex.clashes", {}).then((r) => r?.clashes ?? []).catch(() => []));
   const [libStatus, libSt] = createResource(() => rpc("library.status", {}, { local: true }).catch(() => null));
   const [spawn, setSpawn] = createSignal(false);
   const [quickBrief, setQuickBrief] = createSignal("");
@@ -85,7 +84,6 @@ function GlobalHome() {
   useVisibleEvent("agents:changed", () => ev.refetch(), { debounceMs: 300 });
   useVisibleEvent("board:changed", () => tk.refetch(), { debounceMs: 200 });
   useVisibleEvent("event", () => { ev.refetch(); st.refetch(); }, { debounceMs: 300 });
-  useVisibleEvent("codeindex:clashes", () => cl.refetch(), { debounceMs: 300 });
   useVisibleEvent("reaper:proposals", () => pr.refetch(), { debounceMs: 200 });
   useVisibleEvent("reaper:changed", () => { pr.refetch(); lk.refetch(); }, { debounceMs: 200 });
   useVisibleEvent("agents:changed", () => lk.refetch(), { debounceMs: 300 });
@@ -103,7 +101,7 @@ function GlobalHome() {
   const totals = () => stats()?.totals ?? {};
   const diskTotal = () => Object.values(disk() ?? {}).reduce((s, v) => s + (v.bytes ?? 0), 0);
   const proposedMemories = () => Number(libStatus()?.proposed ?? 0);
-  const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length + (clashes() ?? []).length + (proposedMemories() > 0 ? 1 : 0);
+  const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length + (proposedMemories() > 0 ? 1 : 0);
 
   const [setupRaw, su] = createResource(async () => {
     const [models, github, runtimes, settings, skills, mcp] = await Promise.all([
@@ -225,15 +223,6 @@ function GlobalHome() {
                   <Dot state="bad" /><AgentChip name={a.name} />
                   <span class="grow small ellipsis">failed{a.error ? `: ${a.error}` : ""}</span>
                   <Button size="sm">Open</Button>
-                </div>
-              )}
-            </For>
-            <For each={clashes()}>
-              {(c) => (
-                <div class="list-item" onClick={() => go("code", c.repo_id ? { repo_id: c.repo_id } : {})}>
-                  <Dot state="warn" /><AgentChip name={c.a} /><span class="small">and</span><AgentChip name={c.b} />
-                  <span class="grow small ellipsis">both change {(Array.isArray(c.detail) ? c.detail[0] : c.detail) ?? "the same code"}{c.severity ? ` (${String(c.severity).replace(/_/g, " ")})` : ""}</span>
-                  <Button size="sm">See code</Button>
                 </div>
               )}
             </For>

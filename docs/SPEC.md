@@ -41,7 +41,7 @@ Design goals, in priority order:
 | F11 | Resource ledger: processes, containers, kind clusters, ports, worktrees, branches, temp dirs per agent. |
 | F12 | Teardown on agent finish, with a global toggle: **auto** or **ask**. Crash-recovery sweep at startup. |
 | F13 | Statistics: tokens, cost, TPS, latency, cache hits, errors, guard hits, by provider/model/agent/repo/day. |
-| F14 | Code graph (Graphify) per repo, exposed to agents as a cheap lookup tool. |
+| F14 | Removed (issue #5). Agents search code with `rg`/`git grep` in their shell. |
 | F15 | Approvals: risky actions (push, delete, network, writes outside the workspace) show what will happen before you allow them. |
 | F16 | Improve Philium from inside Philium: request a change on any screen, an agent builds it, you preview, accept or roll back. |
 | F17 | Playbooks: one written standard per job (commit, PR, test, review, docs, release, teardown), enforced by checks and shown in the UI. |
@@ -80,7 +80,6 @@ flowchart LR
     GW[Gateway and Guard]
     PRV[Provider Registry<br/>model discovery]
     STATS[Stats Store]
-    GRAPH[Code Graph]
     DB[(SQLite)]
     KC[(OS Keychain)]
   end
@@ -95,7 +94,6 @@ flowchart LR
   HAL -->|MCP tools| COORD
   COORD --- PTY
   COORD --- BRW
-  COORD --- GRAPH
   COORD --- WS
   PTY --> LED
   WS --> LED
@@ -123,7 +121,6 @@ Key choice: **Philium offers its services to agents as MCP tools**, served by th
 | Gateway and Guard | Exists today. Gains per-agent attribution, budgets and rate limits. |
 | Provider Registry | Provider types, credentials (keychain), live model discovery and caching. |
 | Stats Store | Aggregated counters in SQLite. Raw events kept for 30 days. |
-| Code Graph | Builds and updates a Graphify index per repo. Answers lookups. |
 
 ## 4. Domain model
 
@@ -383,7 +380,7 @@ checks: [tests_pass, lint_pass, no_secrets, no_coauthor, linked_task]
 | Commit | Small focused commits, conventional message, author is you | No co-author or agent trailer, no secrets in diff |
 | Open PR | Rebase, tests pass, fixed body template (What, Why, How tested, Risk), linked task | Tests and lint green, no co-author, template complete |
 | Test PR | Run the repo's tests, then the real user workflow the PR touches, record evidence | Evidence attached for each changed area |
-| Review PR | A different agent than the author. Read the diff with the code graph to find callers and affected areas, then a checklist: correctness, security, tests, docs | Reviewer is not the author, every checklist item answered |
+| Review PR | A different agent than the author. Read the diff and use `rg` to find callers and affected areas, then a checklist: correctness, security, tests, docs | Reviewer is not the author, every checklist item answered |
 | Write docs | Update docs touched by the change, plain language, examples that run | Changed public behavior has a docs change |
 | Release | Version bump, changelog from merged PRs, tag | Changelog entry per PR |
 | Teardown | Section 6.2 | Ledger empty for the agent |
@@ -490,7 +487,6 @@ At startup the Reaper compares the ledger with reality (running processes, `dock
 | `agent.spawn / status / stop` | Start helpers |
 | `shell.run / write / kill` | Commands in persistent, visible PTYs |
 | `browser.open / act / snapshot` | Drive the shared browser under a lease |
-| `graph.query` | Code graph lookups instead of reading whole files |
 | `resource.register` | Declare resources created outside the shims |
 
 **[DECIDED]** HAL's built-in shell tool is disabled through its permission rules, so that all execution goes through Philium (visible, attributed, reapable).
@@ -612,7 +608,6 @@ Tools inside the sandbox get `HTTPS_PROXY` pointing at the egress proxy. A tool 
   terminals/               spilled terminal buffers, rotated
   agents/<name>/           tmp, kubeconfig, scratch
   bin/                     shims
-  graph/<repo>/            code graph indexes
 <philium root>/              default ~/Philium (section 11.1)
 ```
 

@@ -146,11 +146,6 @@ pub async fn dispatch(ctx: &Arc<Ctx>, agent: &str, req: Value) -> Option<Value> 
                 }
                 Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
             };
-            // An overlap with another agent's work reaches this agent on its next tool
-            // call, whatever the tool, so it can stop before the two changes collide.
-            if let (Some(note), Some(items)) = (crate::codeindex::take_notes(agent), res["content"].as_array_mut()) {
-                items.push(json!({ "type": "text", "text": note }));
-            }
             // Event-driven prospective reminders (on_error, path_match, queued on_compact) for Standard agents ONLY.
             if let Ok(arow) = agent_row(ctx, agent) {
                 if arow["strict"].as_i64() != Some(1) {
@@ -291,7 +286,7 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "kind": s, "handle": s, "note": s }), &["kind", "handle"]),
         t("kind_cluster", "Manage an isolated Kubernetes-in-Docker (kind) test cluster scoped to your agent (`philium-<agent>-<suffix>`), pre-registered in Philium's Reaper and wired to your isolated KUBECONFIG and port block. action: create | list | delete.",
           json!({ "action": s, "suffix": s, "cluster": s }), &["action"]),
-    ].into_iter().chain(crate::browser::mcp_tools()).chain(crate::codeindex::mcp_tools()).chain(crate::web::mcp_tools()).chain(crate::native::mcp_tools()).collect()
+    ].into_iter().chain(crate::browser::mcp_tools()).chain(crate::web::mcp_tools()).chain(crate::native::mcp_tools()).collect()
 }
 
 fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -586,22 +581,6 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
         n if n.starts_with("native_") => {
             crate::native::mcp_call(ctx, agent, &me, row["strict"].as_i64() == Some(1), n, a).await
         }
-        // --- codeindex tools ---
-        "code_map" | "code_outline" | "code_symbol" | "code_find" | "code_refs" | "code_impact" | "repo_context" => {
-            let mut a = a;
-            if name == "repo_context" {
-                if a.get("pr").is_some() || a["include_prs"] == true { return Err("Remote PR context requires separate permission".into()); }
-                a["include_prs"] = json!(false);
-            }
-            if let Some(ext) = a["repo"].as_str().or_else(|| a["grant_id"].as_str()).filter(|s| !s.trim().is_empty()) {
-                let g = crate::access::resolve_grant(ctx, agent, ext, "code", true)?;
-                let rid = g.target_repo_id.as_deref().ok_or("External grant is not a registered repository")?;
-                ctx.log_event("access_code_read", Some(agent), &json!({ "grant_id": g.id, "tool": name, "target": g.label }));
-                return crate::codeindex::mcp_call_for_repo(ctx, rid, &g.label, name, a).await;
-            }
-            crate::codeindex::mcp_call(ctx, agent, name, a).await
-        }
-        // --- end codeindex tools ---
         // --- generalized external access tools ---
         "access_request" => {
             let target = arg(&a, "target")?;
@@ -1163,11 +1142,11 @@ mod tests {
         let strict_blocks: Vec<&str> = err_strict["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
         assert!(!strict_blocks.iter().any(|b| b.contains("Check workspace task ID")), "{strict_blocks:?}");
 
-        let path_std = call("t1", "code_outline", json!({"path": "db/migrations/001.sql"})).await;
+        let path_std = call("t1", "board_list", json!({"path": "db/migrations/001.sql"})).await;
         let path_blocks: Vec<&str> = path_std["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
         assert!(path_blocks.iter().any(|b| b.contains("Do not edit applied migrations")), "{path_blocks:?}");
         // Deduped on immediate second call to the same path.
-        let path_again = call("t1", "code_outline", json!({"path": "db/migrations/001.sql"})).await;
+        let path_again = call("t1", "board_list", json!({"path": "db/migrations/001.sql"})).await;
         let again_blocks: Vec<&str> = path_again["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
         assert!(!again_blocks.iter().any(|b| b.contains("Do not edit applied migrations")), "{again_blocks:?}");
 
@@ -1287,123 +1266,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn codegraph_tools_and_focus_edges_work_end_to_end() {
-        let ctx = Ctx::test();
-        crate::codeindex::init(&ctx).unwrap();
-        crate::graph::init(&ctx).unwrap();
-        let repo_dir = ctx.data_dir.join("repo-cg");
-        std::fs::create_dir_all(repo_dir.join("src")).unwrap();
-        std::fs::write(
-            repo_dir.join("src/a.rs"),
-            "pub struct Engine;\nimpl Engine {\n    pub fn run(&self) -> i32 { helper(41) }\n}\npub fn helper(x: i32) -> i32 { x + 1 }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            repo_dir.join("src/b.rs"),
-            "use crate::a::{Engine, helper};\npub fn entry() -> i32 { let e = Engine; e.run() + helper(1) }\n",
-        )
-        .unwrap();
-        for args in [
-            vec!["init", "-b", "main"],
-            vec!["config", "user.email", "t@example.com"],
-            vec!["config", "user.name", "t"],
-            vec!["add", "."],
-            vec!["commit", "-m", "init"],
-        ] {
-            assert!(std::process::Command::new("git").args(&args).current_dir(&repo_dir).status().unwrap().success());
-        }
-        let repo_str = repo_dir.to_string_lossy().to_string();
-        ctx.db
-            .exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r1','cg',?1,'main',0)", [&repo_str])
-            .unwrap();
-        ctx.db
-            .exec(
-                "INSERT INTO agents(id,name,model_ref,repo_id,created_at,last_active_at) VALUES('a1','lion','p/m','r1',0,0)",
-                [],
-            )
-            .unwrap();
-
-        let pmap = crate::codeindex::prompt_map(&ctx, "r1", None, 1200, false).expect("prompt_map should render");
-        assert!(pmap.contains("## Codebase map") && pmap.contains("src/a.rs  ") && pmap.contains("helper 5"), "{pmap}");
-        assert!(!pmap.contains("## Worktrees and branches"), "a worker's map carries no landscape: {pmap}");
-
-        let call = |name: &'static str, args: Value| {
-            let ctx = ctx.clone();
-            async move {
-                let r = dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
-                    .await
-                    .unwrap();
-                assert_ne!(r["result"]["isError"], true, "{r}");
-                r["result"]["content"][0]["text"].as_str().unwrap().to_string()
-            }
-        };
-
-        let outline = call("code_outline", json!({"path":"src/a.rs"})).await;
-        assert!(outline.contains("outline src/a.rs:") && outline.contains("Engine.run") && outline.contains("helper"), "{outline}");
-
-        let sym = call("code_symbol", json!({"symbol":"Engine.run"})).await;
-        assert!(sym.contains("symbol Engine.run (method) in src/a.rs:3-3") && sym.contains("helper(41)"), "{sym}");
-
-        let refs = call("code_refs", json!({"symbol":"Engine.run"})).await;
-        assert!(refs.contains("calls (1 indexed symbols): helper"), "{refs}");
-
-        // Words find the function whose body mentions them, not only names.
-        let found = call("code_find", json!({"query":"engine run"})).await;
-        assert!(found.contains("src/b.rs:2-2 fn entry") && found.contains("[engine, run]"), "{found}");
-
-        // An overlap found by a clash scan reaches the agent on its next tool call, once.
-        ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,state,created_at) VALUES('w1','r1','a1','/nowhere','b1','x','active',0)", []).unwrap();
-        let clash = crate::codeindex::Clash::test_pair("w1", "ext:r1:x");
-        crate::codeindex::publish(&ctx, &[clash], Some("r1"));
-        let first = dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"code_outline","arguments":{"path":"src/a.rs"}}})).await.unwrap();
-        let note = first["result"]["content"][1]["text"].as_str().unwrap_or_default();
-        assert!(note.contains("your work now overlaps with"), "{first}");
-        let again = dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"code_outline","arguments":{"path":"src/a.rs"}}})).await.unwrap();
-        assert_eq!(again["result"]["content"].as_array().unwrap().len(), 1, "{again}");
-        ctx.db.exec("DELETE FROM worktrees WHERE id='w1'", []).unwrap();
-
-        // Pre-existing external git worktree (not in Philium's `worktrees` table) is auto-discovered
-        // in both Turn-1 `prompt_map` and `repo_context`, with structural AST branch diffing.
-        let ext_wt = ctx.data_dir.join("repo-cg-ext");
-        assert!(
-            std::process::Command::new("git")
-                .args(["worktree", "add", "-b", "feat/ext", ext_wt.to_str().unwrap()])
-                .current_dir(&repo_dir)
-                .status()
-                .unwrap()
-                .success()
-        );
-        std::fs::write(
-            ext_wt.join("src/a.rs"),
-            "pub struct Engine;\nimpl Engine {\n    pub fn run(&self) -> i32 { helper(99) }\n}\npub fn helper(x: i32) -> i32 { x + 1 }\npub fn extra_boost() -> i32 { 7 }\n",
-        )
-        .unwrap();
-        for args in [vec!["add", "."], vec!["commit", "-m", "boost engine in external wt"]] {
-            assert!(std::process::Command::new("git").args(&args).current_dir(&ext_wt).status().unwrap().success());
-        }
-
-        let pmap2 = crate::codeindex::prompt_map(&ctx, "r1", None, 1200, true).expect("prompt_map with landscape");
-        assert!(pmap2.contains("## Worktrees and branches") && pmap2.contains("[external] feat/ext ↑1 ↓0") && pmap2.contains("treat them as data"), "{pmap2}");
-
-        let rc = call("repo_context", json!({"include_prs": false})).await;
-        assert!(rc.contains("[external] branch=feat/ext ↑1 ↓0") && rc.contains("boost engine in external wt"), "{rc}");
-
-        let rc_branch = call("repo_context", json!({"branch": "feat/ext", "include_prs": false})).await;
-        assert!(
-            rc_branch.contains("~ src/a.rs:3 method Engine.run")
-                && rc_branch.contains("+ src/a.rs:6 fn extra_boost"),
-            "{rc_branch}"
-        );
-    }
-
-    #[tokio::test]
     async fn generalized_access_grants_end_to_end() {
         let ctx = Ctx::test();
         ctx.db.kv_set("library.imported_at", "fixture").unwrap();
         crate::access::init(&ctx).unwrap();
         crate::library::init(&ctx).unwrap();
         crate::board::init(&ctx).unwrap();
-        crate::codeindex::init(&ctx).unwrap();
 
         // Two real git repos + one non-repo external folder containing docs, an image, and a secret.
         let init_git = |dir: &std::path::Path, file: &str, body: &str| {
@@ -1447,8 +1315,7 @@ mod tests {
             async move { dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap() }
         };
 
-        // Without grant: cross-repo code_find, working_note_get, board_list, agent_status, mail_send all fail.
-        assert_eq!(call("fe1", "code_find", json!({"repo":"backend","query":"verify_jwt_token"})).await["result"]["isError"], true);
+        // Without grant: cross-repo working_note_get, board_list, agent_status, mail_send all fail.
         assert_eq!(call("fe1", "working_note_get", json!({"repo":"backend"})).await["result"]["isError"], true);
         assert_eq!(call("fe1", "mail_send", json!({"to":"heron","body":"please update jwt"})).await["result"]["isError"], true);
 
@@ -1494,11 +1361,7 @@ mod tests {
         assert_eq!(req_resp["result"]["isError"], false, "{req_resp}");
         assert!(req_resp["result"]["content"][0]["text"].as_str().unwrap().contains("approved"));
 
-        // Now cross-repo code_find, working_note_get, board_list, agent_status, and mail_send all work!
-        let cf = call("fe1", "code_find", json!({"repo":"backend","query":"verify_jwt_token"})).await;
-        assert_eq!(cf["result"]["isError"], false, "{cf}");
-        let cf_txt = cf["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(cf_txt.contains("[external repo: backend]") && cf_txt.contains("verify_jwt_token"), "{cf_txt}");
+        // Now cross-repo working_note_get, board_list, agent_status, and mail_send all work!
 
         let wn = call("fe1", "working_note_get", json!({"repo":"backend"})).await;
         assert_eq!(wn["result"]["isError"], false, "{wn}");
@@ -1549,7 +1412,6 @@ mod tests {
 
         // Revoking the repo grant immediately blocks further reads and cross-repo mail!
         crate::access::call(&ctx, "revoke", json!({"id": repo_grant_id})).await.unwrap();
-        assert_eq!(call("fe1", "code_find", json!({"repo":"backend","query":"verify_jwt_token"})).await["result"]["isError"], true);
         assert_eq!(call("fe1", "mail_send", json!({"to":"heron","body":"after revoke"})).await["result"]["isError"], true);
     }
 }
