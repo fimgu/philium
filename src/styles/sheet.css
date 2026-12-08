@@ -1,4 +1,4 @@
-/* Sheets: Review, Environments and Workday are written as plain semantic markup. This gives
+/* Sheets: Review is written as plain semantic markup. This gives
    their headings, forms, tables and disclosure sections the same quiet look as the rest of the
    app, in one place, without each screen restating it. Colour is used for state only. */
 .sheet { max-width: 1000px; display: flex; flex-direction: column; gap: 14px; }

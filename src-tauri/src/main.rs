@@ -64,7 +64,6 @@ mod stats;
 mod storage;
 mod shims;
 mod terminals;
-mod workday;
 mod workspace;
 mod web;
 
@@ -184,7 +183,6 @@ async fn rpc(app: State<'_, App>, method: String, args: Option<Value>) -> Result
     // A bug in one handler must not take the IPC call (or app) down with it:
     // turn panics into an error the UI can show.
     let label = method.clone();
-    let scope = workday::scope(args.as_ref());
     let started = std::time::Instant::now();
     let result = match std::panic::AssertUnwindSafe(rpc_inner(&app, method, args)).catch_unwind().await {
         Ok(r) => r,
@@ -199,8 +197,6 @@ async fn rpc(app: State<'_, App>, method: String, args: Option<Value>) -> Result
     if ms >= 300 {
         app.ctx.log_event("rpc_slow", None, &json!({ "method": label, "ms": ms as u64 }));
     }
-    // The person's own actions, by name and outcome only, for the workday ledger.
-    workday::record(&app.ctx, &label, &scope, result.is_ok());
     result.map_err(ctx::rpc_error)
 }
 
@@ -246,7 +242,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "selfdev" => selfdev::call(&ctx, m, args).await,
         "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
         "mcp" => mcp::call(&ctx, m, args).await,
-        "workday" => workday::call(&ctx, m, args).await,
         "setup" => setup::call(m).await,
         "pipeline" => pipeline::app::call(&ctx, m, args).await,
         _ => Err(format!("unknown module {module}")),
@@ -499,8 +494,7 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 19] = [
-                ("workday", workday::init),
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 18] = [
                 ("access", access::init),
                 ("library", library::init),
                 ("providers", providers::init),

@@ -20,7 +20,6 @@ The Pilot is meant to be worked in, not only inspected. What that needed, and wh
 * **Reports and redirects.** Mail from you, from an agent's lead and from its own helpers is delivered into the agent's conversation when it is idle, at most 30 times an hour per agent. Mail between unrelated agents waits in the inbox.
 * **Removing an agent** deletes its own worktree and scratch after confirmation when there is unsaved work. The Pilot still refuses to remove an agent that recorded a container, cluster or VM; release those yourself first.
 * **After a quit or crash** every agent is stopped. Nothing restarts on its own and an interrupted turn is not replayed. Open the agent and press **Resume**; the conversation continues in the same session.
-* **Workday.** The Workday screen lists each action you took on a screen, by name, checkout and outcome only. Record a fallback there every time you use Jcode, Herdr, a manual database edit or outside help; Philium cannot see that by itself. **Export summary** writes a file under `~/Philium Pilot/data/workday/`.
 
 ## Check an installed bundle through its own window
 
@@ -47,4 +46,3 @@ In **Environments → This checkout → New task sandbox**, choose a claimed tas
 
 The app records the lease before creation. While running it checks for ended tasks, expired leases and interrupted starts. When the app is closed, the command has an in-container time limit, but container deletion and its receipt require Philium to run again. A changed runtime or mismatched identity blocks deletion. This path never deletes kind clusters or Colima VMs.
 
-`python3 scripts/check-managed.py <local-profile>` exercises the backend RPC with disposable checkouts, agents and real containers. It checks fresh-process recovery, cancellation, expiry, identity refusals, cleanup retry and a reconstructed interrupted issuance. It needs `PHILIUM_SCRATCH_DIR` and never pulls the image. The headless renderer tests preview, logs and release with fixture RPC responses. Neither check establishes native quit/reopen, responsiveness, rollback or a full workday.

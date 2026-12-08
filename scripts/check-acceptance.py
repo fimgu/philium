@@ -547,22 +547,6 @@ await go('Board'); await go('Agents'); await sleep(1500);
 return { confirmed, gone, toasts: toasts(), seen, rows: all('.agent-row').map((r) => txt(r).split(' ')[0]) };
 '''
 
-WORKDAY = r'''
-await until(() => picker() && picker().options.length > 1, 'checkouts loaded', 15000); await sleep(1200);
-const remembered = txt(picker().selectedOptions[0]);
-await go('Workday');
-const ledger = await until(() => all('[aria-label="Workday ledger"]')[0], 'ledger', 15000);
-const actions = () => all('tr[data-action]', ledger).map((tr) => [tr.dataset.action, ...all('td', tr).slice(1, 4).map(txt)]);
-const before = { completed: txt(all('section[aria-label="Completed actions"] h2', ledger)[0]), actions: actions() };
-choose(document.querySelector('select[aria-label="Fallback tool"]'), 'Manual database edit');
-type(document.querySelector('input[aria-label="Fallback note"]'), P.note);
-await click('Record fallback');
-const fallback = await until(() => all('p[data-fallback]', ledger).map(txt).find((t) => t.includes(P.note)), 'fallback listed', 15000);
-await click('Export summary');
-const exported = await until(() => { const t = all('p[role="status"]', pane()).map(txt).find((x) => x.startsWith('Summary written to')); return t || null; }, 'export path', 15000);
-return { remembered, before, fallback, exported, window: txt(all('[aria-label="Observation window"]', ledger)[0]) };
-'''
-
 PICK = r'''
 await until(() => picker() && picker().options.length > 1, 'checkouts loaded', 15000);
 await workspace(P.checkout);
@@ -1101,15 +1085,6 @@ def main():
             run.check('B4', 'A finished agent can be removed from its header; its own worktree goes and nothing else', v.get('gone') is True and 'strictprobe' in (v.get('rows') or []) and 'probe' in before and 'probe' not in trees() and set(before) - set(trees()) == {'probe'}, {'gone': v.get('gone'), 'rows': v.get('rows'), 'seen': v.get('seen'), 'before': before, 'after': trees()} if v else r.get('error'))
             run.check('D1', 'The decoy tool on PATH was never run', not run.decoy_marker.exists(), 'ran' if run.decoy_marker.exists() else 'not run')
 
-        if want('workday'):
-            r = run.ui(WORKDAY, {'note': 'synthetic fallback note'}, 120)
-            v = run.value(r)
-            if want('probe'):
-                run.check('B5', 'The checkout selected before the last quit is selected again after reopening', v.get('remembered') == 'beta/same', v.get('remembered'))
-            acts = {x[0]: x for x in (v.get('before') or {}).get('actions') or []}
-            need = ['workspace.repo_add', 'providers.save'] + (['agents.spawn', 'agents.send', 'agents.stop', 'agents.resume', 'agents.cancel'] if want('coord') else [])
-            run.check('B7', 'The workday ledger lists the actions taken on screen, by checkout, without their content', all(k in acts for k in need) and 'synthetic' not in json.dumps(acts).lower().replace('synthetic strict', ''), {k: acts.get(k) for k in need[:4]} if v else r.get('error'))
-            run.check('B7', 'A fallback is recorded from the screen and the summary is written inside the profile', 'Manual database edit' in (v.get('fallback') or '') and str(run.profile / 'data/workday') in (v.get('exported') or ''), v.get('exported') or v.get('fallback'))
         if want('storage') or not only:
             dead = subprocess.Popen(['/usr/bin/true']); dead.wait()
             leftover = run.home / f'Library/Caches/philium-pipeline/runs/app-{dead.pid}/philium-x/src'

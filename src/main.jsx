@@ -36,7 +36,6 @@ const SCREENS = [
   { id: "stats", label: "Stats", icon: "stats", group: "system", load: () => import("./screens/stats.jsx") },
   { id: "activity", label: "Activity", icon: "activity", group: "system", load: () => import("./screens/activity.jsx") },
   { id: "chat", label: "Chat", icon: "chat", group: "system", load: () => import("./screens/chat.jsx") },
-  { id: "workday", label: "Workday", icon: "grid", group: "system", optional: "show_workday", load: () => import("./screens/workday.jsx") },
 ];
 const COMPONENTS = Object.fromEntries(SCREENS.map((s) => [s.id, lazy(s.load)]));
 const WORK_SCREENS = SCREENS.filter((s) => s.group === "work");
@@ -202,7 +201,6 @@ function App() {
     document.documentElement.dataset.theme = t;
   };
   createEffect(() => { document.documentElement.dataset.theme = theme(); });
-  const [showWorkday, setShowWorkday] = createSignal(false);
   const [toolsOpen, setToolsOpenRaw] = createSignal(
     localStorage.getItem("philium.sidebarTools") === "1" || WORKBENCH_IDS.has(route()),
   );
@@ -221,12 +219,6 @@ function App() {
     if (WORKBENCH_IDS.has(route()) && !toolsOpen()) setToolsOpenRaw(true);
     if (SYSTEM_IDS.has(route()) && !systemOpen()) setSystemOpenRaw(true);
   });
-  const loadShellSettings = () => {
-    rpc("app.settings_get", {}, { local: true })
-      .then((s) => setShowWorkday(s?.show_workday === "true"))
-      .catch(() => {});
-  };
-  useEvent("settings", loadShellSettings);
   // Global kill switch: stops every agent and blocks new ones and their model requests.
   const [paused, setPaused] = createSignal(false);
   rpc("agents.paused", {}, { local: true }).then((r) => setPaused(!!r?.paused)).catch(() => {});
@@ -247,7 +239,7 @@ function App() {
   };
   const workbenchScreens = createMemo(() => SCREENS.filter((s) => s.group === "workbench"));
   const systemScreens = createMemo(() =>
-    SCREENS.filter((s) => s.group === "system" && (!s.optional || (s.optional === "show_workday" && showWorkday()))),
+    SCREENS.filter((s) => s.group === "system"),
   );
   const [attempts, setAttempts] = createSignal({});
   const [visited, setVisited] = createSignal([route()]);
@@ -296,7 +288,6 @@ function App() {
     setAttempts((prev) => ({ ...prev, [cur]: (prev[cur] ?? 0) + 1 }));
   };
   onMount(() => {
-    loadShellSettings();
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();

@@ -770,14 +770,6 @@ export default function Settings() {
                   onChange={(v) => save("notifications", v ? "true" : "false")}
                 />
               </Field>
-              <Field inline label="Show Workday in the sidebar" hint="Pins your Workday activity log under System. It is always reachable with ⌘K.">
-                <Toggle
-                  on={value("show_workday", "false") === "true"}
-                  disabled={busy()}
-                  label="Show Workday in sidebar"
-                  onChange={(v) => save("show_workday", v ? "true" : "false")}
-                />
-              </Field>
               <Field inline label="Release engineering tools" hint="Adds SQL contract checks, Makefile checks and offline packet tools to Review.">
                 <Toggle
                   on={value("release_engineering_tools", "false") === "true"}

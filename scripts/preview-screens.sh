@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Look at screens without the app: the built frontend with sample data, drawn by headless Chrome.
 #
-#   scripts/preview-screens.sh OUT_DIR ['screen=Review&state=bad' 'screen=Workday' ...]
+#   scripts/preview-screens.sh OUT_DIR ['screen=Review&state=bad' ...]
 #
 # Each argument is a query for scripts/preview/mock.js: screen (the nav label), and for Review
 # state=incomplete|ready|bad. Nothing here talks to a backend, opens a window or takes focus.
@@ -23,7 +23,7 @@ PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); pr
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; rm -rf "$WEB"' EXIT
 for i in {1..30}; do curl -s -o /dev/null "http://127.0.0.1:$PORT/index.html" && break; python3 -c "import time; time.sleep(0.2)"; done
-[ $# -gt 0 ] || set -- 'screen=Review&state=incomplete' 'screen=Review&state=ready' 'screen=Review&state=bad' 'screen=Workday' 'screen=Environments&machine=1'
+[ $# -gt 0 ] || set -- 'screen=Review&state=incomplete' 'screen=Review&state=ready' 'screen=Review&state=bad'
 for q in "$@"; do
   name=$(print -r -- "$q" | tr -c 'A-Za-z0-9' '-' | sed 's/-*$//')
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --user-data-dir="$WEB/.chrome" \

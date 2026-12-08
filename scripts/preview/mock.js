@@ -25,10 +25,6 @@
   const data = {
     'workspace.repos_list': [{ id: 'r1', name: 'example-repo', path: '/Users/you/Developer/example-repo', remote_url: 'https://github.com/example-org/example-repo.git', default_branch: 'release/v1.1.x' }],
     'app.settings_get': 'r1', 'app.status': { version: '0.1.0', pilot: true }, 'providers.list': [], 'providers.models': [], 'providers.default': null, 'agents.list': [],
-    'workday.summary': { started: now - 5 * 3600e3, completed: 37, tools: ['Jcode', 'Herdr', 'Manual database edit', 'Assistant intervention', 'Other'],
-      fallbacks: [{ tool: 'Jcode', ts: now - 2 * 3600e3, note: 'Needed the old review gate for a hotfix' }, { tool: 'Manual database edit', ts: now - 40 * 60e3, note: 'Reset a stuck task' }],
-      actions: [['agents.send', 'Sent a message to an agent', 'example-repo', 14, 0], ['agents.spawn', 'Started an agent', 'example-repo', 4, 0], ['board.assign', 'Handed a task to an agent', 'example-repo', 6, 0], ['release_intake.verify_url', 'Verified a release', 'example-repo', 3, 1], ['agents.stop', 'Stopped an agent', 'exo', 2, 0], ['terminals.open', 'Opened a terminal', '', 8, 0]]
-        .map(([method, action, checkout, completed, failed], i) => ({ method, action, checkout, completed, failed, last: now - (i + 1) * 17 * 60e3 })) },
     'release_intake.sql_profile': { driver: 'v1', driver_name: 'philium-verifier-example-repo', pin: '0ae9e53c71d2aa41', confirmed: now - 3600e3, observer_port: null, programs: [], checks: { pin: '0ae9e53c71d2aa41', cases: cases.map((c) => ({ id: c.id, kind: 'document', what: 'docs/github-app-manifest.json /default_permissions/contents', expect: 'read' })), live_cases: [], targets: [], programs: [], release_records: true } },
     'release_intake.origin_access': { token_saved: true }, 'release_intake.sql_drivers': [{ id: 'v1abcdef1234', name: 'philium-verifier-example-repo' }],
     'release_intake.history': [{ seq: 2, pr: 5542, observed: now - 130e3, base: B, head: H }, { seq: 1, pr: 5542, observed: now - 26 * 3600e3, base: B, head: '77aa88bb99cc00dd11ee22ff33445566778899aa' }],
@@ -115,7 +111,6 @@
       await sleep(900);
       if (q.get('open')) document.querySelectorAll(q.get('open')).forEach((d) => { d.open = true; });
     }
-    if (screen === 'Environments' && q.get('machine')) { Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Inspect local machine')?.click(); await sleep(900); }
     // click=<button text>: press it, then show which backend calls the page made, for debugging.
     if (q.get('click')) {
       const before = (window.__calls || []).length;
