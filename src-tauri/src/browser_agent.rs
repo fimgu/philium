@@ -1,6 +1,7 @@
-//! Agent browsers: every agent owns its own tabs (shown live in the agent pane)
-//! with a persistent profile isolated from other agents and from the shared
-//! Browser screen. This file holds the MCP `browser_*` tools, the page scripts
+//! Agent browsers: every agent tree owns its tabs (shown live in the lead's pane
+//! and each helper's), with a persistent profile isolated from other trees and
+//! from the shared Browser screen. Each agent in the tree has its own current tab
+//! and may act on any of the tree's tabs (issue #5, item 35). This file holds the MCP `browser_*` tools, the page scripts
 //! they inject, the per-agent profile paths and native result plumbing.
 //!
 //! Results come back through `Webview::eval_with_callback`, which on macOS is
@@ -284,8 +285,8 @@ pub fn mcp_tools() -> Vec<Value> {
         m
     };
     vec![
-        t("browser_open", "Open a URL in YOUR browser, shown live to the human next to your chat. Reuses your current tab unless new_tab is true. The human may be signed in there.", json!({ "url": s, "new_tab": b }), &["url"]),
-        t("browser_tabs", "Your browser tabs and which one is current.", json!({}), &[]),
+        t("browser_open", "Open a URL in your tree's browser, shown live to the human in your lead's pane. Reuses your current tab unless new_tab is true; other agents' tabs are left alone. The human may be signed in there.", json!({ "url": s, "new_tab": b }), &["url"]),
+        t("browser_tabs", "Your tree's browser tabs (your lead and its helpers share them), who opened each, and which one is your current tab.", json!({}), &[]),
         t("browser_navigate", "Go to a URL in your current tab (or `tab`).", json!({ "url": s, "tab": s }), &["url"]),
         t("browser_snapshot", "Page text plus a numbered list of interactive elements (links, buttons, inputs with labels). Use the numbers as `ref` in browser_click / browser_type. Refs change after navigation: snapshot again.", json!({ "tab": s }), &[]),
         t("browser_click", "Click an element by `ref` (from browser_snapshot), CSS `selector`, or visible `text`.", target(json!({})), &[]),
@@ -303,17 +304,24 @@ pub fn mcp_tools() -> Vec<Value> {
     ]
 }
 
-/// The tab an agent's tool acts on: explicit `tab` (must be its own) or its current tab.
-pub(crate) fn tab_for(owner: &str, a: &Value) -> Result<String, String> {
+/// The tab an agent's tool acts on: explicit `tab` (must be its tree's), its current tab, or
+/// the tree's newest tab.
+pub(crate) fn tab_for(tree: &str, agent: &str, a: &Value) -> Result<String, String> {
     let s = state().lock().unwrap();
-    let mine = |id: &str| s.tabs.iter().any(|t| t.id == id && t.owner.as_deref() == Some(owner));
+    let ours = |id: &str| s.tabs.iter().any(|t| t.id == id && t.owner.as_deref() == Some(tree));
     if let Some(id) = a["tab"].as_str().filter(|x| !x.is_empty()) {
-        return if mine(id) { Ok(id.to_string()) } else { Err(format!("tab `{id}` is not one of your tabs")) };
+        return if ours(id) { Ok(id.to_string()) } else { Err(format!("tab `{id}` is not one of your tree's tabs")) };
     }
-    if let Some(id) = s.current.get(owner).filter(|id| mine(id)) {
+    if let Some(id) = s.current.get(agent).filter(|id| ours(id)) {
         return Ok(id.clone());
     }
-    s.tabs.iter().rev().find(|t| t.owner.as_deref() == Some(owner)).map(|t| t.id.clone()).ok_or_else(|| "no tab open: call browser_open first".into())
+    s.tabs.iter().rev().find(|t| t.owner.as_deref() == Some(tree)).map(|t| t.id.clone()).ok_or_else(|| "no tab open: call browser_open first".into())
+}
+
+/// The agent's own current tab in its tree, if any (never another agent's).
+fn own_current(tree: &str, agent: &str) -> Option<String> {
+    let s = state().lock().unwrap();
+    s.current.get(agent).filter(|id| s.tabs.iter().any(|t| &t.id == *id && t.owner.as_deref() == Some(tree))).cloned()
 }
 
 /// Strict (untrusted provider) agents may only point their own tools at local pages
@@ -347,6 +355,9 @@ fn status(ctx: &Ctx, owner: &str, tab: &str, me: &str, text: &str) {
 /// Entry from `mcp::call_tool` for every `browser_*` tool. `agent` is the agent id.
 /// Image results are returned as `{"__mcp_content": [...]}`.
 pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name: &str, a: Value) -> Result<Value, String> {
+    // Tabs belong to the tree (its checkout owner); Strict agents are their own tree.
+    let tree = if strict { agent.to_string() } else { crate::agents::checkout_owner(ctx, agent) };
+    let tree = tree.as_str();
     let check = |url: &str| -> Result<String, String> {
         let norm = normalize_url(url)?;
         if strict && !strict_browser_url_allowed(ctx, me, &norm) {
@@ -357,42 +368,43 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
     match name {
         "browser_open" => {
             let url = check(super::arg_str(&a, "url")?.as_str())?;
-            let reuse = if a["new_tab"].as_bool() == Some(true) { None } else { tab_for(agent, &json!({})).ok() };
+            // Reuse only this agent's own current tab, never one another agent is using.
+            let reuse = if a["new_tab"].as_bool() == Some(true) { None } else { own_current(tree, agent) };
             if let Some(id) = reuse {
                 navigate(ctx, &id, &url)?;
-                status(ctx, agent, &id, me, &format!("opening {url}"));
+                status(ctx, tree, &id, me, &format!("opening {url}"));
                 return Ok(json!({ "tab": id, "url": url }));
             }
-            let t: Tab = super::open(ctx, &url, Some(me.to_string()), Some(agent.to_string()))?;
+            let t: Tab = super::open(ctx, &url, Some(me.to_string()), Some(tree.to_string()))?;
             state().lock().unwrap().current.insert(agent.to_string(), t.id.clone());
-            status(ctx, agent, &t.id, me, &format!("opening {url}"));
+            status(ctx, tree, &t.id, me, &format!("opening {url}"));
             Ok(json!({ "tab": t.id, "url": url }))
         }
         "browser_tabs" => {
             let s = state().lock().unwrap();
             let cur = s.current.get(agent).cloned();
-            Ok(json!(s.tabs.iter().filter(|t| t.owner.as_deref() == Some(agent)).map(|t| json!({
-                "tab": t.id, "url": t.url, "title": t.title, "loading": t.loading, "error": t.error, "current": Some(&t.id) == cur.as_ref()
+            Ok(json!(s.tabs.iter().filter(|t| t.owner.as_deref() == Some(tree)).map(|t| json!({
+                "tab": t.id, "url": t.url, "title": t.title, "opened_by": t.agent, "loading": t.loading, "error": t.error, "current": Some(&t.id) == cur.as_ref()
             })).collect::<Vec<_>>()))
         }
         "browser_navigate" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let url = check(super::arg_str(&a, "url")?.as_str())?;
             navigate(ctx, &id, &url)?;
-            status(ctx, agent, &id, me, &format!("opening {url}"));
+            status(ctx, tree, &id, me, &format!("opening {url}"));
             Ok(json!({ "tab": id, "url": url }))
         }
         "browser_snapshot" => {
-            let id = tab_for(agent, &a)?;
-            status(ctx, agent, &id, me, "reading the page");
+            let id = tab_for(tree, agent, &a)?;
+            status(ctx, tree, &id, me, "reading the page");
             let v = run(ctx, &id, &SNAPSHOT_JS.replace("MAXT", &MAX_TEXT.to_string())).await?;
             Ok(json!(format_snapshot(&v, 40_000)))
         }
         "browser_click" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let tg = parse_target(&a)?;
             let lbl = run(ctx, &id, &format!("const e=P.find({});e.scrollIntoView({{block:'center',inline:'center'}});return P.label(e)", tg.js())).await?;
-            status(ctx, agent, &id, me, &format!("clicking {}", short(lbl.as_str().unwrap_or(""))));
+            status(ctx, tree, &id, me, &format!("clicking {}", short(lbl.as_str().unwrap_or(""))));
             tokio::time::sleep(Duration::from_millis(120)).await;
             let r = run(ctx, &id, &format!(
                 "const e=P.find({});P.flash(e);const r=e.getBoundingClientRect(),o={{bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2}};\
@@ -401,12 +413,12 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
             Ok(r)
         }
         "browser_type" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let tg = parse_target(&a)?;
             let value = a["value"].as_str().or(a["text_value"].as_str()).ok_or("missing `value`")?;
             let (append, submit) = (a["append"].as_bool() == Some(true), a["submit"].as_bool() == Some(true));
             let lbl = run(ctx, &id, &format!("const e=P.find({});e.scrollIntoView({{block:'center'}});return P.label(e)", tg.js())).await?;
-            status(ctx, agent, &id, me, &format!("typing into {}", short(lbl.as_str().unwrap_or(""))));
+            status(ctx, tree, &id, me, &format!("typing into {}", short(lbl.as_str().unwrap_or(""))));
             let r = run(ctx, &id, &format!(
                 "const e=P.find({t});P.flash(e);e.focus();const v={v};\
                  if(e.isContentEditable){{if(!{app}){{document.execCommand('selectAll',false)}}document.execCommand('insertText',false,v)}}\
@@ -419,9 +431,9 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
             Ok(r)
         }
         "browser_press" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let key = super::arg_str(&a, "key")?;
-            status(ctx, agent, &id, me, &format!("pressing {key}"));
+            status(ctx, tree, &id, me, &format!("pressing {key}"));
             run(ctx, &id, &format!(
                 "const key={k};const e=document.activeElement||document.body;const codes={{Enter:13,Escape:27,Tab:9,Backspace:8,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,' ':32}};\
                  const o={{key,code:key.length===1?'Key'+key.toUpperCase():key,keyCode:codes[key]||key.toUpperCase().charCodeAt(0),bubbles:true,cancelable:true}};\
@@ -433,22 +445,22 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
                  return {{pressed:key,on:e.tagName.toLowerCase()}}", k = serde_json::to_string(&key).unwrap())).await
         }
         "browser_scroll" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             if a.get("ref").is_some_and(|v| !v.is_null()) || a["selector"].as_str().is_some() {
                 let tg = parse_target(&a)?;
-                status(ctx, agent, &id, me, "scrolling");
+                status(ctx, tree, &id, me, "scrolling");
                 return run(ctx, &id, &format!("const e=P.find({});e.scrollIntoView({{block:'center',behavior:'smooth'}});P.flash(e);return {{scrolled_to:P.label(e)}}", tg.js())).await;
             }
             let dir = a["direction"].as_str().unwrap_or("down");
             let amt = a["amount"].as_i64().unwrap_or(0);
-            status(ctx, agent, &id, me, &format!("scrolling {dir}"));
+            status(ctx, tree, &id, me, &format!("scrolling {dir}"));
             run(ctx, &id, &format!(
                 "const d={d},h={a}||Math.round(innerHeight*0.8);const se=document.scrollingElement||document.documentElement;\
                  if(d==='top')scrollTo({{top:0,behavior:'smooth'}});else if(d==='bottom')scrollTo({{top:se.scrollHeight,behavior:'smooth'}});else scrollBy({{top:d==='up'?-h:h,behavior:'smooth'}});\
                  return {{y:Math.round(scrollY),height:se.scrollHeight,viewport:innerHeight}}", d = serde_json::to_string(dir).unwrap(), a = amt)).await
         }
         "browser_wait" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             if let Some(ms) = a["ms"].as_u64().filter(|_| a["text"].is_null() && a["selector"].is_null()) {
                 tokio::time::sleep(Duration::from_millis(ms.min(30_000))).await;
                 return Ok(json!({ "waited_ms": ms.min(30_000) }));
@@ -461,7 +473,7 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
                 return Err("give `text`, `selector` or `ms`".into());
             };
             let limit = a["timeout_ms"].as_u64().unwrap_or(10_000).min(30_000);
-            status(ctx, agent, &id, me, "waiting for the page");
+            status(ctx, tree, &id, me, "waiting for the page");
             let start = std::time::Instant::now();
             loop {
                 if run(ctx, &id, &cond).await.ok().and_then(|v| v.as_bool()) == Some(true) {
@@ -474,37 +486,37 @@ pub async fn mcp_call(ctx: &Arc<Ctx>, agent: &str, me: &str, strict: bool, name:
             }
         }
         "browser_eval" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let js = super::arg_str(&a, "js")?;
-            status(ctx, agent, &id, me, "running a script");
+            status(ctx, tree, &id, me, "running a script");
             let body = if js.contains("return") { js.clone() } else { format!("return ({js})") };
             let v = run(ctx, &id, &format!("const __r=(()=>{{{body}\n}})();try{{return JSON.parse(JSON.stringify(__r===undefined?null:__r))}}catch(e){{return String(__r)}}")).await?;
             Ok(json!(crate::mcp::trim_output(&serde_json::to_string_pretty(&v).unwrap_or_default(), 40_000)))
         }
         "browser_screenshot" => {
-            let id = tab_for(agent, &a)?;
-            status(ctx, agent, &id, me, "taking a screenshot");
+            let id = tab_for(tree, agent, &a)?;
+            status(ctx, tree, &id, me, "taking a screenshot");
             let png = screenshot_png(ctx, &id).await?;
             use base64::Engine;
             let data = base64::engine::general_purpose::STANDARD.encode(png);
             Ok(json!({ "__mcp_content": [{ "type": "image", "data": data, "mimeType": "image/png" }] }))
         }
         "browser_console" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let clear = a["clear"].as_bool() == Some(true);
             let v = run(ctx, &id, &format!("const l=(window.__philium_log||[]).slice(-100);if({clear})(window.__philium_log||[]).length=0;return l")).await?;
             let lines: Vec<String> = v.as_array().cloned().unwrap_or_default().iter().map(|e| format!("[{}] {}", e["k"].as_str().unwrap_or(""), e["m"].as_str().unwrap_or(""))).collect();
             Ok(json!(if lines.is_empty() { "No console errors or failed requests recorded.".to_string() } else { lines.join("\n") }))
         }
         "browser_back" | "browser_forward" | "browser_reload" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             let m = &name["browser_".len()..];
-            status(ctx, agent, &id, me, &format!("{}", match m { "back" => "going back", "forward" => "going forward", _ => "reloading" }));
+            status(ctx, tree, &id, me, &format!("{}", match m { "back" => "going back", "forward" => "going forward", _ => "reloading" }));
             super::call(ctx, m, json!({ "tab": id })).await?;
             Ok(json!("ok"))
         }
         "browser_close" => {
-            let id = tab_for(agent, &a)?;
+            let id = tab_for(tree, agent, &a)?;
             super::call(ctx, "close", json!({ "tab": id })).await?;
             Ok(json!("closed"))
         }

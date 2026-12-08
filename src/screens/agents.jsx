@@ -452,7 +452,7 @@ function AgentView(props) {
   const [browserPing, setBrowserPing] = createSignal(false);
   createEffect(on(aside, (v, prev) => {
     if (v === "browser") setBrowserPing(false);
-    else if (prev === "browser" && props.id) rpc("browser.hide", { owner: props.id }).catch(() => {});
+    else if (prev === "browser" && props.id) rpc("browser.hide", { owner: a()?.checkout_of || props.id }).catch(() => {});
   }));
   useVisibleEvent("browser:tab", (t) => {
     if (t?.owner !== props.id) return;
@@ -983,7 +983,7 @@ function AgentView(props) {
           <Show when={aside() === "browser"}>
             <div class="aside-body">
               <Suspense fallback={<div class="small dim" role="status">Loading browser…</div>}>
-                <AgentBrowser agent={props.id} name={a()?.name} strict={a()?.strict} provider={a()?.model_ref?.split("/")[0]} active={screenVisible() && aside() === "browser"} visible={screenVisible() && aside() === "browser"} onActivity={() => setBrowserPing(true)} />
+                <AgentBrowser agent={a()?.checkout_of || props.id} name={a()?.name} strict={a()?.strict} provider={a()?.model_ref?.split("/")[0]} active={screenVisible() && aside() === "browser"} visible={screenVisible() && aside() === "browser"} onActivity={() => setBrowserPing(true)} />
               </Suspense>
             </div>
           </Show>

@@ -546,13 +546,17 @@ mod tests {
             }
             s.current.insert("ag1".into(), "p1".into());
         }
-        assert_eq!(agent::tab_for("ag1", &json!({})).unwrap(), "p1");
-        assert_eq!(agent::tab_for("ag1", &json!({"tab": "p2"})).unwrap(), "p2");
-        assert!(agent::tab_for("ag1", &json!({"tab": "p3"})).is_err());
-        assert_eq!(agent::tab_for("ag2", &json!({})).unwrap(), "p3");
-        assert!(agent::tab_for("nobody", &json!({})).is_err());
+        assert_eq!(agent::tab_for("ag1", "ag1", &json!({})).unwrap(), "p1");
+        assert_eq!(agent::tab_for("ag1", "ag1", &json!({"tab": "p2"})).unwrap(), "p2");
+        assert!(agent::tab_for("ag1", "ag1", &json!({"tab": "p3"})).is_err());
+        assert_eq!(agent::tab_for("ag2", "ag2", &json!({})).unwrap(), "p3");
+        assert!(agent::tab_for("nobody", "nobody", &json!({})).is_err());
+        // A tree's tabs: every member may act on them, each with its own current tab.
+        assert_eq!(agent::tab_for("ag1", "helper", &json!({"tab": "p2"})).unwrap(), "p2");
+        assert_eq!(agent::tab_for("ag1", "helper", &json!({})).unwrap(), "p2", "the tree's newest tab, not the lead's current");
+        assert!(agent::tab_for("ag1", "helper", &json!({"tab": "p3"})).is_err(), "another tree's tab");
         forget("p1");
-        assert_eq!(agent::tab_for("ag1", &json!({})).unwrap(), "p2");
+        assert_eq!(agent::tab_for("ag1", "ag1", &json!({})).unwrap(), "p2");
         for id in ["p2", "p3"] {
             forget(id);
         }
