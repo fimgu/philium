@@ -38,7 +38,7 @@ Design goals, in priority order:
 | F8 | Repo view: repos, worktrees, branches, owning agent, dirty/ahead/behind state. |
 | F9 | Every shell command an agent runs is visible as a live terminal. Terminals persist and can be reopened. |
 | F10 | Built-in interactive browser panel that agents can drive and the user can watch and take over. |
-| F11 | Resource ledger: processes, containers, kind clusters, ports, worktrees, branches, temp dirs per agent. |
+| F11 | Resource ledger: processes, containers, ports, worktrees, branches, temp dirs per agent. |
 | F12 | Teardown on agent finish, with a global toggle: **auto** or **ask**. Crash-recovery sweep at startup. |
 | F13 | Removed (issue #5). Per-request usage is still recorded; spend shows inside reviews and agent trees. |
 | F14 | Removed (issue #5). Agents search code with `rg`/`git grep` in their shell. |
@@ -232,8 +232,7 @@ Enumerations:
 - `Provider.kind`: anthropic, openai, openai_compatible, chatgpt_subscription, claude_subscription
 - `Provider.trust`: trusted (Standard), untrusted (forces Strict)
 - `Provider.guard_mode`: off, redact, block
-- `Lease.kind`: task, path, port_block, browser
-- `Resource.kind`: process, container, compose_project, kind_cluster, port_block, worktree, branch, tmpdir
+- `Resource.kind`: process, container, compose_project, port_block, worktree, branch, tmpdir
 - `Resource.state`: live, released, leaked
 
 ## 5. Lifecycles
@@ -286,14 +285,14 @@ Every shared thing that agents could fight over gets one of three treatments: **
 | Tasks | Two agents do the same work | Lease | Claiming gives an exclusive lease with a heartbeat. An expired lease reopens the task. |
 | Ports | `EADDRINUSE`, or an agent hits another agent's server | Own copy | Each agent gets a block of 20 ports (`PHILIUM_PORT_BASE`). `PORT` defaults inside it. |
 | Docker / compose | Name clashes, `down` kills others | Own copy | `COMPOSE_PROJECT_NAME=philium-<agent>`. A `docker` shim adds the label `philium.agent=<agent>`. |
-| kind / Kubernetes | Shared kubeconfig, wrong context, deleted cluster | Own copy | Per-agent `KUBECONFIG`. A `kind` shim prefixes cluster names with `philium-<agent>-`. |
+| Kubernetes | Shared kubeconfig, wrong context | Own copy | Per-agent `KUBECONFIG`. |
 | Temp files | Overwrites | Own copy | Per-agent `TMPDIR`. Build caches stay shared (safe and fast). |
 | Browser | Two agents drive one page | Lease | One browser lease at a time. Others wait or get their own tab. |
 | Sibling worktrees | Agent reads or edits another agent's files | Deny | Path rules deny other agents' worktrees. |
 | Credentials | Agent reads `~/.ssh` or cloud credentials | Deny | Environment scrubbed. Strict mode sandboxes the filesystem (section 9). |
 | Model budget | One agent uses up all quota | Limit | Per-agent and per-provider token and rate budgets in the gateway. |
 
-The shims (`docker`, `kind`, `git`, `kubectl`) live in a Philium `bin` folder placed first on the agent's `PATH`. They record created resources in the ledger and enforce naming. They are a convenience, not a security boundary. Strict mode is the boundary.
+The shims (`docker`, `git`) live in a Philium `bin` folder placed first on the agent's `PATH`. They record created resources in the ledger and enforce naming. They are a convenience, not a security boundary. Strict mode is the boundary.
 
 ### 6.1 Agent environment
 

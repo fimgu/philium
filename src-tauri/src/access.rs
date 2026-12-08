@@ -13,7 +13,7 @@
 //!   at request, approval, grant-creation, and resolution time.
 //! - Persistent repo-owned grants (`agent_id IS NULL`) only match a Strict agent
 //!   when `strict_allowed == 1`.
-//! - Blocked roots (`/`, `$HOME`, `secrets::dir()`, `pilot::data_dir()`, and
+//! - Blocked roots (`/`, `$HOME`, `secrets::dir()`, and
 //!   credential/app stores in `sandbox::PRIVATE`) can never be requested or granted.
 //!
 //! RPC surface (`access.*`):
@@ -205,11 +205,9 @@ fn path_variants(p: &Path) -> Vec<PathBuf> {
 
 fn private_homes() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for root in std::iter::once(home_dir()) {
-        for v in path_variants(&root) {
-            if !out.contains(&v) {
-                out.push(v);
-            }
+    for v in path_variants(&home_dir()) {
+        if !out.contains(&v) {
+            out.push(v);
         }
     }
     out
@@ -219,9 +217,8 @@ fn private_homes() -> Vec<PathBuf> {
 ///
 /// Blocks:
 /// - filesystem root (`/`)
-/// - `$HOME` itself (and Pilot's real account home)
+/// - `$HOME` itself
 /// - Philium's secret vault (`crate::secrets::dir()`)
-/// - Pilot's data directory (`crate::pilot::data_dir()`)
 /// - System credential paths (`/Library/Keychains`, `/private/var/db/dslocal`)
 /// - Credential/app stores from `crate::sandbox::PRIVATE` (matching `sandbox.rs:57-70`:
 ///   subfolders inside personal folders like `~/Documents/specs` ARE allowed, while

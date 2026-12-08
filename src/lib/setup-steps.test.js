@@ -4,12 +4,12 @@ import { setupSteps, setupComplete, setupVisible } from "./setup-steps.js";
 
 const done = {
   providers: [{ id: "p" }], repos: [{ id: "r" }],
-  github: { installed: true, signed_in: true }, runtimes: [], notifications: false, skills: 0, mcp: 0,
+  github: { installed: true, signed_in: true }, notifications: false, skills: 0, mcp: 0,
 };
 
 test("a fresh install shows every step as not done", () => {
-  const rows = setupSteps({ providers: [], repos: [], github: { installed: false }, runtimes: [], notifications: false, skills: 0, mcp: 0 });
-  assert.equal(rows.length, 6);
+  const rows = setupSteps({ providers: [], repos: [], github: { installed: false }, notifications: false, skills: 0, mcp: 0 });
+  assert.equal(rows.length, 5);
   assert.ok(rows.every((r) => !r.done));
   assert.ok(setupVisible(rows));
   assert.match(rows.find((r) => r.id === "github").detail, /PATH/);
@@ -32,7 +32,7 @@ test("installed-but-signed-out GitHub reads calmly", () => {
   assert.ok(setupVisible(rows));
 });
 
-test("optional rows reflect live runtimes, notifications and extensions", () => {
-  const rows = setupSteps({ ...done, runtimes: [{ id: "orbstack", runtime: "orbstack" }], notifications: true, skills: 2, mcp: 1 });
-  for (const id of ["docker", "notifications", "extensions"]) assert.ok(rows.find((r) => r.id === id).done, id);
+test("optional rows reflect notifications and extensions", () => {
+  const rows = setupSteps({ ...done, notifications: true, skills: 2, mcp: 1 });
+  for (const id of ["notifications", "extensions"]) assert.ok(rows.find((r) => r.id === id).done, id);
 });

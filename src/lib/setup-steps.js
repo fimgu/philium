@@ -4,7 +4,7 @@
 const known = (v) => v !== undefined && v !== null;
 
 /**
- * s: { providers, repos, models, github, runtimes, notifications, skills, mcp }
+ * s: { providers, repos, models, github, notifications, skills, mcp }
  * Returns rows { id, label, detail, done, optional, screen, pending }.
  */
 export function setupSteps(s = {}) {
@@ -26,11 +26,6 @@ export function setupSteps(s = {}) {
   add("github", "Sign in to the GitHub CLI", gh?.signed_in,
     gh?.signed_in ? "Signed in." : gh?.installed ? "Installed. Run its auth login in a terminal." : "Not found on your PATH. Install it to review and publish pull requests.",
     "terminals", false, !known(gh));
-
-  const rt = s.runtimes;
-  add("docker", "Docker", (rt?.length ?? 0) > 0,
-    (rt?.length ?? 0) > 0 ? `${rt.map((r) => r.runtime || r.id).join(", ")} running.` : "No local container runtime found. Only needed for containers and kind clusters.",
-    "settings", true, !known(rt));
 
   add("notifications", "Notifications", s.notifications === true,
     s.notifications === true ? "On." : "Get a note when an agent finishes or needs you.",

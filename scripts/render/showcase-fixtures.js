@@ -177,7 +177,7 @@ export const SHOWCASE = {
   "workspace.worktree_status": worktrees[0].status,
   "reaper.proposals": [], "reaper.ledger": [],
   "workspace.overview": {
-    repo_id: "r1", path: `${HOME}/repos/acme/web`, pilot: true,
+    repo_id: "r1", path: `${HOME}/repos/acme/web`,
     agents: agents.filter((a) => a.repo_id === "r1").map((a) => ({ ...a, role: a.name === "lion" ? "coordinator" : a.role })),
     worktrees: worktrees.map((w) => ({ ...w, handle: w.branch })),
     resources: [

@@ -207,12 +207,8 @@ fn policy(
     unsaved: bool,
     explicit: bool,
     quit: bool,
-    colima_allowed: bool,
 ) -> Decision {
-    if quit && matches!(kind, "container" | "kind_cluster" | "colima") {
-        return Decision::Keep;
-    }
-    if kind == "colima" && !colima_allowed {
+    if quit && kind == "container" {
         return Decision::Keep;
     }
     let work = kind == "worktree";
@@ -470,41 +466,8 @@ fn destroy(ctx: &Arc<Ctx>, r: &Value, force: bool) -> Result<(), String> {
             }
             command("docker", &["rm", "-f", handle])?;
         }
-        "kind_cluster" => {
-            if m["orphan"] == true
-                && m["observed_handle"] == handle
-                && handle.starts_with("philium-")
-            {
-                command("kind", &["delete", "cluster", "--name", handle])?;
-                return Ok(());
-            }
-            let owner = r["agent_name"]
-                .as_str()
-                .or(m["agent_name"].as_str())
-                .or(r["agent_id"].as_str())
-                .ok_or("Missing cluster owner")?;
-            if !handle.starts_with(&format!("philium-{owner}-")) {
-                return Err("Cluster ownership prefix does not match".into());
-            }
-            command("kind", &["delete", "cluster", "--name", handle])?;
-        }
-        // Native E2E and remote k8s were removed (issue #5): old rows only need forgetting.
-        "native_lease" | "native_fixture" | "native_vm" | "k8s_pod" => {}
-        "colima" => {
-            if m["started_by_philium"] != true
-                || ctx.setting("teardown.stop_colima", "false") != "true"
-            {
-                return Err("Colima is shared and was not authorized to stop".into());
-            }
-            let users = ctx.db.query(
-                "SELECT id FROM agents WHERE state NOT IN ('done','failed','stopped')",
-                [],
-            )?;
-            if !users.is_empty() {
-                return Err("Colima is still in use".into());
-            }
-            command("colima", &["stop"])?;
-        }
+        // Native E2E, k8s, kind and Colima were removed (issue #5): old rows only need forgetting.
+        "native_lease" | "native_fixture" | "native_vm" | "k8s_pod" | "kind_cluster" | "colima" => {}
         _ => return Err(format!("No safe teardown handler for {kind}")),
     }
     Ok(())
@@ -568,15 +531,6 @@ fn process_rows(
             .max(m["last_active_at"].as_i64().unwrap_or(0));
         let age = now() - last;
         let dirty = unsaved(ctx, &r);
-        let colima = m["started_by_philium"] == true
-            && ctx.setting("teardown.stop_colima", "false") == "true"
-            && ctx
-                .db
-                .query(
-                    "SELECT id FROM agents WHERE state NOT IN ('done','failed','stopped')",
-                    [],
-                )?
-                .is_empty();
         let decision = policy(
             strval(&r, "kind")?,
             state,
@@ -588,10 +542,9 @@ fn process_rows(
             dirty,
             explicit,
             false,
-            colima,
         );
-        // Explicit force is a user-confirmed discard. It does not defeat shared runtime ownership checks.
-        let decision = if force && explicit && r["kind"] != "colima" {
+        // Explicit force is a user-confirmed discard.
+        let decision = if force && explicit {
             Decision::Remove("Explicitly confirmed teardown")
         } else {
             decision
@@ -759,19 +712,6 @@ fn reconcile(ctx: &Arc<Ctx>) -> Result<Value, String> {
                 .first()
                 .and_then(|r| r["id"].as_str())
                 .map(str::to_owned);
-        } else if kind == "kind_cluster" {
-            agent = ctx
-                .db
-                .query("SELECT id,name FROM agents ORDER BY length(name) DESC", [])?
-                .iter()
-                .find(|r| {
-                    r["name"]
-                        .as_str()
-                        .map(|n| handle.starts_with(&format!("philium-{n}-")))
-                        .unwrap_or(false)
-                })
-                .and_then(|r| r["id"].as_str())
-                .map(str::to_owned);
         }
         recovered.push(register(ctx, agent.as_deref(), kind, handle, metadata));
     }
@@ -832,19 +772,6 @@ fn orphans(ctx: &Arc<Ctx>) -> Result<Value, String> {
                         {
                             found.push(json!({"kind":"container","handle":id,"name":p.get(1),"agent":p.get(2)}));
                         }
-                    }
-                }
-            }
-            Err(e) => errors.push(e),
-        }
-    }
-    // kind lists clusters through Docker, so with Docker stopped it can only fail.
-    if docker && resolve_bin("kind").is_some() {
-        match command("kind", &["get", "clusters"]) {
-            Ok(s) => {
-                for name in s.lines().filter(|n| n.starts_with("philium-")) {
-                    if !known("kind_cluster", name) {
-                        found.push(json!({"kind":"kind_cluster","handle":name}));
                     }
                 }
             }
@@ -928,7 +855,6 @@ mod tests {
                 true,
                 true,
                 true,
-                false,
                 false
             ),
             Decision::Ask("Unsaved or unmerged work requires confirmation")
@@ -944,7 +870,6 @@ mod tests {
                 true,
                 false,
                 true,
-                false,
                 false
             ),
             Decision::Keep
@@ -958,7 +883,6 @@ mod tests {
                 4,
                 24,
                 true,
-                false,
                 false,
                 false,
                 false
@@ -976,7 +900,6 @@ mod tests {
                 true,
                 false,
                 true,
-                false,
                 false
             ),
             Decision::Keep
@@ -992,24 +915,7 @@ mod tests {
                 true,
                 false,
                 true,
-                true,
-                false
-            ),
-            Decision::Keep
-        );
-        assert_eq!(
-            policy(
-                "colima",
-                None,
-                99 * HOUR,
-                99 * HOUR,
-                4,
-                24,
-                true,
-                false,
-                true,
-                false,
-                false
+                true
             ),
             Decision::Keep
         );
@@ -1021,7 +927,6 @@ mod tests {
                 3 * HOUR,
                 4,
                 24,
-                false,
                 false,
                 false,
                 false,
@@ -1037,7 +942,6 @@ mod tests {
                 4 * HOUR,
                 4,
                 24,
-                false,
                 false,
                 false,
                 false,

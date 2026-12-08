@@ -2,7 +2,6 @@
 // Supports Coordinator -> Agent / Reviewer hierarchies, KV cache telemetry, and clash warnings.
 import { workspaceAgents, selectedAgentId, spawnRepoDefault } from "../lib/agent-workspace.js";
 import { repoLabels } from "../lib/repo-labels.js";
-import { kindResources } from "../lib/kind-resources.js";
 import { For, Show, createSignal, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
 import { createResource } from "../lib/resource.js";
 import { NotFound, Page, Button, Badge, Dot, Empty, ModelPicker, Menu, Modal, confirm, toast } from "../ui/kit.jsx";
@@ -232,48 +231,6 @@ function Changes(props) {
 function Details(props) {
   const a = () => props.agent;
   const kv = () => a()?.kv || {};
-  const [kindInfo, { refetch: refetchKind }] = createResource(
-    () => a()?.id,
-    async (id) => {
-      try { return { id, clusters: kindResources(await rpc("agents.kind_list", { id })) }; }
-      catch (error) { return { id, clusters: [], error: String(error) }; }
-    }
-  );
-  // Resources may retain the previous value while a new agent loads.
-  const kindState = () => kindInfo()?.id === a()?.id ? kindInfo() : undefined;
-  const [kindBusy, setKindBusy] = createSignal(false);
-
-  const createKind = async () => {
-    setKindBusy(true);
-    try {
-      const res = await rpc("agents.kind_create", { id: a().id }, { action: true });
-      toast(`Created kind cluster ${res.cluster} (HTTP :${res.http_port})`, "secure");
-      refetchKind();
-      props.onRefetch?.();
-    } catch (e) {
-      toast(String(e), "danger");
-    } finally {
-      setKindBusy(false);
-    }
-  };
-
-  const deleteKind = async (cluster) => {
-    const owner = a().id;
-    if (!await confirm("Delete test cluster?", `Delete ${cluster} and the workloads inside it? This cannot be undone.`)) return;
-    if (a()?.id !== owner) return;
-    setKindBusy(true);
-    try {
-      await rpc("agents.kind_delete", { id: owner, cluster }, { action: true });
-      toast(`Deleted kind cluster ${cluster}`);
-      refetchKind();
-      props.onRefetch?.();
-    } catch (e) {
-      toast(String(e), "danger");
-    } finally {
-      setKindBusy(false);
-    }
-  };
-
   return (
     <div class="page-body agent-details">
       <KvTelemetryBar kv={kv()} />
@@ -288,43 +245,8 @@ function Details(props) {
         </div>
         <div class="detail-tile"><div class="xs faint">Workspace</div><div class="mono xs ellipsis" title={a().cwd ?? a().worktree}>{a().cwd ?? a().worktree ?? "not running"}</div></div>
         <div class="detail-tile"><div class="xs faint">Branch</div><div class="mono small">{a().branch ?? "none"}</div></div>
-        <div class="detail-tile"><div class="xs faint">Ports</div><div class="mono small">{a().port_base}–{a().port_base + 19} (kind HTTP :{a().port_base + 10}, HTTPS :{a().port_base + 11})</div></div>
+        <div class="detail-tile"><div class="xs faint">Ports</div><div class="mono small">{a().port_base}–{a().port_base + 19}</div></div>
         <div class="detail-tile"><div class="xs faint">Started</div><div class="small">{fmt.ago(a().created_at)}</div></div>
-      </div>
-
-      <h3 class="section-title">kind clusters</h3>
-      <div class="card" style={{ padding: "12px", "margin-bottom": "12px" }}>
-        <div class="row" style={{ "margin-bottom": "8px", "flex-wrap": "wrap" }}>
-          <span class="small dim grow">
-            Isolated cluster on ports <code class="mono">:{a().port_base + 10}</code> / <code class="mono">:{a().port_base + 11}</code>.
-          </span>
-          <Button size="sm" variant="primary" busy={kindBusy()} onClick={createKind}>
-            <Icon name="plus" size={11} /> Create cluster
-          </Button>
-        </div>
-        <Show when={(kindState()?.clusters ?? []).length} fallback={
-          <div class="xs faint" role={kindState()?.error ? "alert" : undefined}>
-            {kindState()?.error
-              ? `Could not load kind clusters: ${kindState().error}`
-              : kindInfo.loading || !kindState() ? "Loading kind clusters…" : "No active kind clusters for this agent."}
-          </div>
-        }>
-          <div class="list">
-            <For each={kindState()?.clusters ?? []}>
-              {(cl) => (
-                <div class="list-item">
-                  <Dot state="live" />
-                  <span class="mono small grow">{cl.handle}</span>
-                  <span class="mono xs faint">HTTP :{cl.meta.http_port ?? "?"} · HTTPS :{cl.meta.https_port ?? "?"}</span>
-                  <span class="mono xs faint ellipsis" style={{ "max-width": "240px" }} title={cl.meta.kubeconfig}>{cl.meta.kubeconfig}</span>
-                  <Button size="sm" variant="ghost" disabled={kindBusy()} onClick={() => deleteKind(cl.handle)}>
-                    <Icon name="trash" size={12} /> Delete
-                  </Button>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
       </div>
 
       <Show when={(a().warnings ?? []).length}>

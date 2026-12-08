@@ -22,7 +22,6 @@ mod playbooks;
 mod github;
 mod review;
 use review::pr_review;
-mod environments;
 mod browser;
 #[cfg(test)]
 mod browser_permission_tests;
@@ -215,7 +214,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "playbooks" => playbooks::call(&ctx, m, args).await,
         "github" => github::call(&ctx,m,args).await,
         "pr_review" => pr_review::call(&ctx, m, args).await,
-        "environments" => environments::call(m, args).await,
         "browser" => browser::call(&ctx, m, args).await,
         "sandbox" => sandbox::call(&ctx, m, args).await,
         "usage" => account_usage::call(&ctx, m, args).await,

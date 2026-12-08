@@ -257,7 +257,7 @@ export const FULL = {
   "workspace.worktrees": worktrees,
   "workspace.worktree_status": worktrees[0].status,
   "workspace.overview": {
-    repo_id: "r1", path: repos[0].path, pilot: true,
+    repo_id: "r1", path: repos[0].path,
     agents: agents.filter((a) => a.repo_id === "r1"),
     worktrees: worktrees.filter((w) => w.repo_id === "r1").map((w) => ({ ...w, handle: w.branch })),
     resources: [{ owner: "lion", kind: "dev_server", handle: "localhost:3001", state: "live" }, { owner: "heron", kind: "container", handle: "k6-runner", state: "live" }, { owner: "fox", kind: "process", handle: "vite on :42103", state: "leaked" }],

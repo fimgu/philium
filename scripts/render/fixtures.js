@@ -161,7 +161,7 @@ export const POPULATED = {
     disk: { free: 1.2e11, total: 5e11 }, budget_gb: 10, last: null,
   },
   "workspace.overview": {
-    repo_id: "r1", path: "/Users/demo/Philium", tasks: [], agents: [], worktrees: [],
+    repo_id: "r1", path: "/Users/demo/Philium", agents: [], worktrees: [],
     resources: [
       { id: "l2", kind: "process", handle: "vite on :42103", owner: "otter", state: "leaked" },
       { id: "l3", kind: "other", handle: "e2e-kind-5592", owner: "otter", state: "leaked" },

@@ -93,7 +93,7 @@ fn path_is_inside_dir(path: &Path, dir: &Path) -> bool {
 }
 
 /// Returns `Some(reason)` if `path` points to a secret file, secret directory,
-/// or Philium internal secret/pilot data directory.
+/// or Philium's secret vault.
 pub fn is_secret_path(path: &Path) -> Option<&'static str> {
     if let Some(sec_dir) = crate::secrets::dir() {
         if path_is_inside_dir(path, sec_dir) {

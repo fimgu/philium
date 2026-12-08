@@ -1871,32 +1871,6 @@ async fn hal_get(id: &str, path: &str) -> Result<Value, String> {
     r.hal.call(reqwest::Method::GET, &format!("/sessions/{}{path}", r.session), None).await
 }
 
-fn local_kind_limit(ctx: &Ctx) -> u32 {
-    ctx.setting("kind.local_limit", "1").parse::<u32>().unwrap_or(1).min(8)
-}
-
-fn check_kind_inventory(stdout: &str, limit: u32) -> Result<(), String> {
-    let count = stdout.lines().filter(|s| !s.trim().is_empty()).count();
-    if count >= limit as usize { return Err(format!("This kind runtime already has {count} cluster(s) (local limit {limit}). No cluster was started.")); }
-    Ok(())
-}
-
-fn reserve_local_kind(ctx: &Ctx, aid: &str, name: &str, meta: Value) -> Result<String, String> {
-    let rid = new_id();
-    let limit = local_kind_limit(ctx);
-    let inserted = ctx.db.exec(
-        "INSERT INTO resources(id,agent_id,kind,handle,meta,created_at,repo_id)
-         SELECT ?1,?2,'kind_cluster',?3,?4,?5,(SELECT repo_id FROM agents WHERE id=?2)
-         WHERE (SELECT count(*) FROM resources WHERE kind='kind_cluster' AND state!='released') < ?6
-           AND NOT EXISTS (SELECT 1 FROM resources WHERE kind='kind_cluster' AND state!='released' AND (agent_id=?2 OR handle=?3))",
-        rusqlite::params![rid, aid, name, meta.to_string(), now(), limit],
-    )?;
-    if inserted != 1 { return Err(format!("Local kind capacity unavailable (limit {limit}, one per agent). Reuse an existing cluster or remove it first.")); }
-    ctx.log_event("reaper:register", Some(aid), &json!({"id": rid, "kind":"kind_cluster", "handle":name}));
-    ctx.emit("reaper:changed", json!({"id":rid}));
-    Ok(rid)
-}
-
 /// HAL request for a checkpoint rpc (A1). Paths are optional workspace-relative filters.
 pub(crate) fn checkpoint_request(session: &str, method: &str, args: &Value) -> Result<(reqwest::Method, String, Option<Value>), String> {
     if method == "checkpoints" {
@@ -1930,90 +1904,6 @@ fn agent_id(ctx: &Arc<Ctx>, args: &Value) -> Result<String, String> {
     get_row(ctx, &raw)
         .and_then(|r| r["id"].as_str().map(str::to_string))
         .ok_or_else(|| format!("no agent {raw}"))
-}
-
-async fn kind_create_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
-    let aid = agent_id(ctx, args)?;
-    let row = get_row(ctx, &aid).ok_or("gone")?;
-    let aname = row["name"].as_str().ok_or("missing agent name")?.to_string();
-    let port_base = row["port_base"].as_i64().unwrap_or(42000);
-    let raw_suffix = ctx::arg_opt_str(&args, "suffix").unwrap_or_else(|| "test".into());
-    let suffix: String = raw_suffix
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-        .take(16)
-        .collect();
-    let suffix = if suffix.is_empty() { "test".to_string() } else { suffix };
-    let cluster_name = format!("philium-{aname}-{suffix}");
-    let kubeconfig = ctx.agent_dir(&aname).join("kubeconfig");
-    let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
-    let inventory = tokio::task::spawn_blocking(|| std::process::Command::new("kind").args(["get", "clusters"]).output())
-        .await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot inspect local kind capacity: {e}"))?;
-    if !inventory.status.success() { return Err(format!("Cannot inspect local kind capacity: {}", String::from_utf8_lossy(&inventory.stderr).trim())); }
-    check_kind_inventory(&String::from_utf8_lossy(&inventory.stdout), local_kind_limit(ctx))?;
-    std::fs::create_dir_all(ctx.agent_dir(&aname)).map_err(|e| e.to_string())?;
-    let rid = reserve_local_kind(
-        ctx,
-        &aid,
-        &cluster_name,
-        json!({
-            "agent_name": aname,
-            "kubeconfig": kubeconfig.to_string_lossy(),
-            "http_port": port_base + 10,
-            "https_port": port_base + 11,
-        }),
-    )?;
-    let cfg_path = ctx.agent_dir(&aname).join(format!("kind-{suffix}.yaml"));
-    let kind_cfg = format!(
-        "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n  extraPortMappings:\n  - containerPort: 30080\n    hostPort: {}\n    protocol: TCP\n  - containerPort: 30443\n    hostPort: {}\n    protocol: TCP\n",
-        port_base + 10,
-        port_base + 11
-    );
-    if let Err(e) = std::fs::write(&cfg_path, kind_cfg) {
-        crate::reaper::release(ctx, &rid);
-        return Err(format!("Could not prepare local kind config: {e}"));
-    }
-    let cname = cluster_name.clone();
-    let kc = kubeconfig.clone();
-    let cp = cfg_path.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("kind")
-            .args([
-                "create",
-                "cluster",
-                "--name",
-                &cname,
-                "--config",
-                &cp.to_string_lossy(),
-                "--kubeconfig",
-                &kc.to_string_lossy(),
-                "--wait",
-                "60s",
-            ])
-            .output()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    match out {
-        Ok(o) if o.status.success() => {
-            ctx.emit("agents:changed", json!({ "id": aid }));
-            Ok(json!({
-                "resource_id": rid,
-                "cluster": cluster_name,
-                "kubeconfig": kubeconfig.to_string_lossy(),
-                "http_port": port_base + 10,
-                "https_port": port_base + 11,
-            }))
-        }
-        Ok(o) => {
-            crate::reaper::release(ctx, &rid);
-            Err(format!("kind create failed: {}", String::from_utf8_lossy(&o.stderr).trim()))
-        }
-        Err(e) => {
-            crate::reaper::release(ctx, &rid);
-            Err(format!("kind binary not available or failed to start: {e}"))
-        }
-    }
 }
 
 async fn remove_many_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
@@ -2088,47 +1978,6 @@ async fn remove_many_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> 
         "kept": kept.iter().map(|i| name(i)).collect::<Vec<_>>(),
         "left": left,
     }))
-}
-
-async fn kind_delete_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> {
-    let aid = agent_id(ctx, args)?;
-    let owner = get_row(ctx, &aid).ok_or("gone")?;
-    let aname = owner["name"].as_str().ok_or("missing owner")?;
-    let cluster = ctx::arg_str(&args, "cluster")?;
-    if !cluster.starts_with(&format!("philium-{aname}-")) {
-        return Err("Cluster does not belong to this agent".into());
-    }
-    let _op = ctx.kind_operation.try_lock().map_err(|_| "Another kind operation is in progress. Try again when it finishes.")?;
-    let rows = ctx.db.query(
-        "SELECT id, agent_id FROM resources WHERE kind='kind_cluster' AND handle=?1 AND state!='released'",
-        [&cluster],
-    )?;
-    if rows.len() != 1 || rows[0]["agent_id"].as_str() != Some(aid.as_str()) {
-        return Err("No uniquely owned active cluster for this agent".into());
-    }
-    let kc = ctx.agent_dir(aname).join("kubeconfig");
-    let cname = cluster.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("kind")
-            .env("KUBECONFIG", kc)
-            .args(["delete", "cluster", "--name", &cname])
-            .output()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let o = out.map_err(|e| format!("Could not run kind: {e}"))?;
-    if !o.status.success() {
-        return Err(format!("kind delete failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-    }
-    for r in rows {
-        if let Some(rid) = r["id"].as_str() {
-            crate::reaper::release(ctx, rid);
-        }
-        if let Some(aid) = r["agent_id"].as_str() {
-            ctx.emit("agents:changed", json!({ "id": aid }));
-        }
-    }
-    Ok(json!({ "deleted": cluster }))
 }
 
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
@@ -2350,20 +2199,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         // The agent's main shell (opened on demand while it runs). Null when stopped.
         "shell" => Ok(json!(crate::agentshell::current(ctx, &id()?, crate::agentshell::MAIN, args["open"].as_bool() == Some(true)).await)),
         "get_effort" => Ok(json!(ctx.db.kv_get(&format!("agent.effort.{}", id()?)).unwrap_or_else(|| "default".into()))),
-        "kind_list" => {
-            let agent_filter = if args.get("id").is_some() { Some(id()?) } else { None };
-            let rows = ctx.db.query(
-                "SELECT r.*, a.name AS agent_name, a.port_base AS port_base
-                 FROM resources r LEFT JOIN agents a ON a.id=r.agent_id
-                 WHERE r.kind='kind_cluster' AND r.state!='released'
-                   AND (?1 IS NULL OR r.agent_id=?1)
-                 ORDER BY r.created_at DESC",
-                rusqlite::params![agent_filter],
-            )?;
-            Ok(json!(rows))
-        }
-        "kind_create" => kind_create_rpc(ctx, &args).await,
-        "kind_delete" => kind_delete_rpc(ctx, &args).await,
         "set_model" => {
             let id = id()?;
             let model = ctx::arg_str(&args, "model")?;
@@ -2695,20 +2530,6 @@ mod tests {
         assert_eq!(left(), vec!["other"], "an agent outside the given ids stays");
     }
 
-    #[test]
-    fn kind_admission_counts_external_clusters_and_reserves_managed_ports() {
-        assert!(check_kind_inventory("outside\nother\n", 2).is_err());
-        assert!(check_kind_inventory("", 0).is_err());
-        assert!(check_kind_inventory("outside\n", 2).is_ok());
-        let ctx = Ctx::test();
-        let rid = reserve_local_kind(&ctx, "a", "philium-a-one", json!({})).unwrap();
-        assert!(reserve_local_kind(&ctx, "b", "philium-b-one", json!({})).is_err());
-        ctx.db.kv_set("setting.kind.local_limit", "2").unwrap();
-        assert!(reserve_local_kind(&ctx, "a", "philium-a-two", json!({})).is_err());
-        crate::reaper::release(&ctx, &rid);
-        assert!(reserve_local_kind(&ctx, "a", "philium-a-two", json!({})).is_ok());
-    }
-
     #[tokio::test]
     async fn a_rate_limited_agent_continues_later_and_gives_up_after_the_last_wait() {
         assert!(rate_limited(r#"provider error: HTTP 429 from http://127.0.0.1:1/p/claude/chat/completions: {"type":"error","error":{"type":"rate_limit_error"}}"#));
@@ -2752,31 +2573,6 @@ mod tests {
         // Still running: nothing was delivered, everything is still queued.
         assert_eq!(call(&ctx, "queue_list", json!({"id":"a"})).await.unwrap().as_array().unwrap().len(), 2);
         std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).ok();
-    }
-
-    #[tokio::test]
-    #[ignore = "requires an accessible kind runtime; uses inventory only and a zero budget"]
-    async fn real_kind_runtime_refuses_at_zero_without_creating_resources() {
-        let ctx = Ctx::test();
-        ctx.db.kv_set("setting.kind.local_limit", "0").unwrap();
-        ctx.db.exec("INSERT INTO agents(id,name,model_ref,created_at,last_active_at) VALUES('a','fixture','p/m',0,0)", []).unwrap();
-        let message = call(&ctx, "kind_create", json!({"id":"a"})).await.unwrap_err();
-        assert!(message.contains("local limit 0"), "{message}");
-        println!("{message}");
-        assert_eq!(call(&ctx, "kind_list", json!({"id":"a"})).await.unwrap(), json!([]));
-        assert!(!ctx.agent_dir("fixture").exists());
-        std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn kind_rpcs_do_not_leak_resources_or_remove_another_owners_cluster() {
-        let ctx = Ctx::test();
-        ctx.db.exec("INSERT INTO agents(id,name,model_ref,created_at,last_active_at) VALUES('a','owl','p/m',0,0),('b','owl-two','p/m',0,0)", []).unwrap();
-        reserve_local_kind(&ctx, "b", "philium-owl-two-test", json!({})).unwrap();
-        assert!(call(&ctx, "kind_list", json!({"id":"missing"})).await.is_err());
-        assert_eq!(call(&ctx, "kind_list", json!({"id":"a"})).await.unwrap(), json!([]));
-        assert!(call(&ctx, "kind_delete", json!({"id":"a","cluster":"philium-owl-two-test"})).await.unwrap_err().contains("owned"));
-        assert_eq!(call(&ctx, "kind_list", json!({"id":"b"})).await.unwrap()[0]["handle"], "philium-owl-two-test");
     }
 
     #[test]

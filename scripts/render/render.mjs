@@ -320,7 +320,6 @@ const stub = (fx, setName, serveOnly = false) => {
           }
           return { origin, login: selections[origin] ?? null, token_saved: false };
         }
-        if(a.method==='environments.runtimes') return ['alpha','beta'].map(id=>({id,runtime:'docker',profile:id,label:id}));
         if (a.method === "agents.get_effort") return window.__test.efforts?.[a.args.id] ?? "default";
         // Plan mode latch (agents.rs set_plan/bump_plan_revision): sends while locked bump the revision.
         if (a.method.startsWith("agents.plan_")) {
@@ -403,7 +402,7 @@ const stub = (fx, setName, serveOnly = false) => {
           const id=a.args.repo_id;
           if (window.__failOverview) throw 'Fixture database unavailable';
           if (window.__holdOverview && id==='r1') await new Promise(r=>window.__resumeOverview=r);
-          return {repo_id:id,path:`/fixture/${id}/same`,tasks:[],agents:[],worktrees:[],resources:[{owner:`agent-${id}`,kind:'kind_cluster',handle:`cluster-${id}`,state:'live'}],pilot:true};
+          return {repo_id:id,path:`/fixture/${id}/same`,agents:[],worktrees:[],resources:[{owner:`agent-${id}`,kind:'kind_cluster',handle:`cluster-${id}`,state:'live'}]};
         }
         const v = fixtures[a.method];
         if (v !== undefined) return JSON.parse(JSON.stringify(v));

@@ -80,14 +80,13 @@ function GlobalHome() {
   const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length;
 
   const [setupRaw, su] = createResource(async () => {
-    const [github, runtimes, settings, skills, mcp] = await Promise.all([
+    const [github, settings, skills, mcp] = await Promise.all([
       rpc("setup.github", {}, { local: true }).catch(() => ({ installed: false, signed_in: false })),
-      rpc("environments.runtimes", {}, { local: true }).catch(() => []),
       rpc("app.settings_get", {}, { local: true }).catch(() => ({})),
       rpc("skills.list", {}, { local: true }).then((r) => r?.skills?.length ?? 0).catch(() => 0),
       rpc("mcp.servers_list", {}, { local: true }).then((r) => r?.length ?? 0).catch(() => 0),
     ]);
-    return { github, runtimes: runtimes ?? [], notifications: settings?.notifications === "true", skills, mcp };
+    return { github, notifications: settings?.notifications === "true", skills, mcp };
   });
   useVisibleEvent("library", () => su.refetch(), { debounceMs: 500 });
   useVisibleEvent("mcp:changed", () => su.refetch(), { debounceMs: 500 });
