@@ -2,7 +2,7 @@
 // Settings shows it, Home links to it.
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { Button, Badge, Dot, confirm, toast } from "../ui/kit.jsx";
+import { Button, Badge, Dot, confirm, toast, createLoadErrors, LoadError } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { activeRepoId } from "../lib/store.js";
 import { useVisibleEvent } from "../lib/visibility.js";
@@ -50,8 +50,9 @@ function Row(props) {
 export function Cleanup(props) {
   const [busy, setBusy] = createSignal(false);
   const [orphans, setOrphans] = createSignal(null);
-  const [ledger, lg] = createResource(() => rpc("reaper.ledger", {}).then((r) => r.filter((x) => x.state !== "released")).catch(() => []));
-  const [proposals, pr] = createResource(() => rpc("reaper.proposals").catch(() => []));
+  const [errors, wrap] = createLoadErrors();
+  const [ledger, lg] = createResource(() => wrap(rpc("reaper.ledger", {}).then((r) => r.filter((x) => x.state !== "released")), [], "ledger"));
+  const [proposals, pr] = createResource(() => wrap(rpc("reaper.proposals"), [], "proposals"));
   const reload = () => { lg.refetch(); pr.refetch(); };
   for (const t of ["reaper:changed", "reaper:proposals", "agents:changed"]) useVisibleEvent(t, reload, { debounceMs: 300 });
 
@@ -86,6 +87,7 @@ export function Cleanup(props) {
 
   return (
     <div class="ws-settings">
+      <LoadError what="cleanup" errors={errors()} onRetry={reload} />
       <Show when={pending().length}>
         <Group title="Ready to clean up" sub="Philium found these idle. Nothing is removed until you say so." rows={pending()}>
           {(p) => (

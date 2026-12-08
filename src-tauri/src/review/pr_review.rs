@@ -39,6 +39,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
             let Some(ctx) = weak.upgrade() else { break };
             if let Err(e) = tick(&ctx).await {
                 ctx.log_event("pr_review_watcher_error", None, &json!({ "error": e }));
+                watcher_problem(&ctx, None, &format!("Checking watched pull requests failed: {e}"));
             }
         }
     });
@@ -1046,7 +1047,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "settings_get" => {
-            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx)});
+            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx), "problem": watcher_problem_for(ctx, a["repo_id"].as_str())});
             if let Some(repo) = a["repo_id"].as_str() {
                 out["mode"] = json!(ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty()));
             }
@@ -1107,13 +1108,30 @@ async fn head_moved(ctx: &Arc<Ctx>, r: &Review, head: &str) -> Result<Option<Rev
     Ok(None)
 }
 
+/// The watcher's last failure, shown on the review screen until the next check.
+/// `repo` None: a failure for every repo.
+fn watcher_problem(ctx: &Ctx, repo: Option<&str>, msg: &str) {
+    let key = format!("pr_review.problem:{}", repo.unwrap_or("*"));
+    ctx.or_log(ctx.db.kv_set(&key, &json!({ "text": msg, "at": crate::db::now() }).to_string()));
+    ctx.emit("pr_review:changed", json!({ "repo_id": repo }));
+}
+
+/// What `settings_get` shows: this repo's watcher failure, else one for every repo.
+fn watcher_problem_for(ctx: &Ctx, repo: Option<&str>) -> Value {
+    repo.and_then(|r| ctx.db.kv_get(&format!("pr_review.problem:{r}")))
+        .or_else(|| ctx.db.kv_get("pr_review.problem:*"))
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
 /// Watcher: auto-start reviews for PRs with review requested, rerun reviews whose head moved,
 /// and promote queued reviews up to the cap of 2 running at once.
-
 async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
     if agents::paused() {
         return Ok(());
     }
+    // Each check starts clean; failures it hits are recorded again below.
+    ctx.or_log(ctx.db.exec("DELETE FROM kv WHERE k LIKE 'pr_review.problem:%'", []));
     let auto = ctx.db.kv_get("pr_review.auto").as_deref() == Some("1");
     let repos = crate::repos::list(&ctx.db)?;
     for repo in &repos {
@@ -1126,6 +1144,7 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
                     if auto_start_wanted(ctx, id, pr, &login)? {
                         if let Err(e) = start_review(ctx, id, pr, true).await {
                             ctx.log_event("pr_review_autostart_failed", None, &json!({ "repo": id, "pr": pr, "error": e }));
+                            watcher_problem(ctx, Some(id), &format!("Could not start the review of PR #{pr}: {e}"));
                         }
                     }
                 }
@@ -1137,6 +1156,7 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
                     if head != r.head {
                         if let Err(e) = head_moved(ctx, &r, head).await {
                             ctx.log_event("pr_review_rerun_failed", None, &json!({ "repo": id, "pr": r.pr, "error": e }));
+                            watcher_problem(ctx, Some(id), &format!("Could not re-review PR #{} after new commits: {e}", r.pr));
                         }
                     }
                 }
@@ -1556,6 +1576,22 @@ mod tests {
         ctx.db.exec("UPDATE pr_items SET status='blocked' WHERE id='env'", []).unwrap();
         ctx.db.exec("UPDATE pr_reviews SET state='observed' WHERE id='rv'", []).unwrap();
         assert!(item_waive(&ctx, "env", "x").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_watcher_failure_reaches_the_review_screen_until_the_next_check() {
+        let ctx = Ctx::test();
+        let none = call(&ctx, "settings_get", json!({"repo_id":"r1"})).await.unwrap();
+        assert!(none["problem"].is_null());
+        watcher_problem(&ctx, Some("r1"), "Could not start the review of PR #7: budget spent");
+        let shown = call(&ctx, "settings_get", json!({"repo_id":"r1"})).await.unwrap();
+        assert_eq!(shown["problem"]["text"], "Could not start the review of PR #7: budget spent");
+        let other = call(&ctx, "settings_get", json!({"repo_id":"r2"})).await.unwrap();
+        assert!(other["problem"].is_null(), "one repo's failure stays on its screen");
+        watcher_problem(&ctx, None, "Checking watched pull requests failed: offline");
+        assert_eq!(call(&ctx, "settings_get", json!({"repo_id":"r2"})).await.unwrap()["problem"]["text"], "Checking watched pull requests failed: offline");
+        tick(&ctx).await.unwrap();
+        assert!(call(&ctx, "settings_get", json!({"repo_id":"r1"})).await.unwrap()["problem"].is_null(), "a clean check clears it");
     }
 
     #[test]

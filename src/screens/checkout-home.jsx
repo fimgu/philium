@@ -2,7 +2,7 @@ import { For, Show, createSignal, createMemo } from 'solid-js';
 import { createResource } from '../lib/resource.js';
 import { SpawnModal } from '../ui/spawn-modal.jsx';
 import { AgentChip } from '../ui/agent-chip.jsx';
-import { Page, Button, Badge, Dot, Card, Stat, toast } from '../ui/kit.jsx';
+import { Page, Button, Badge, Dot, Card, Stat, toast, createLoadErrors, LoadError } from '../ui/kit.jsx';
 import { Icon } from '../ui/icons.jsx';
 import { go } from '../lib/nav.js';
 import { rpc } from '../lib/rpc.js';
@@ -34,8 +34,9 @@ export default function CheckoutHome(props) {
   for (const topic of ['agents:changed','workspace:changed','reaper:changed']) {
     useVisibleEvent(topic, () => refetch(), { debounceMs: 300 });
   }
+  const [prErrors, wrapPr] = createLoadErrors();
   const [prReviews, {refetch: refetchPrReviews}] = createResource(() =>
-    rpc('pr_review.list', {repo_id: props.id}, {local: true}).catch(() => []));
+    wrapPr(rpc('pr_review.list', {repo_id: props.id}, {local: true}), []));
   useVisibleEvent('pr_review:changed', () => refetchPrReviews(), { debounceMs: 300 });
   const [spawnPreset, setSpawnPreset] = createSignal(null);
   const [quickBrief, setQuickBrief] = createSignal('');
@@ -73,7 +74,8 @@ export default function CheckoutHome(props) {
     <Button variant="primary" onClick={() => setSpawnPreset({ role: 'worker', repo_id: props.id })}><Icon name="plus" size={12} /> New agent</Button>
     <Button onClick={() => refetch()} disabled={result.loading}>Refresh</Button>
   </div>}>
-    <Show when={result()?.error}><p role="alert">Could not load workspace: {result().error}</p></Show>
+    <Show when={result()?.error}><LoadError what="this workspace" errors={{ w: result().error }} onRetry={refetch} /></Show>
+    <LoadError what="PR reviews" errors={prErrors()} onRetry={refetchPrReviews} />
     <Show when={result()?.data} fallback={!result()?.error && <p role="status">Loading workspace…</p>}>{d => <div aria-label="Checkout overview" class="checkout-home">
       <form class="home-launch" style={{ 'margin-bottom': 0 }} onSubmit={quickLaunch}>
         <Icon name="spark" size={16} />

@@ -1,5 +1,5 @@
 import { createSignal, createMemo, onMount, onCleanup, Show, For } from "solid-js";
-import { Page, Button, Field, Input, TextArea, Select, Toggle, Segmented, Badge, VirtualList, ModelPicker, confirm, toast } from "../ui/kit.jsx";
+import { Page, Button, Field, Input, TextArea, Select, Toggle, Segmented, Badge, VirtualList, ModelPicker, confirm, toast, cleanError, LoadError } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { Icon } from "../ui/icons.jsx";
 import { useStore } from "../lib/store.js";
@@ -16,9 +16,10 @@ function StandingRulesSection() {
   const [draft, setDraft] = createSignal("");
   const [isDefault, setIsDefault] = createSignal(true);
   const [saving, setSaving] = createSignal(false);
+  const [loadError, setLoadError] = createSignal("");
   const load = () => rpc("library.rules_get", {}, { local: true })
-    .then((r) => { setDraft(r?.rules ?? ""); setIsDefault(!!r?.is_default); })
-    .catch(() => null);
+    .then((r) => { setLoadError(""); setDraft(r?.rules ?? ""); setIsDefault(!!r?.is_default); })
+    .catch((e) => setLoadError(cleanError(e)));
   onMount(load);
   async function save(e) {
     e.preventDefault();
@@ -31,10 +32,11 @@ function StandingRulesSection() {
     <section class="ws-section">
       <h2>Standing rules</h2>
       <p class="xs dim">Added to every Standard agent's instructions.{isDefault() ? " Showing the built-in default." : ""}</p>
+      <LoadError what="the rules" errors={loadError() ? { rules: loadError() } : {}} onRetry={load} />
       <form class="col" style={{ gap: "8px" }} onSubmit={save}>
         <TextArea rows={8} value={draft()} onValue={setDraft} class="mono" />
         <div class="row" style={{ "justify-content": "flex-end" }}>
-          <Button size="sm" variant="primary" type="submit" busy={saving()}>Save rules</Button>
+          <Button size="sm" variant="primary" type="submit" busy={saving()} disabled={!!loadError()}>Save rules</Button>
         </div>
       </form>
     </section>

@@ -77,7 +77,7 @@ export function SpawnModal(props) {
           <TextArea autofocus rows={4} value={brief()} onValue={setBrief} placeholder="What should this agent work on?" />
         </Field>
         <div class="grid-2">
-          <Field label="Workspace" hint="Gets an isolated worktree and branch">
+          <Field label="Workspace" hint="Gets its own worktree and branch, shared with its helpers">
             <Select value={repo()} onValue={id => { setTask(""); setRepo(id); }} options={[{ value: "", label: "No repo (scratch only)" }, ...(repos() ?? []).map((r) => ({ value: r.id, label: labels().get(r.id) }))]} />
             <Show when={repos.state === "ready" && (repos() ?? []).length === 0}>
               <div class="row" style={{ "margin-top": "4px" }}>

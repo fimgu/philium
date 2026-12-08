@@ -2,7 +2,7 @@
 // The human sees exactly what the agent does and can take over at any time.
 import { For, Show, createSignal, createMemo, createEffect, on } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { Button, Empty, toast } from "./kit.jsx";
+import { Button, Empty, toast, createLoadErrors, LoadError } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
 import { TermView } from "./termview.jsx";
 import { rpc, useEvent } from "../lib/rpc.js";
@@ -20,13 +20,14 @@ export function AgentTerminals(props) {
   const isActive = () => props.active !== false;
   const [activated, setActivated] = createSignal(isActive());
   let dirtyList = false, dirtyMain = false;
+  const [errors, wrap] = createLoadErrors();
   const [list, { refetch }] = createResource(() => (activated() ? props.id : null), (id) => {
     dirtyList = false;
-    return rpc("terminals.list").then((t) => t.filter((x) => x.agent_id === id)).catch(() => []);
+    return wrap(rpc("terminals.list").then((t) => t.filter((x) => x.agent_id === id)), [], "list");
   });
   const [mainId, { refetch: refetchMain }] = createResource(() => (activated() && props.id ? [props.id, props.live] : null), ([id]) => {
     dirtyMain = false;
-    return rpc("agents.shell", { id }).catch(() => null);
+    return wrap(rpc("agents.shell", { id }), null, "shell");
   });
   useEvent("terminals:exit", () => {
     if (isActive()) refetch();
@@ -74,6 +75,7 @@ export function AgentTerminals(props) {
 
   return (
     <div class="aside-terms">
+      <LoadError what="the shell" errors={errors()} onRetry={() => { refetch(); refetchMain(); }} />
       <div class="aside-tabs">
         <For each={visible()}>
           {(t) => (

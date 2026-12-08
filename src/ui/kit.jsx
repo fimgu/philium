@@ -393,6 +393,37 @@ export function Guard(props) {
   );
 }
 
+/** Load failures that a screen shows instead of an empty list. `wrap(promise, fallback, key)`
+ * resolves to the fallback on failure and records the error under `key`; a later success of
+ * the same key clears it. Render `<LoadError errors={errors()} onRetry={...} />` on the screen. */
+export function createLoadErrors() {
+  const [errors, setErrors] = createSignal({});
+  const set = (key, e) => setErrors((m) => {
+    if (!e && !(key in m)) return m;
+    const n = { ...m };
+    if (e) n[key] = cleanError(e); else delete n[key];
+    return n;
+  });
+  const wrap = (p, fallback, key = "load") => p.then(
+    (v) => { set(key, null); return v; },
+    (e) => { set(key, e); return fallback; },
+  );
+  return [errors, wrap];
+}
+
+/** One line per failed load, where the person is looking, with a Retry. */
+export function LoadError(props) {
+  const list = () => [...new Set(Object.values(props.errors ?? {}))];
+  return (
+    <Show when={list().length}>
+      <div class="ws-alert load-error row" role="alert">
+        <span style={{ flex: 1 }}>{props.what ? `Could not load ${props.what}: ` : ""}{list().join("\n")}</span>
+        <Show when={props.onRetry}><Button size="sm" onClick={props.onRetry}>Retry</Button></Show>
+      </div>
+    </Show>
+  );
+}
+
 /** Friendly state for a deleted or unknown id in the route params. */
 export function NotFound(props) {
   return <Empty title={props.title ?? "Not found"} action={props.action}>{props.children ?? "It may have been removed."}</Empty>;

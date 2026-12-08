@@ -9,7 +9,7 @@ import { useGitHubConnection } from '../ui/github-account.jsx';
 import { useVisibleEvent } from '../lib/visibility.js';
 import { plainError } from '../lib/plain-error.js';
 import { Markdown } from '../ui/markdown.jsx';
-import { Button, Toggle, TextArea, Modal, toast, confirm } from '../ui/kit.jsx';
+import { Button, Toggle, TextArea, Modal, toast, confirm, createLoadErrors, LoadError } from '../ui/kit.jsx';
 import {
   verdictLabel, verdictTone, tally, tallyLine, groupByKind,
   itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
@@ -288,16 +288,17 @@ export function PrReviewer(props) {
   const [leftovers, setLeftovers] = createSignal([]);
   const [github] = useGitHubConnection(() => props.repo);
 
+  const [errors, wrap] = createLoadErrors();
   const [settings, { refetch: reloadSettings }] = createResource(() =>
-    rpc('pr_review.settings_get', { repo_id: props.repo }, { local: true }).catch(() => ({ auto: false })));
+    wrap(rpc('pr_review.settings_get', { repo_id: props.repo }, { local: true }), { auto: false }, 'settings'));
 
   const [data, { refetch: reloadData }] = createResource(
     () => (pr() ? `${props.repo}:${pr()}` : props.repo ? `${props.repo}:latest` : null),
-    () => rpc('pr_review.get', { repo_id: props.repo, pr: pr() ?? undefined }, { local: true }).catch(() => null),
+    () => wrap(rpc('pr_review.get', { repo_id: props.repo, pr: pr() ?? undefined }, { local: true }), null, 'review'),
   );
-  const [list, { refetch: reloadList }] = createResource(() => rpc('pr_review.list', { repo_id: props.repo }, { local: true }).catch(() => []));
+  const [list, { refetch: reloadList }] = createResource(() => wrap(rpc('pr_review.list', { repo_id: props.repo }, { local: true }), [], 'list'));
 
-  useVisibleEvent('pr_review:changed', () => { reloadData(); reloadList(); }, { debounceMs: 300 });
+  useVisibleEvent('pr_review:changed', () => { reloadData(); reloadList(); reloadSettings(); }, { debounceMs: 300 });
 
   async function startReview() {
     const u = url().trim();
@@ -347,7 +348,7 @@ export function PrReviewer(props) {
   }
 
   const [policy, { refetch: reloadPolicy }] = createResource(() => props.repo, (repo) =>
-    rpc('pr_review.policy_get', { repo_id: repo }, { local: true }).catch(() => null));
+    wrap(rpc('pr_review.policy_get', { repo_id: repo }, { local: true }), null, 'policy'));
 
   async function setMode(mode) {
     try {
@@ -393,6 +394,8 @@ export function PrReviewer(props) {
   return (
     <section aria-label="PR reviewer">
       <div class="row"><h2 class="grow">Pull request review</h2></div>
+      <LoadError errors={errors()} onRetry={() => { reloadSettings(); reloadData(); reloadList(); reloadPolicy(); }} />
+      <Show when={settings()?.problem?.text}><p role="alert" class="ws-alert">{settings().problem.text}</p></Show>
       <Stages stage={reviewStage(shown())} />
       <form class="row" style={{ 'flex-wrap': 'wrap', gap: '8px' }} onSubmit={(e) => { e.preventDefault(); startReview(); }}>
         <input

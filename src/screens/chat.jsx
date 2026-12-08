@@ -2,7 +2,7 @@
 // behind the gateway. For real work, start an agent instead.
 import { For, Show, createSignal, createMemo, createEffect, on, onCleanup } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { NotFound, Page, Button, ModelPicker, toast } from "../ui/kit.jsx";
+import { NotFound, Page, Button, ModelPicker, toast, createLoadErrors, LoadError } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { Conversation, Composer, KvTelemetryBar, speedEffort, effortSpeed } from "../ui/conversation.jsx";
 import { rpc, hal, fmt, sendError } from "../lib/rpc.js";
@@ -21,8 +21,9 @@ export default function Chat() {
   const models = store.models;
   const providers = store.providers;
   const def = store.defaultModel;
+  const [errors, wrap] = createLoadErrors();
   const [sessions, { refetch }] = createResource(() =>
-    hal("GET", "/sessions").then((l) => (l ?? []).filter((s) => !s.parent_id)).catch(() => []));
+    wrap(hal("GET", "/sessions").then((l) => (l ?? []).filter((s) => !s.parent_id)), []));
   const [model, setModel] = createSignal("");
   const [events, setEvents] = createSignal([]);
   const [busy, setBusy] = createSignal(false);
@@ -175,6 +176,7 @@ export default function Chat() {
       </>}>
       <div class="split">
         <div class="agent-list">
+          <LoadError what="chats" errors={errors()} onRetry={refetch} />
           <Show when={(sessions() ?? []).length} fallback={<div class="small faint" style={{ padding: "16px", "line-height": "1.5" }}>No chats yet. Start one with New chat.</div>}>
             <For each={sessions()}>
               {(s) => (

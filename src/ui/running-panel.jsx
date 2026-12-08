@@ -3,7 +3,7 @@
 // restarts by itself.
 import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { Button, Badge, Dot, confirm, toast } from "./kit.jsx";
+import { Button, Badge, Dot, confirm, toast, createLoadErrors, LoadError } from "./kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { go } from "../lib/nav.js";
 import { useVisibleEvent, useClock } from "../lib/visibility.js";
@@ -15,8 +15,9 @@ export function spendLine(t) {
 }
 
 export function RunningPanel() {
-  const [trees, tr] = createResource(() => rpc("agents.running").catch(() => []));
-  const [jobs, jb] = createResource(() => rpc("supervisor.list").catch(() => []));
+  const [errors, wrap] = createLoadErrors();
+  const [trees, tr] = createResource(() => wrap(rpc("agents.running"), [], "trees"));
+  const [jobs, jb] = createResource(() => wrap(rpc("supervisor.list"), [], "jobs"));
   const [busy, setBusy] = createSignal("");
   useVisibleEvent("agents:changed", () => tr.refetch(), { debounceMs: 300 });
   // Spend and jobs move without an event of their own: refresh every few seconds while shown.
@@ -44,6 +45,7 @@ export function RunningPanel() {
       <div class="row" style={{ "margin-bottom": "8px" }}>
         <h2 class="grow">Running</h2>
       </div>
+      <LoadError what="what is running" errors={errors()} onRetry={() => { tr.refetch(); jb.refetch(); }} />
       <div class="cleanup-list">
         <For each={trees() ?? []} fallback={<div class="small faint" style={{ padding: "10px 14px" }}>No agents running.</div>}>
           {(t) => (

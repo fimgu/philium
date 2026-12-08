@@ -1,7 +1,7 @@
 // Home: what is running, what needs you, and how much it costs.
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { Page, Button, Badge, Dot, Empty, Card, toast } from "../ui/kit.jsx";
+import { Page, Button, Badge, Dot, Empty, Card, toast, createLoadErrors, LoadError } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { AgentChip } from "../ui/agent-chip.jsx";
 import { SpawnModal } from "../ui/spawn-modal.jsx";
@@ -38,10 +38,11 @@ function GlobalHome() {
   const agents = store.agents;
   const providers = store.providers;
   const repos = store.repos;
-  const [proposals, pr] = createResource(() => rpc("reaper.proposals").catch(() => []));
-  const [leaked, lk] = createResource(() => rpc("reaper.ledger", { state: "leaked" }).catch(() => []));
-  const [events, ev] = createResource(() => rpc("app.events", { limit: 30 }).catch(() => []));
-  const [disk] = createResource(() => rpc("app.disk").catch(() => null));
+  const [errors, wrap] = createLoadErrors();
+  const [proposals, pr] = createResource(() => wrap(rpc("reaper.proposals"), [], "proposals"));
+  const [leaked, lk] = createResource(() => wrap(rpc("reaper.ledger", { state: "leaked" }), [], "leaked"));
+  const [events, ev] = createResource(() => wrap(rpc("app.events", { limit: 30 }), [], "events"));
+  const [disk, dk] = createResource(() => wrap(rpc("app.disk"), null, "disk"));
   const [spawn, setSpawn] = createSignal(false);
   const [quickBrief, setQuickBrief] = createSignal("");
   const [quickRepo, setQuickRepo] = createSignal("");
@@ -105,6 +106,7 @@ function GlobalHome() {
   return (
     <Page title="Home" headerClass="home-head">
       <div class="home">
+      <LoadError errors={errors()} onRetry={() => { pr.refetch(); lk.refetch(); ev.refetch(); dk.refetch(); }} />
       <header class="home-status">
         <div class="home-status-line">
           <span class={`home-pulse ${working().length ? "on" : ""}`} aria-hidden="true" />
@@ -222,7 +224,7 @@ function GlobalHome() {
 
       <Section title={working().length ? `Live · ${working().length} working, ${live().length - working().length} idle` : live().length ? `Live · ${live().length} idle` : "Live"} action={<Button size="sm" variant="ghost" onClick={() => go("agents")}>All agents</Button>}>
         <Show when={live().length} fallback={
-          <Empty title="No agents running" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent works in an isolated worktree.</Empty>}>
+          <Empty title="No agents running" action={<Button onClick={() => setSpawn(true)}>New agent</Button>}>Each agent and its helpers share one worktree of their own.</Empty>}>
           <div class="home-live">
             <For each={liveSorted().slice(0, 24)}>
               {(a) => (

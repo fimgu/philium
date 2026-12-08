@@ -4,7 +4,7 @@ import { workspaceAgents, selectedAgentId, spawnRepoDefault } from "../lib/agent
 import { repoLabels } from "../lib/repo-labels.js";
 import { For, Show, createSignal, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { NotFound, Page, Button, Badge, Dot, Empty, ModelPicker, Menu, Modal, confirm, toast } from "../ui/kit.jsx";
+import { NotFound, Page, Button, Badge, Dot, Empty, ModelPicker, Menu, Modal, confirm, toast, cleanError, createLoadErrors, LoadError } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { Conversation, Composer, KvTelemetryBar, speedEffort, effortSpeed, agentAttachmentLoader, PlainError } from "../ui/conversation.jsx";
 import { agentHue, AgentChip, RoleBadge, KvBadge, WarningPills } from "../ui/agent-chip.jsx";
@@ -152,7 +152,8 @@ function Terminals(props) {
 }
 
 function Checkpoints(props) {
-  const [cps, { refetch }] = createResource(() => props.id, (id) => rpc("agents.checkpoints", { id }).catch(() => null));
+  const [errors, wrap] = createLoadErrors();
+  const [cps, { refetch }] = createResource(() => props.id, (id) => wrap(rpc("agents.checkpoints", { id }), null));
   const [note, setNote] = createSignal("");
   const list = () => (Array.isArray(cps()) ? cps() : cps()?.checkpoints) || [];
   const undo = async (turn) => {
@@ -168,6 +169,8 @@ function Checkpoints(props) {
     } catch (e) { setNote(String(e)); }
   };
   return (
+    <>
+    <LoadError what="checkpoints" errors={errors()} onRetry={refetch} />
     <Show when={cps()}>
       <Show when={cps().available !== false} fallback={<p class="small dim">{cps().reason}</p>}>
         <For each={list()}>{(c) => (
@@ -179,6 +182,7 @@ function Checkpoints(props) {
         <Show when={note()}><p class="small">{note()}</p></Show>
       </Show>
     </Show>
+    </>
   );
 }
 
@@ -596,7 +600,8 @@ function AgentView(props) {
   createEffect(() => { props.id; setResuming(false); });
   createEffect(() => { if (live()) setResuming(false); });
   // Plan mode: read-only plan turns until the person approves the revision they read.
-  const [plan, { refetch: refetchPlan, mutate: setPlan }] = createResource(() => props.id, (id) => rpc("agents.plan_get", { id }).catch(() => null));
+  const [loadErrors, wrapLoad] = createLoadErrors();
+  const [plan, { refetch: refetchPlan, mutate: setPlan }] = createResource(() => props.id, (id) => wrapLoad(rpc("agents.plan_get", { id }), null, "plan"));
   useVisibleEvent("agents:changed", (p) => {
     if (p.id !== props.id) return;
     if (p.plan) setPlan(p.plan);
@@ -676,7 +681,7 @@ function AgentView(props) {
   let agentMain;
 
   // What is typed while the agent works waits here, survives a quit, and is sent when the step ends.
-  const [queued, { refetch: refetchQueue }] = createResource(() => props.id, (id) => rpc("agents.queue_list", { id }).catch(() => []));
+  const [queued, { refetch: refetchQueue }] = createResource(() => props.id, (id) => wrapLoad(rpc("agents.queue_list", { id }), [], "queue"));
   useVisibleEvent("agents:queue", (p) => { if (p.id === props.id || p.id === a()?.id) refetchQueue(); });
   const queue = async (text, images = []) => {
     try { await rpc("agents.queue_add", { id: props.id, text, images }, { action: true }); refetchQueue(); return true; }
@@ -716,10 +721,11 @@ function AgentView(props) {
       });
       if (wtId) {
         const [st, df] = await Promise.all([
-          rpc("workspace.worktree_status", { id: wtId }, { local: true }).catch(() => null),
-          rpc("workspace.diff", { worktree_id: wtId }, { local: true }).catch(() => null),
+          rpc("workspace.worktree_status", { id: wtId }, { local: true }).catch((e) => ({ error: cleanError(e) })),
+          rpc("workspace.diff", { worktree_id: wtId }, { local: true }).catch((e) => ({ error: cleanError(e) })),
         ]);
-        setRemoveReview((prev) => prev ? { ...prev, loading: false, status: st, diff: df } : null);
+        const loadError = st?.error || df?.error || "";
+        setRemoveReview((prev) => prev ? { ...prev, loading: false, loadError, status: st?.error ? null : st, diff: df?.error ? null : df } : null);
       }
       return;
     }
@@ -945,6 +951,7 @@ function AgentView(props) {
               </div>
             </Show>
             <Show when={historyLoading()}><div class="history-loading small dim" role="status">Loading saved conversation…</div></Show>
+            <LoadError errors={loadErrors()} onRetry={() => { refetchPlan(); refetchQueue(); }} />
             <Show when={historyError()}><div class="history-error shield danger" role="alert">Unable to load saved conversation: {historyError()} <Button size="sm" onClick={() => load(props.id, retryAfter)}>Retry history</Button></div></Show>
             <Show when={historyMore()}><div class="history-more small dim" role="status">More saved history is available. Showing loaded pages only. <Button size="sm" disabled={historyLoading()} onClick={() => load(props.id, historyCursor())}>Load more history</Button></div></Show>
             <Conversation agent={a()?.name} events={events()} busy={busy()} readOnly={!live()} loadAttachment={agentAttachmentLoader(props.id)} onForkAt={handleForkAt} onEditAt={handleEditAt} emptyText={historyLoading() ? "Loading saved conversation…" : historyError() ? "History could not be loaded. Retry above." : isProvisioning() ? "Starting agent…" : live() ? "Send the first message to start." : "No saved messages. This agent is stopped. Resume it to continue."}
@@ -1031,6 +1038,9 @@ function AgentView(props) {
                 </p>
                 <Show when={rev().loading}>
                   <div class="xs dim" role="status">Loading git diff…</div>
+                </Show>
+                <Show when={rev().loadError}>
+                  <div class="ws-alert" role="alert">Could not read the unsaved work: {rev().loadError}. Check the folder before you delete it.</div>
                 </Show>
                 <Show when={!rev().loading && rev().diff?.stat?.trim()}>
                   <pre class="remove-diff-stat">{rev().diff.stat.trim()}</pre>
@@ -1333,12 +1343,13 @@ export default function Agents() {
       items: prev.items.map((x, i) => i === idx ? { ...x, loading: true } : x),
     } : null);
     const [st, df] = await Promise.all([
-      rpc("workspace.worktree_status", { id: item.worktree_id }, { local: true }).catch(() => null),
-      rpc("workspace.diff", { worktree_id: item.worktree_id }, { local: true }).catch(() => null),
+      rpc("workspace.worktree_status", { id: item.worktree_id }, { local: true }).catch((e) => ({ error: cleanError(e) })),
+      rpc("workspace.diff", { worktree_id: item.worktree_id }, { local: true }).catch((e) => ({ error: cleanError(e) })),
     ]);
+    const loadError = st?.error || df?.error || "";
     setBulkReview((prev) => prev ? {
       ...prev,
-      items: prev.items.map((x, i) => i === idx ? { ...x, loading: false, loaded: true, status: st, diff: df } : x),
+      items: prev.items.map((x, i) => i === idx ? { ...x, loading: false, loaded: true, loadError, status: st?.error ? null : st, diff: df?.error ? null : df } : x),
     } : null);
   }
 
@@ -1875,6 +1886,7 @@ export default function Agents() {
                       </div>
                       <p class="small dim" style={{ margin: 0 }}>{it().reason}</p>
                       <Show when={it().loading}><div class="xs dim" role="status">Loading git diff…</div></Show>
+                      <Show when={it().loadError}><div class="ws-alert" role="alert">Could not read the unsaved work: {it().loadError}. Check the folder before you delete it.</div></Show>
                       <Show when={!it().loading && it().diff?.stat?.trim()}>
                         <pre class="remove-diff-stat">{it().diff.stat.trim()}</pre>
                       </Show>
