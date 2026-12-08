@@ -97,7 +97,7 @@ export default function CheckoutHome(props) {
       <div class="home-stats" style={{ 'margin-bottom': 0 }}>
         <Stat label="Agents" value={(d().agents ?? []).length} sub={`${(d().agents ?? []).filter(a => a.state === 'running').length} working`} />
         <Stat label="Needs you" value={needsYouCount()} sub={needsYouCount() ? 'action needed' : 'all clear'} />
-        <Stat label="Worktrees" value={(d().worktrees ?? []).length} sub="isolated branches" />
+        <Stat label="Worktrees" value={(d().worktrees ?? []).length} sub="one per agent tree" />
       </div>
       <Show when={needsYouCount() > 0}>
         <section class="home-sec" aria-label="Needs you" style={{ 'margin-bottom': 0 }}>

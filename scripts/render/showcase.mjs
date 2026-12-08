@@ -87,6 +87,14 @@ for (const s of ["home", "skills", "terminals"]) {
 }
 { const page = await open("agents"); await openAgent(page); await shot(page, "agents"); await page.close(); }
 {
+  const page = await open("home", SHOWCASE, { "philium.activeRepo": "" });
+  const el = await page.waitForSelector(".running-panel", { timeout: 10000 });
+  await el.evaluate((n) => { n.scrollIntoView(); n.querySelector("details")?.setAttribute("open", ""); });
+  await sleep(200);
+  await el.screenshot({ path: path.join(out, "running.png") }); console.log("shot", "running");
+  await page.close();
+}
+{
   const page = await open("review");
   await shot(page, "review");
   await page.close();

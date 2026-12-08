@@ -12,7 +12,7 @@ const agent = (id, name, state, extra = {}) => ({
 const agents = [
   agent("a1", "lion", "running", { task_id: "t2", title: "Add rate limiting to checkout API" }),
   agent("a2", "otter", "running", { task_id: "t3", model: "chatgpt/gpt-6.1", title: "Migrate pricing page to server components" }),
-  agent("a3", "heron", "waiting", { task_id: "t6", parent_id: "a1", model: "chatgpt/gpt-6.1", route_reason: "Claude at 92%, used ChatGPT", title: "Write load tests for /api/checkout" }),
+  agent("a3", "heron", "waiting", { task_id: "t6", parent_id: "a1", checkout_of: "a1", branch: "agent/lion", model: "chatgpt/gpt-6.1", route_reason: "Claude at 92%, used ChatGPT", title: "Write load tests for /api/checkout" }),
   agent("a4", "wren", "idle", { repo_id: "r2", title: "Triage flaky e2e suite" }),
   agent("a5", "ibis", "running", { repo_id: "r3", model: "local/qwen3-coder", title: "Generate OpenAPI client" }),
   agent("a6", "crane", "done", { title: "Dark mode tokens" }),
@@ -114,7 +114,6 @@ const wt = (id, agent_id, name, st) => ({ id, repo_id: "r1", agent_id, branch: `
 const worktrees = [
   wt("w1", "a1", "lion", { unsaved: true, dirty_files: ["src/api/checkout/route.ts", "src/lib/rate-limit.ts"], ahead: 3, behind: 0, unpushed_commits: 3, unmerged_commits: 3 }),
   wt("w2", "a2", "otter", { unsaved: true, dirty_files: ["app/pricing/page.tsx"], ahead: 1, behind: 0, unpushed_commits: 1, unmerged_commits: 1 }),
-  wt("w3", "a3", "heron", { unsaved: false, dirty_files: [], ahead: 0, behind: 0, unpushed_commits: 0, unmerged_commits: 0 }),
 ];
 const terms = [
   { id: "term0", title: "lion: pnpm test --watch", agent_id: "a1", agent: "lion", state: "running", cmd: "pnpm test --watch", cwd: `${HOME}/worktrees/lion`, created_at: now - 20 * min, workspace_id: "r1" },
@@ -165,8 +164,18 @@ export const SHOWCASE = {
   "agents.list": agents,
   "agents.get": agents[0],
   "agents.names": ["badger", "newt", "kite", "lynx"],
+  "agents.running": [
+    { root: "a1", name: "lion", size: 2, tokens: 1840200, cap: 5000000, agents: [{ id: "a1", name: "lion", state: "running" }, { id: "a3", name: "heron", state: "waiting" }] },
+    { root: "a2", name: "otter", size: 1, tokens: 612300, cap: 5000000, agents: [{ id: "a2", name: "otter", state: "running" }] },
+    { root: "a5", name: "ibis", size: 1, tokens: 98400, cap: 5000000, agents: [{ id: "a5", name: "ibis", state: "running" }] },
+  ],
+  "supervisor.list": [
+    { id: 1, name: "activity", owner: "app", reason: "records gateway activity and shows it live", started: now - 60 * min },
+    { id: 2, name: "review-watcher", owner: "pr_review", reason: "checks watched pull requests every 2 minutes", started: now - 60 * min },
+    { id: 3, name: "reaper", owner: "reaper", reason: "stops processes left by agents that are gone", started: now - 60 * min },
+  ],
   "agents.events": baseEvents,
-  "agents.diff": { patch: diffText, groups: diffText.split(/(?=^diff --git )/m).map((patch, i) => ({ agents: [i ? "otter" : "lion"], files: [patch.match(/ b\/(\S+)/)[1]], patch })), stat: " src/api/checkout/route.ts | 14 +++++++++++++-\n src/lib/rate-limit.ts      | 14 ++++++++++++++\n 2 files changed, 27 insertions(+), 1 deletion(-)" },
+  "agents.diff": { patch: diffText, groups: diffText.split(/(?=^diff --git )/m).map((patch, i) => ({ agents: [i ? "heron" : "lion"], files: [patch.match(/ b\/(\S+)/)[1]], patch })), stat: " src/api/checkout/route.ts | 14 +++++++++++++-\n src/lib/rate-limit.ts      | 14 ++++++++++++++\n 2 files changed, 27 insertions(+), 1 deletion(-)" },
   "agents.shell": "term0",
   "agents.get_effort": "high",
   "terminals.list": terms,

@@ -4,6 +4,7 @@
 
 - Use the visible Philium browser tab for UI walkthroughs and PR screenshots. Prefer a local preview with sample data so the user can follow along without exposing account details.
 - For a fixture preview, run `npm run build -- --mode fixture`, then `node scripts/render/render.mjs --serve --port="$PHILIUM_PORT_BASE"`. Open the printed URL in the Philium browser and use its screenshot tool. Stop the server when finished.
+- README screenshots (review, agents, Changes, Running panel and more) come from `node scripts/render/showcase.mjs docs/assets/screenshots` after `npx vite build`. Fixtures live in `scripts/render/showcase-fixtures.js`. Add `?set=failing` to a fixture preview URL to check that load errors show on screen.
 - Headless runs are useful for automated regression checks. Say when a run uses a separate headless browser, and never use one to bypass a browser permission denial.
 
 ## Engineering rules

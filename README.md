@@ -49,7 +49,7 @@ It is built with Tauri 2. The agent runtime is HAL, a separate project that Phil
     <td width="50%" valign="top">
       <img src="docs/assets/screenshots/diff.png" alt="Changes" width="100%"><br>
       <b>Changes</b><br>
-      See exactly what each agent changed, as a live diff.
+      One diff for the whole agent tree, labelled by the agent that made each change.
     </td>
   </tr>
   <tr>
@@ -70,7 +70,11 @@ It is built with Tauri 2. The agent runtime is HAL, a separate project that Phil
       <b>Skills</b><br>
       Extra tools and MCP servers your agents can use.
     </td>
-    <td width="50%" valign="top"></td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/running.png" alt="Running" width="100%"><br>
+      <b>Running</b><br>
+      Every agent tree with its spend against its budget, one Stop per tree, and every background job.
+    </td>
   </tr>
 </table>
 
