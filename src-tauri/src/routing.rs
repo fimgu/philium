@@ -130,6 +130,10 @@ impl Job {
             Job::Code => None,
         }
     }
+    /// Jobs that only read: they share their lead's checkout instead of getting a worktree.
+    pub fn read_only(self) -> bool {
+        matches!(self, Job::Explore | Job::Verify | Job::Escalate)
+    }
     /// The job an agent was spawned for (recorded by `agent_spawn`).
     pub fn of_agent(ctx: &Ctx, id: &str) -> Option<Job> {
         Job::parse(&ctx.db.kv_get(&format!("agent.job.{id}"))?).ok()

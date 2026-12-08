@@ -399,7 +399,7 @@ fn project_docs_prompt(repo_path: &Path) -> Option<String> {
 }
 
 /// Per-agent identity tail placed after the shared repo cache prefix.
-fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktree: Option<&Path>) -> String {
+fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktree: Option<&Path>, shared: bool) -> String {
     let mut s = format!("## You\n- Your agent name is \"{name}\" (role: `{role}`).\n");
     s.push_str("- Use `agent_spawn` when delegating work the person should be able to follow in the Agents sidebar. Create separate Board tasks for changes that can be reviewed independently.\n");
     if let Some(p) = parent_name {
@@ -424,8 +424,14 @@ fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktr
         }
         _ => {}
     }
-    if let Some(w) = worktree {
-        s.push_str(&format!("- Your git worktree is {} on your own branch. Stay inside it.\n", w.display()));
+    match worktree {
+        Some(w) if shared => s.push_str(&format!(
+            "- You work read-only in your lead's checkout {}, shared with other helpers. Never edit files, switch branches, check out, reset, stash or commit there. \
+             To look at another revision use `git show <rev>:<path>` or `git diff`; to run another revision, `git worktree add --detach $TMPDIR/rev <rev>` and remove it when done.\n",
+            w.display()
+        )),
+        Some(w) => s.push_str(&format!("- Your git worktree is {} on your own branch. Stay inside it.\n", w.display())),
+        None => {}
     }
     s
 }
@@ -443,6 +449,8 @@ pub struct SpawnReq {
     pub base: Option<String>,
     /// Why helper routing picked this model. None: not routed.
     pub route_reason: Option<String>,
+    /// A read-only helper: work in the parent's checkout (no worktree of its own, no edits).
+    pub share_checkout: bool,
 }
 
 /// Create the agent row and start provisioning in the background.
@@ -488,11 +496,16 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     if base.is_some() && req.repo_id.is_none() {
         return Err("A starting point needs a checkout".into());
     }
+    // The checkout's owner: the parent, or whoever the parent itself shares with.
+    let checkout_of = match req.parent_id.as_deref().filter(|_| req.share_checkout && !strict && req.repo_id.is_some()) {
+        Some(p) => Some(get_row(ctx, p).and_then(|r| r["checkout_of"].as_str().map(str::to_string)).unwrap_or_else(|| p.to_string())),
+        None => None,
+    };
     let id = new_id();
     let t = now();
     ctx.db.exec(
-        "INSERT INTO agents(id,name,role,model_ref,state,parent_id,repo_id,strict,port_base,created_at,last_active_at,base_ref,route_reason)
-         VALUES(?1,?2,?3,?4,'provisioning',?5,?6,?7,?8,?9,?9,?10,?11)",
+        "INSERT INTO agents(id,name,role,model_ref,state,parent_id,repo_id,strict,port_base,created_at,last_active_at,base_ref,route_reason,checkout_of)
+         VALUES(?1,?2,?3,?4,'provisioning',?5,?6,?7,?8,?9,?9,?10,?11,?12)",
         rusqlite::params![
             id,
             name,
@@ -504,7 +517,8 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
             port_base(ctx),
             t,
             base,
-            req.route_reason
+            req.route_reason,
+            checkout_of
         ],
     )?;
     if let Some(w) = worktree_id {
@@ -576,9 +590,12 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         crate::reaper::register(ctx, Some(id), "scratch_dir", &dir.to_string_lossy(), json!({ "agent": name }));
     }
 
-    // Worktree.
+    // Worktree: a read-only helper works in its owner's checkout and never gets its own.
     let mut worktree: Option<PathBuf> = None;
-    if let Some(repo) = row["repo_id"].as_str() {
+    let shared = row["checkout_of"].as_str().filter(|_| !strict);
+    if let Some(owner) = shared {
+        worktree = Some(crate::workspace::agent_worktree(ctx, owner).map_err(|e| format!("The checkout this helper shares is not available: {e}"))?);
+    } else if let Some(repo) = row["repo_id"].as_str() {
         let existing = ctx
             .db
             .query("SELECT path FROM worktrees WHERE agent_id=?1 AND state='active' LIMIT 1", [id])?;
@@ -616,6 +633,14 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     let mut config = setup.config;
     config["server"]["workspace"] = json!(cwd);
     config["permissions"] = permission_rules(strict, &[&tmp, &scratch]);
+    if let (Some(rules), Some(w)) = (config["permissions"].as_array_mut(), worktree.as_ref().filter(|_| shared.is_some())) {
+        // Shared checkout: reading only. Last match wins, so these follow the broad edit allows.
+        rules.push(json!({"action": "edit", "resource": "**", "effect": "deny"}));
+        rules.push(json!({"action": "edit", "resource": format!("{}/**", w.display()), "effect": "deny"}));
+        for d in [&tmp, &scratch] {
+            rules.push(json!({"action": "edit", "resource": format!("{}/**", d.display()), "effect": "allow"}));
+        }
+    }
     config["limits"] = json!({ "workspace": { "allow_outside": false } });
     let role = row["role"].as_str().unwrap_or("worker").to_string();
     let parent_name = row["parent_id"]
@@ -642,7 +667,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         extra.push_str(&docs);
     }
     extra.push_str("\n<!-- PHILIUM_CACHE_BREAK -->\n");
-    extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref()));
+    extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref(), shared.is_some()));
     if crate::playbooks::grill_me_enabled(ctx, id, row["repo_id"].as_str()) {
         extra.push_str("\n## Grill-me mode (enabled)\n");
         extra.push_str(crate::playbooks::GRILL_ME);
@@ -2079,6 +2104,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 strict: args["strict"].as_bool().unwrap_or(false),
                 base: ctx::arg_opt_str(&args, "base").filter(|s| !s.is_empty()),
                 route_reason: None,
+                share_checkout: false,
             },
         ),
         "send" => send_with_images(ctx, &id()?, &ctx::arg_str(&args, "text")?, args.get("images").cloned().unwrap_or(json!([]))).await,
@@ -2879,7 +2905,7 @@ mod tests {
         // No providers configured: resolve fails, nothing is created.
         assert!(spawn(&ctx, SpawnReq {
             name: Some("lion".into()), role: None, model: Some("nope/x".into()), repo_id: None,
-            brief: None, parent_id: None, strict: false, base: None, route_reason: None
+            brief: None, parent_id: None, strict: false, base: None, route_reason: None, share_checkout: false
         })
         .is_err());
         assert!(ctx.db.query("SELECT * FROM agents", []).unwrap().is_empty());
@@ -2932,6 +2958,25 @@ mod tests {
             [],
         ).unwrap();
         ctx
+    }
+
+    #[tokio::test]
+    async fn read_only_helpers_share_the_owner_checkout() {
+        let ctx = routing_fixture();
+        let req = |parent: &str, share: bool| SpawnReq {
+            name: None, role: None, model: Some("a/m1".into()), repo_id: Some("r".into()), brief: None,
+            parent_id: Some(parent.into()), strict: false, base: None, route_reason: None, share_checkout: share,
+        };
+        let h = spawn(&ctx, req("lead", true)).unwrap();
+        let h = get_row(&ctx, h["id"].as_str().unwrap()).unwrap();
+        assert_eq!(h["checkout_of"], "lead");
+        // A helper of a sharing helper reads the same owner's checkout, not its parent's (none).
+        let g = spawn(&ctx, req(h["id"].as_str().unwrap(), true)).unwrap();
+        assert_eq!(get_row(&ctx, g["id"].as_str().unwrap()).unwrap()["checkout_of"], "lead");
+        let w = spawn(&ctx, req("lead", false)).unwrap();
+        assert!(get_row(&ctx, w["id"].as_str().unwrap()).unwrap()["checkout_of"].is_null(), "code/test helpers get their own worktree");
+        let tail = agent_identity_tail("h", "worker", Some("lead"), Some(Path::new("/w")), true);
+        assert!(tail.contains("read-only") && tail.contains("Never edit"));
     }
 
     fn set_routing(ctx: &Ctx, allowed: &[&str]) {

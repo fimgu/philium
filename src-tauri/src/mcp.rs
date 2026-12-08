@@ -328,6 +328,8 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                     strict,
                     base: None,
                     route_reason: route_reason.clone(),
+                    // Reading, judging and escalating need no checkout of their own.
+                    share_checkout: job.read_only(),
                 },
             )?;
             if let Some(id) = r["id"].as_str() {
