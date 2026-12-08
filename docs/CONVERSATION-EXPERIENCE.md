@@ -22,7 +22,7 @@ Source inspection: Jcode `09114e218`, HAL `efe1358`, Philium baseline `011a389`.
 | Readable/copyable output | Plain assistant text | Markdown and copy actions implemented in source |
 | Tool activity | Expandable raw output and observed timers | Semantic summaries, result navigation, full-output access |
 | Follow-ups | Stop exists, sending while busy is disabled | Explicit per-session queue, then deliberate steering support |
-| Plans | Board exists, no inline plan renderer | Link live plan progress into conversation |
+| Plans | No inline plan renderer | Link live plan progress into conversation |
 | Usage | Aggregate Stats, model usage recorded | Purpose-separated per-turn usage, no invented cost/context numbers |
 | Recovery | Agent history retry exists, limited turn visibility | Visible provider retry and reconnect/error handling |
 | History | Chat list and agent history pagination | Search and bookmark navigation |

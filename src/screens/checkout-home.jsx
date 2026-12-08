@@ -10,7 +10,6 @@ import { useStore } from '../lib/store.js';
 import { repoLabels } from '../lib/repo-labels.js';
 import { useVisibleEvent } from '../lib/visibility.js';
 
-const TASK_STATUS = { open: 'Open', claimed: 'In progress', in_review: 'In review', done: 'Done', cancelled: 'Cancelled' };
 const AGENT_STATE = { provisioning: ['busy', 'Starting'], running: ['busy', 'Working'], waiting: ['warn', 'Needs you'], idle: ['live', 'Idle'], stopped: ['', 'Stopped'], failed: ['bad', 'Failed'], done: ['', 'Done'] };
 
 function Records(props) {

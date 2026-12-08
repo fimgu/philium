@@ -66,7 +66,7 @@ flowchart LR
     V2[Repos]
     V3[Terminals]
     V4[Browser]
-    V5[Activity and Stats]
+    V5[Activity]
     V6[Providers]
   end
 
@@ -120,7 +120,7 @@ Key choice: **Philium offers its services to agents as MCP tools**, served by th
 | Browser Manager | One webview, created on first use. Agents take a lease to drive it. The user can take over. |
 | Gateway and Guard | Exists today. Gains per-agent attribution, budgets and rate limits. |
 | Provider Registry | Provider types, credentials (keychain), live model discovery and caching. |
-| Stats Store | Aggregated counters in SQLite. Raw events kept for 30 days. |
+| Stats Store | Per-request usage rows in SQLite, kept 30 days. Read by review budgets. |
 
 ## 4. Domain model
 
@@ -593,7 +593,7 @@ Tools inside the sandbox get `HTTPS_PROXY` pointing at the egress proxy. A tool 
 | UI | SolidJS, virtualized lists, events batched at 10 Hz. Agents not on screen get no DOM. |
 | Terminals | Ring buffer in Rust (2 MB each, spilled to disk). Drawn only when open. |
 | Browser | One webview, created on first use. |
-| Stats | Counters aggregated in Rust, written to SQLite every few seconds. |
+| Stats | One row per finished request, written by the gateway. |
 | Concurrency | No cap (N6). Rate-limit pacing in the gateway. Headroom meters for CPU, memory, disk and provider limits. |
 
 ## 11. Storage layout
@@ -643,22 +643,18 @@ In Philium, scratch is **owned by an agent and dies with it**:
 | Screen | Content |
 |---|---|
 | Home | Running agents, alerts (approvals, guard hits, leaked resources) |
-| Agents | Agent tree with name, model, state, task, resources. Conversation and terminals per agent |
+| Agents | Agent tree with name, model, state, spend, resources. Conversation and terminals per agent |
 | Repos | Repos, worktrees, branches, owners, open PRs and their playbook progress |
 | Terminals | Grid or tabs of live terminals |
 | Browser | Shared browser and the current lease holder |
+| Review | Pull request reviews: start, watch, decide, post |
 | Activity | Every model request (exists today) |
-| Stats | Usage, cost, TPS, efficiency by provider, model, agent, repo, day |
 | Providers | Provider cards, sign-in or key, live model list |
 | Settings | Teardown toggle, security level, paths, playbooks |
 
 Command palette (Cmd K) on every screen.
 
 **Saved agent conversations.** Viewing an agent reads its current session's persisted history without starting HAL, opening a shell, or resuming the agent. A never-started agent may have no history. Missing, unreadable or corrupt recorded history produces an error and retry control inside that conversation, not a global application loading warning. Already loaded messages and drafts remain on a failed reload. Large histories use bounded pages with an explicit Load more history control. Fetches and live events are merged by sequence, and switching agents discards stale responses. Permission requests shown while the agent is stopped are historical/read-only; Resume remains an explicit user action.
-
-### 12.1 Improve Philium from inside Philium
-
-Removed (issue #5).
 
 ## 13. Phases
 
@@ -668,8 +664,7 @@ Removed (issue #5).
 | 2 | Terminal Manager and MCP shell (F9) |
 | 3 | Workspace Manager, repo view, ledger and reaper (F7, F8, F11, F12) |
 | 4 | Named agents, mail, PR landing and playbooks (F4 to F6, 6.3) |
-| 5 | Browser (F10), code graph (F14), strict mode |
-| 6 | Improve Philium from inside Philium (12.1) |
+| 5 | Browser (F10), strict mode |
 
 ## 14. Decisions
 

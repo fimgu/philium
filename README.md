@@ -21,7 +21,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Philium is a desktop workspace for running coding agents on your own machine. You add your repositories, connect a model provider, and start agents that work in those repos. Philium shows every message, tool call and model request, asks before tools run (unless you tell it not to), and keeps an eye on secrets leaving your machine.
+Philium is a desktop workspace for running coding agents on your own machine. It does three things: it reviews pull requests cheaply, it runs an orchestrator agent with helpers that share one workspace, and it gives those agents a real browser and a shared shell. Philium shows every message, tool call and model request, asks before tools run (unless you tell it not to), and keeps an eye on secrets leaving your machine.
 
 <p align="center"><img src="docs/assets/screenshots/agents.png" alt="Philium agents view" width="100%"></p>
 
@@ -33,34 +33,35 @@ It is built with Tauri 2. The agent runtime is HAL, a separate project that Phil
 
 - **You can see everything.** Every message, tool call and model request is visible, so nothing happens out of view.
 - **You stay in control.** Tools ask before they run unless you choose otherwise.
-- **Your machine, your data.** Agents run locally, memory search uses local models, and outgoing secrets are watched.
-- **Many agents, one place.** Run several agents across several repositories and follow them from a single window.
+- **Your machine, your data.** Agents run locally and outgoing secrets are watched.
+- **Cheap, focused review.** PR reviews run on inexpensive models and keep token use low. Spend shows up in the review itself.
+- **One team, one workspace.** An orchestrator and its helpers work in the same checkout, browser and shell, so nothing gets copied around.
 
 ## Features
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/home.png" alt="Home" width="100%"><br>
-      <b>Home</b><br>
-      Get set up checklist and an overview of what your agents are doing.
+      <img src="docs/assets/screenshots/review.png" alt="Review" width="100%"><br>
+      <b>Review</b><br>
+      Review pull requests with cheap models, then approve or request changes through the GitHub CLI.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/board.png" alt="Board" width="100%"><br>
-      <b>Board</b><br>
-      Track agent work across repositories in one view.
+      <img src="docs/assets/screenshots/diff.png" alt="Changes" width="100%"><br>
+      <b>Changes</b><br>
+      See exactly what each agent changed, as a live diff.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/review.png" alt="Review" width="100%"><br>
-      <b>Review</b><br>
-      Read diffs and review or publish pull requests with the GitHub CLI.
+      <img src="docs/assets/screenshots/home.png" alt="Home" width="100%"><br>
+      <b>Home</b><br>
+      A get-set-up checklist and an overview of what your agents are doing.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/memory.png" alt="Memory" width="100%"><br>
-      <b>Memory</b><br>
-      Local memory with on-device search models.
+      <img src="docs/assets/screenshots/terminals.png" alt="Terminals" width="100%"><br>
+      <b>Terminals</b><br>
+      Shared shells next to your agents. You and they see the same session.
     </td>
   </tr>
   <tr>
@@ -69,23 +70,7 @@ It is built with Tauri 2. The agent runtime is HAL, a separate project that Phil
       <b>Skills</b><br>
       Extra tools and MCP servers your agents can use.
     </td>
-    <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/stats.png" alt="Stats" width="100%"><br>
-      <b>Stats</b><br>
-      Usage and model request statistics.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/terminals.png" alt="Terminals" width="100%"><br>
-      <b>Terminals</b><br>
-      Built-in terminals next to your agents.
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/assets/screenshots/improve.png" alt="Improve" width="100%"><br>
-      <b>Improve</b><br>
-      Suggestions for improving how your agents work.
-    </td>
+    <td width="50%" valign="top"></td>
   </tr>
 </table>
 
@@ -100,7 +85,7 @@ A general comparison with running one command-line agent in one terminal. It is 
 | Visibility of tool calls and model requests | Scrollback text | Structured timeline |
 | Approval before tools run | Varies | Yes, by default |
 | Secret leak watching | Varies | Built in |
-| Local memory search | Varies | Built in, on-device models |
+| Pull request review | Manual | Built in, on cheap models |
 | Setup | One binary | Desktop app plus the HAL runtime |
 | Works from a plain SSH session | Yes | No, needs a desktop |
 
@@ -146,7 +131,7 @@ The HAL agent runtime is required. Philium does not build or run agents without 
 Optional, for some features:
 
 - The GitHub CLI (`gh`), for reviewing and publishing pull requests
-- Docker or another container runtime, for sandboxes
+- Docker or another container runtime, only if your projects use containers
 
 ## Build
 
@@ -183,12 +168,10 @@ Required:
 
 1. **Sign in to a provider.** Open Providers and connect at least one model provider.
 2. **Add a repository.** Open Repos and point Philium at a project you work on.
-3. **Download local memory models.** Open Memory and start the download. These small models run on your machine so memory search works without sending your notes anywhere.
-4. **Sign in to the GitHub CLI.** Install `gh` and run `gh auth login` in a terminal.
+3. **Sign in to the GitHub CLI.** Install `gh` and run `gh auth login` in a terminal.
 
 Optional:
 
-- **Docker**, only needed for sandboxes.
 - **Notifications**, to hear when an agent finishes or needs you.
 - **Skills and MCP servers**, extra tools your agents can use.
 
@@ -213,7 +196,7 @@ To start fresh:
 2. Delete the app data folder listed above for your platform.
 3. Open Philium again. The Get set up card returns.
 
-This removes Philium's settings, history, memory and stored secrets. It does not touch your repositories, any `.philium/` folders in them, or `~/.hal`. Remove those yourself if you want a completely clean slate.
+This removes Philium's settings, history and stored secrets. It does not touch your repositories, any `.philium/` folders in them, or `~/.hal`. Remove those yourself if you want a completely clean slate.
 
 ## Roadmap
 

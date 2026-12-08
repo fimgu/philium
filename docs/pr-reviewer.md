@@ -16,10 +16,9 @@ What Philium may post and how deep it reviews are set per repo by `.philium/revi
 | `src-tauri/src/pr_github.rs` | github |
 | `src-tauri/src/pr_review.rs` (+ wiring in `mcp.rs`, `main.rs` dispatch/init/loop, `attention.rs`) | core |
 | `src/screens/pr-review.jsx`, `src/lib/pr-review.js` (+ tests), hook into `src/screens/review.jsx`, `src/screens/checkout-home.jsx` | ui |
-| `src-tauri/src/release_intake.rs::gh_as` | done (coordinator) |
 
 Do not edit files owned by another lane. Ask the coordinator if a contract must change.
-Do not touch unrelated modified files (`dream*.rs`, `local_models.rs`, `agents.rs`, `selfdev.rs`, `improve.jsx`): another agent owns them.
+Do not touch unrelated modified files: another agent owns them.
 Never add Co-authored-by or agent attribution in commits.
 
 ## GitHub layer (`pr_github.rs`)

@@ -1,6 +1,6 @@
 # Review as a first-class Philium workflow
 
-Proposal, 2026-11-18. Baseline inspected: `018b09e`. No changes to runtime, review gate or disclosure policy are implied by this document. See `DAILY-DRIVER-REVIEW.md` for the host constraints and remote-runner pilot.
+Proposal, 2026-11-18. Baseline inspected: `018b09e`. No changes to runtime, review gate or disclosure policy are implied by this document.
 
 ## Start from the review you already do
 
@@ -70,8 +70,8 @@ Think of four different questions: **Who may do what? What procedure should they
 | Mechanism | What the source does | What not to assume |
 |---|---|---|
 | Instructions | The local HAL source (`src/agent/prompts.rs`, `src/config.rs`) reads configured files directly under the workspace. Defaults are `AGENTS.md`, then `HAL.md`, with a shared 32 KiB content cap. Philium adds shared instructions, editable `agent_rules`, eligible standing memories, a repo map when available, and the agent identity (`agents.rs`). | Not recursive subtree discovery. Do not assume `CLAUDE.md` or the user's current Jcode overlay is automatically honored. The installed HAL binary's behavior still needs a fixture check. Order in a prompt is not an authorization boundary. |
-| Skills and playbooks | `library.rs` copies skills from configured local Jcode/Claude sources on initial import, with explicit re-import available. Skills are a desk-wide named library. `board.rs` resolves a job's `.philium/playbooks/<job>.md` before the user override and then the bundled default. | A skill describes how to do something. A playbook says which steps a job expects. Neither is permission to run a command, disclose code or approve a release. Imported skill bodies and attachments are data too. |
-| Memory and history | Local SQLite stores active facts, preferences and corrections with scopes. Non-Strict agents can get global standing preferences/corrections in the initial prompt and request memories or session excerpts. Strict agents do not receive those standing memories or memory/history tools. Keyword memory lookup now filters global plus the requested project before ranking (`5d08a49`). | Memory is a curated claim, not a transcript or proof. Agent memory writes currently default to global unless project scope is requested, and a missing project can yield global. Session lookup can search across repos by default and uses path heuristics. Strict mode alone is not a per-repo disclosure policy: standing rules and a repo map can still enter prompts. |
+| Skills and playbooks | `skills.rs` scans SKILL.md files on disk and `library.rs` mirrors them into a desk-wide table that agents read through `skill_list`/`skill_get`. `playbooks.rs` resolves a job's `.philium/playbooks/<job>.md` before the user override and then the bundled default. | A skill describes how to do something. A playbook says which steps a job expects. Neither is permission. |
+| Memory and history | Memory, dreaming and the library were removed (issue #5). Agents keep repo notes and session history only. | History is a transcript, not proof. |
 | Code index and graph | Removed (issue #5). Agents use `rg`, `git grep` and `git diff` through `shell_run`. `inspect.rs` keeps bounded file listing, source reads and Delta rendering for 0mentions and the Changes view. | Name-based search results are leads, not proof of runtime dependencies. |
 
 ### Proposed contract: one task, one explicit context boundary
