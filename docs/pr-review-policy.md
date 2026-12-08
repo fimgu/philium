@@ -10,7 +10,7 @@ Extends [pr-reviewer.md](pr-reviewer.md). Inspired by Claude Ship's approval pol
 version: 1
 mode: observe            # observe | comment | enforce   (default observe)
 level: standard          # quick | standard | deep       (default standard)
-budget_tokens: 2000000   # optional per-review cap; omitted = no cap
+budget_tokens: 2000000   # per-review cap over the agent tree; omitted = 10M default
 rules:                   # first match per changed file; strictest wins across files
   - purpose: "Gateway and auth need a person"
     paths: ["src-tauri/src/gateway/**", "src-tauri/src/pins.rs"]
@@ -31,7 +31,7 @@ rules:                   # first match per changed file; strictest wins across f
 
 `pr_policy::resolve(yaml: Option<&str>, changed: &[String]) -> Effective` (pure, unit tested):
 ```json
-{"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,
+{"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":10000000,
  "matched":[{"purpose":"","paths":["..."],"files":3}],"source":"base:<sha>|default|invalid","error":null}
 ```
 Stored on `pr_reviews` as new columns `policy TEXT` (the JSON) and `mode TEXT`, `level TEXT`, plus `tokens_used INT DEFAULT 0`, `would_post TEXT`. Add via the existing migration style in `init`.

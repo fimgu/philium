@@ -5,6 +5,12 @@ use serde_json::{json, Value};
 
 pub const PATH: &str = ".philium/review-policy.yml";
 
+/// Token cap for a review whose policy file sets none, counted over the whole agent tree.
+/// Past reviews used a median of about 19M tokens, most of it cached input, and the worst
+/// ran to 95M. 10M stops a runaway review early while a normal one finishes. A repository
+/// can raise or lower it with `budget_tokens` in its policy file.
+pub const DEFAULT_BUDGET_TOKENS: u64 = 10_000_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -88,7 +94,7 @@ fn parse(text: &str) -> Result<(File, String, String), String> {
 
 /// Effective policy for `changed` files. `yaml` None = no file; `source` is e.g. `base:<sha>`.
 pub fn resolve(yaml: Option<&str>, changed: &[String], source: &str) -> Value {
-    let default = |src: &str, err: Option<String>| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":src,"error":err});
+    let default = |src: &str, err: Option<String>| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":DEFAULT_BUDGET_TOKENS,"matched":[],"source":src,"error":err});
     let Some(text) = yaml else { return default("default", None) };
     let (f, mode, top_level) = match parse(text) {
         Ok(p) => p,
@@ -115,7 +121,7 @@ pub fn resolve(yaml: Option<&str>, changed: &[String], source: &str) -> Value {
     json!({
         "mode": mode, "level": (["quick","standard","deep"][level as usize]),
         "philium": if comments {"comments"} else {"approves"}, "humans": humans,
-        "budget_tokens": f.budget_tokens, "matched": matched, "source": source, "error": null,
+        "budget_tokens": f.budget_tokens.unwrap_or(DEFAULT_BUDGET_TOKENS), "matched": matched, "source": source, "error": null,
     })
 }
 
@@ -180,7 +186,7 @@ rules:
         assert_eq!(e["level"], "standard");
         assert_eq!(e["philium"], "approves");
         assert_eq!(e["humans"], 0);
-        assert!(e["budget_tokens"].is_null());
+        assert_eq!(e["budget_tokens"], DEFAULT_BUDGET_TOKENS, "no file still caps spend");
         assert_eq!(e["source"], "default");
     }
 
