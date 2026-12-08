@@ -335,38 +335,3 @@ pub(crate) fn reviewed(scope: &Value, refs: &Value, receipt: &Value) -> bool {
 #[path = "release_verify_test.rs"]
 mod tests;
 
-pub async fn cli() -> Result<Value, String> {
-    let argv: Vec<_> = std::env::args().skip(1).collect();
-    let verify = argv.first().is_some_and(|s| s == "--review-url");
-    if (verify && argv.len() != 3) || (!verify && !(3..=4).contains(&argv.len())) {
-        return Err("Usage: --review-url CHECKOUT PR_URL | --pin-review-driver CHECKOUT DRIVER [OBSERVER_PORT]".into());
-    }
-    let dir = PathBuf::from(std::env::var_os("PHILIUM_DATA_DIR").ok_or("Missing Pilot profile")?);
-    crate::secrets::init(&dir);
-    let ctx = Ctx::new(
-        Db::open(&dir.join("philium.db"))?,
-        dir,
-        crate::philium_root(),
-        Gateway::new(hal::random_token(), None),
-        String::new(),
-    );
-    workspace::init(&ctx)?;
-    let register = |p: &str| workspace::call(&ctx, "repo_add", json!({"path":p}));
-    let product = register(&argv[1]).await?;
-    let repo = product["id"].as_str().ok_or("Missing checkout")?;
-    if verify {
-        return run(&ctx, repo, &argv[2]).await;
-    }
-    let driver = register(&argv[2]).await?;
-    let port = argv
-        .get(3)
-        .map(|p| p.parse::<u16>())
-        .transpose()
-        .map_err(|_| "Invalid port")?;
-    release_intake::call(
-        &ctx,
-        "sql_enroll",
-        json!({"repo_id":repo,"driver":driver["id"],"stage_port":port}),
-    )
-    .await
-}

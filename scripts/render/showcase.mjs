@@ -39,7 +39,6 @@ const stub = (fixtures) => {
       if (cmd === "drafts_load") return { text: "", images: [] };
       if (cmd === "rpc") {
         const m = a.method;
-        if (m === "selfdev.get") return structuredClone(fixtures[`selfdev.get:${a.args.id}`]);
         if (m === "agents.get") return structuredClone(fixtures["agents.list"].find((x) => x.id === a.args?.id) ?? fixtures["agents.get"]);
         if (m === "agents.events") return structuredClone(fixtures["agents.events"].filter((e) => e.seq > (a.args?.after ?? 0)));
         if (fixtures[m] !== undefined) return structuredClone(fixtures[m]);
@@ -95,13 +94,6 @@ for (const s of ["home", "board", "memory", "skills", "stats", "terminals"]) {
   const p2 = await open("agents"); await openAgent(p2);
   await clickText(p2, "button", "Changes"); await sleep(900);
   await shot(p2, "diff"); await p2.close();
-}
-{
-  const page = await open("home");
-  await page.evaluate(() => document.querySelector('[title="Improve Philium"]')?.click());
-  await sleep(900);
-  await shot(page, "improve");
-  await page.close();
 }
 // Demo frames: the lion conversation growing one step at a time.
 const cuts = [1, 3, 4, 6, 8, 10, 12, 13, 16, 17, 19, 22];

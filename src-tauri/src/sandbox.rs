@@ -140,11 +140,10 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"))
 }
 
-/// Every home whose private folders an agent must not see: the process HOME and, in the
-/// Pilot, the account home it was started from (with its /private/var style real path).
+/// Every home whose private folders an agent must not see (with its /private/var style real path).
 fn private_homes() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for root in std::iter::once(home()).chain(crate::pilot::real_home()) {
+    for root in std::iter::once(home()) {
         for v in variants(&root) {
             if !out.contains(&v) {
                 out.push(v);
@@ -230,18 +229,11 @@ pub fn profile(p: &Policy) -> String {
     s.push_str("(allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))\n");
     // Shared temp and the per-user temp/cache folders (xcrun, clang, kicad).
     s.push_str("(allow file-read* file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\"))\n");
-    // Private: never readable or writable. The Pilot points HOME at a private folder, so the
-    // account home it started from is listed too; otherwise its keys and logins stay readable.
+    // Private: never readable or writable.
     let homes = private_homes();
     for root in &homes {
         for d in PRIVATE {
             s.push_str(&format!("(deny file-read* file-write* (subpath \"{}\"))\n", esc(&root.join(d))));
-        }
-    }
-    // The Pilot's database, logs and other agents' sessions. Own work areas are re-allowed below.
-    if let Some(store) = crate::pilot::data_dir() {
-        for v in variants(&store) {
-            s.push_str(&format!("(deny file-read* file-write* (subpath \"{}\"))\n", esc(&v)));
         }
     }
     s.push_str("(deny file-read* file-write* (subpath \"/Library/Keychains\"))\n(deny file-read* file-write* (subpath \"/private/var/db/dslocal\"))\n");

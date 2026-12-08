@@ -3,11 +3,9 @@
 //! arrives, while Philium is in the background. No notification permission is needed. Hidden
 //! check runs never touch the Dock.
 use crate::ctx::Ctx;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use tauri::Manager;
 
-/// Set for a hidden check run: the Dock belongs to the person's own Philium.
-pub static HIDDEN: AtomicBool = AtomicBool::new(false);
 static SHOWN: AtomicI64 = AtomicI64::new(0);
 
 /// How many agents need the person now.
@@ -21,9 +19,6 @@ pub fn needing_you(ctx: &Ctx) -> i64 {
 
 /// Bring the badge up to date; bounce once when more agents need the person than before.
 pub fn refresh(ctx: &Ctx) {
-    if HIDDEN.load(Ordering::Relaxed) {
-        return;
-    }
     let n = needing_you(ctx);
     let before = SHOWN.swap(n, Ordering::Relaxed);
     if n == before {
@@ -38,9 +33,6 @@ pub fn refresh(ctx: &Ctx) {
 
 /// Something the person asked for is ready, such as a review report.
 pub fn announce(ctx: &Ctx) {
-    if HIDDEN.load(Ordering::Relaxed) {
-        return;
-    }
     if let Some(w) = ctx.handle().and_then(|h| h.get_webview_window("main")) {
         bounce(&w);
     }

@@ -81,9 +81,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             let Some(ctx) = weak.upgrade() else { break };
-            if !crate::attention::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
-                close_finished_prs(&ctx).await;
-            }
+            close_finished_prs(&ctx).await;
         }
     });
     Ok(())

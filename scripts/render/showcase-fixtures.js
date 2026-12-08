@@ -294,11 +294,6 @@ export const SHOWCASE = {
     ],
   },
   "checks.list": [], "checks.remembered": null,
-  "selfdev.source": `${HOME}/repos/philium`,
-  "selfdev.list": [{ id: "sd1" }, { id: "sd2" }, { id: "sd3" }],
-  "selfdev.get:sd1": { id: "sd1", request: "Show token cost next to each agent in the sidebar", state: "building", agent_exists: true, agent_id: "a5", agent_name: "ibis", agent_state: "running", files: ["src/main.jsx", "src/lib/store.js"], created_at: now - 6 * min },
-  "selfdev.get:sd2": { id: "sd2", request: "Add keyboard shortcut to jump between agents", state: "preview", preview: "active", tests: "passed", build: "passed", files: ["src/lib/keys.js", "src/screens/agents.jsx", "src/styles/agents.css"], agent_name: "crane", agent_state: "done", created_at: now - 50 * min },
-  "selfdev.get:sd3": { id: "sd3", request: "Group board columns by repository", state: "accepted", tests: "passed", build: "passed", files: ["src/screens/board.jsx"], created_at: now - 26 * hr },
   "hal GET /sessions": [],
 };
 export const SHOWCASE_EVENTS = baseEvents;

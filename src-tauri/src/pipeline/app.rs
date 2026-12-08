@@ -40,7 +40,7 @@ fn runs() -> &'static Mutex<HashMap<String, RunState>> {
 
 /// The account's own home: hidden from checks, and where Docker keeps its settings.
 fn account_home() -> PathBuf {
-    crate::pilot::real_home().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("/var/empty"))
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"))
 }
 
 /// Under the home folder so Docker (Colima shares home) can mount run folders.

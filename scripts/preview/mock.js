@@ -24,7 +24,7 @@
       : ['No independent artifact record for this exact head.', 'No running-product checks are pinned, so nothing was observed on a deployment.', 'No recorded review for this exact head.'] };
   const data = {
     'workspace.repos_list': [{ id: 'r1', name: 'example-repo', path: '/Users/you/Developer/example-repo', remote_url: 'https://github.com/example-org/example-repo.git', default_branch: 'release/v1.1.x' }],
-    'app.settings_get': 'r1', 'app.status': { version: '0.1.0', pilot: true }, 'providers.list': [], 'providers.models': [], 'providers.default': null, 'agents.list': [],
+    'app.settings_get': 'r1', 'app.status': { version: '0.1.0' }, 'providers.list': [], 'providers.models': [], 'providers.default': null, 'agents.list': [],
     'release_intake.sql_profile': { driver: 'v1', driver_name: 'philium-verifier-example-repo', pin: '0ae9e53c71d2aa41', confirmed: now - 3600e3, observer_port: null, programs: [], checks: { pin: '0ae9e53c71d2aa41', cases: cases.map((c) => ({ id: c.id, kind: 'document', what: 'docs/github-app-manifest.json /default_permissions/contents', expect: 'read' })), live_cases: [], targets: [], programs: [], release_records: true } },
     'release_intake.origin_access': { token_saved: true }, 'release_intake.sql_drivers': [{ id: 'v1abcdef1234', name: 'philium-verifier-example-repo' }],
     'release_intake.history': [{ seq: 2, pr: 5542, observed: now - 130e3, base: B, head: H }, { seq: 1, pr: 5542, observed: now - 26 * 3600e3, base: B, head: '77aa88bb99cc00dd11ee22ff33445566778899aa' }],

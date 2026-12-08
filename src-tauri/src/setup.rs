@@ -30,9 +30,6 @@ async fn github() -> Value {
     };
     let mut c = tokio::process::Command::new(&exe);
     c.args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    if let Some(home) = crate::pilot::real_home() {
-        c.env("HOME", home);
-    }
     let ok = matches!(tokio::time::timeout(Duration::from_secs(6), c.status()).await, Ok(Ok(s)) if s.success());
     json!({"installed": true, "signed_in": ok, "path": exe})
 }

@@ -9,10 +9,6 @@ use std::path::{Path, PathBuf};
 
 /// Bundle identifier of the main app, e.g. `app.philium`.
 pub const ID: &str = env!("PHILIUM_APP_ID");
-/// Side-by-side Pilot build.
-pub const PILOT: &str = concat!(env!("PHILIUM_APP_ID"), ".pilot");
-/// Improve-Philium preview build.
-pub const PREVIEW: &str = concat!(env!("PHILIUM_APP_ID"), ".preview");
 /// App data dir relative to the macOS home.
 pub const MAC_DATA_REL: &str = concat!("Library/Application Support/", env!("PHILIUM_APP_ID"));
 
@@ -182,8 +178,6 @@ mod tests {
             v["identifier"].as_str().unwrap().to_string()
         };
         assert_eq!(conf("tauri.conf.json"), ID);
-        assert_eq!(conf("tauri.pilot.conf.json"), PILOT);
-        assert_eq!(PREVIEW, format!("{ID}.preview"));
         assert!(MAC_DATA_REL.ends_with(ID));
         assert_ne!(LEGACY_ID, ID);
     }

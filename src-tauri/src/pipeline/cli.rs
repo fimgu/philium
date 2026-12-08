@@ -96,7 +96,7 @@ pub fn repo_key(repo: &Path) -> String {
 }
 
 fn data(a: &Args) -> Result<Db, String> {
-    let dir = a.path("data").or_else(|| std::env::var_os("PHILIUM_DATA").map(PathBuf::from)).or_else(crate::pilot::data_dir).ok_or("--data names where the records go")?;
+    let dir = a.path("data").or_else(|| std::env::var_os("PHILIUM_DATA").map(PathBuf::from)).ok_or("--data names where the records go")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let db = Db::open(&dir.join("pipeline.db"))?;
     records::init(&db)?;

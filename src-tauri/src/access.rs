@@ -205,7 +205,7 @@ fn path_variants(p: &Path) -> Vec<PathBuf> {
 
 fn private_homes() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for root in std::iter::once(home_dir()).chain(crate::pilot::real_home()) {
+    for root in std::iter::once(home_dir()) {
         for v in path_variants(&root) {
             if !out.contains(&v) {
                 out.push(v);
@@ -234,10 +234,6 @@ pub fn is_blocked_root(path: &Path) -> Option<&'static str> {
     let secrets_variants: Vec<PathBuf> = crate::secrets::dir()
         .map(path_variants)
         .unwrap_or_default();
-    let pilot_variants: Vec<PathBuf> = crate::pilot::data_dir()
-        .as_deref()
-        .map(path_variants)
-        .unwrap_or_default();
 
     for p in &candidates {
         if p == Path::new("/") || (p.is_absolute() && p.parent().is_none()) {
@@ -251,11 +247,6 @@ pub fn is_blocked_root(path: &Path) -> Option<&'static str> {
         for sv in &secrets_variants {
             if p.starts_with(sv) || sv.starts_with(p) {
                 return Some("secret vault");
-            }
-        }
-        for pv in &pilot_variants {
-            if p.starts_with(pv) || pv.starts_with(p) {
-                return Some("pilot data");
             }
         }
         for sys in ["/Library/Keychains", "/private/var/db/dslocal"] {

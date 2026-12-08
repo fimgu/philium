@@ -710,7 +710,6 @@ for (const setName of sets) {
           await page.evaluate(()=>window.__failOverview=false); await clickText(page,'button','Refresh'); await page.waitForSelector('.checkout-home');
           await shot(page,'selected-checkout'); await page.select(picker,'');
         }
-        if (await clickText(page, "button", "Improve Philium")) { await sleep(400); await shot(page, "modal-improve"); }
         await page.keyboard.press("Escape");
         await page.keyboard.down("Meta"); await page.keyboard.press("k"); await page.keyboard.up("Meta");
         await sleep(300); await shot(page, "modal-palette");

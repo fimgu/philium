@@ -9,9 +9,8 @@
 //!   a budget, oldest files first, at most once a day and only while nothing builds;
 //! - the database keeps records and drops bulk (`Ctx::log_event`).
 //!
-//! Nothing outside Philium's own folders is measured or removed: in the main app the
-//! home folder's caches are the person's, so only the side-by-side Pilot, whose home
-//! is private, trims them.
+//! Nothing outside Philium's own folders is measured or removed: the home
+//! folder's caches are the person's.
 //!
 //! rpc `storage.*`:
 //! - `status {}` -> `{parts:[{key,label,bytes,partial,rule}], disk:{free,total}, budget_gb, last}`
@@ -117,12 +116,7 @@ fn size(p: &Path, left: &mut u32) -> u64 {
 /// Where the repo checks keep their runs, caches and mirrors (the account's home, so
 /// Docker can mount run folders).
 pub fn checks_root() -> PathBuf {
-    crate::pilot::real_home().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("/var/empty")).join("Library/Caches/philium-pipeline")
-}
-
-/// The Pilot's private home, whose caches belong to Philium. None in the main app.
-fn private_home() -> Option<PathBuf> {
-    crate::pilot::active().then(|| std::env::var_os("HOME").map(PathBuf::from)).flatten()
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty")).join("Library/Caches/philium-pipeline")
 }
 
 /// The checks' folder and the private home this context cleans. Tests get folders of
@@ -132,7 +126,7 @@ fn places(ctx: &Ctx) -> (PathBuf, Option<PathBuf>) {
         return (ctx.data_dir.join("checks"), Some(ctx.data_dir.join("home")));
     }
     let _ = ctx;
-    (checks_root(), private_home())
+    (checks_root(), None)
 }
 
 struct Part {

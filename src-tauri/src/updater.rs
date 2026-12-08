@@ -86,9 +86,9 @@ pub fn restart(ctx: &Arc<Ctx>) -> Result<Value, String> {
     ctx.handle().ok_or("App is starting")?.restart();
 }
 
-/// Check shortly after launch, then every few hours. Preview and pilot builds never update.
+/// Check shortly after launch, then every few hours. Preview builds never update.
 pub fn spawn_background(ctx: Arc<Ctx>) {
-    if cfg!(debug_assertions) || std::env::var_os("PHILIUM_PREVIEW").is_some() || crate::pilot::active() { return; }
+    if cfg!(debug_assertions) || std::env::var_os("PHILIUM_PREVIEW").is_some() { return; }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         loop {

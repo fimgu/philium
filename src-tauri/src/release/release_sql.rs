@@ -808,7 +808,7 @@ pub async fn call(
     }
     // Observation through client programs the person enrolled (a hosted environment's own
     // CLI, kubectl for a local cluster). The commands are the pinned, confirmed ones.
-    let home = crate::pilot::real_home().or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from)).unwrap_or_default();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let program = |name: &str| ctx.db.query("SELECT path FROM release_observer_programs WHERE repo=? AND name=?", params![repo, name]).ok().and_then(|mut r| r.pop()).and_then(|r| r["path"].as_str().map(str::to_owned));
     let argv = |c: &Value| c["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
     let expected_artifact = v["artifacts"][head].as_str().unwrap_or("").to_owned();

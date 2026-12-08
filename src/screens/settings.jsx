@@ -832,7 +832,7 @@ export default function Settings() {
                 Containers survive app quit; cleanup removes resources permanently.
               </p>
             </section>
-            <Cleanup pilot={status().pilot} />
+            <Cleanup />
           </Show>
           <Show when={showSec("about")}>
             <section class="ws-section"><h2>About</h2>

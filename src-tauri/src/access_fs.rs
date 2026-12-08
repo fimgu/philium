@@ -100,11 +100,6 @@ pub fn is_secret_path(path: &Path) -> Option<&'static str> {
             return Some("Philium secrets directory");
         }
     }
-    if let Some(pilot_dir) = crate::pilot::data_dir() {
-        if path_is_inside_dir(path, &pilot_dir) {
-            return Some("Philium pilot data directory");
-        }
-    }
 
     for comp in path.components() {
         if let Component::Normal(os) = comp {

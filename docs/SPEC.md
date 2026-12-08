@@ -43,7 +43,7 @@ Design goals, in priority order:
 | F13 | Statistics: tokens, cost, TPS, latency, cache hits, errors, guard hits, by provider/model/agent/repo/day. |
 | F14 | Removed (issue #5). Agents search code with `rg`/`git grep` in their shell. |
 | F15 | Approvals: risky actions (push, delete, network, writes outside the workspace) show what will happen before you allow them. |
-| F16 | Improve Philium from inside Philium: request a change on any screen, an agent builds it, you preview, accept or roll back. |
+| F16 | Removed (issue #5). |
 | F17 | Playbooks: one written standard per job (commit, PR, test, review, docs, release, teardown), enforced by checks and shown in the UI. |
 
 ### Non-functional
@@ -661,15 +661,7 @@ Command palette (Cmd K) on every screen.
 
 ### 12.1 Improve Philium from inside Philium
 
-Philium is registered as a repo in itself. Improving it uses the same agents, worktrees, playbooks and PR flow as any other project, plus guard rails because it is the app you are running.
-
-1. **Ask from anywhere.** An "Improve Philium" action on every screen (and in Cmd K). It captures where you are: screen, selected element, recent errors, with secrets removed. You describe what you want.
-2. **An agent works on a copy.** It gets a worktree of the Philium source, never the running app. The running app keeps working while it builds.
-3. **Try it side by side.** The agent builds a preview copy with its own data folder and a fake gateway, so it cannot see your keys or agents. You try it in a separate window.
-4. **Accept or reject.** Accept merges the change, rebuilds and restarts Philium. The previous build is kept, so one click rolls back.
-5. **Security files need review.** Changes to the gateway, guard, provider, keychain or sandbox code are flagged and always need your explicit approval, even in Auto mode. Tests must pass first.
-
-This also keeps a running "Philium backlog" on the board, so ideas you have mid-task are captured without breaking your flow.
+Removed (issue #5).
 
 ## 13. Phases
 

@@ -879,7 +879,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             let agents: Vec<Value> = all_agents.iter().take(21).map(slim).collect();
             let worktrees = ctx.db.query("SELECT id,branch,path,state FROM worktrees WHERE repo_id=?1 ORDER BY created_at DESC,id LIMIT 21", [&id])?;
             let resources = ctx.db.query("SELECT r.id,r.kind,r.handle,r.state,COALESCE(a.name,json_extract(r.meta,'$.agent_name'),'Removed agent') AS owner FROM resources r LEFT JOIN agents a ON a.id=r.agent_id WHERE COALESCE(r.repo_id,a.repo_id)=?1 AND r.state!='released' ORDER BY CASE r.state WHEN 'leaked' THEN 0 ELSE 1 END,r.created_at DESC,r.id LIMIT 21", [&id])?;
-            Ok(json!({"repo_id":id,"path":r["path"],"tasks":tasks,"agents":agents,"agent_total":all_agents.len(),"attention":needs,"coordinators":coordinators,"worktrees":worktrees,"resources":resources,"pilot":crate::pilot::active()}))
+            Ok(json!({"repo_id":id,"path":r["path"],"tasks":tasks,"agents":agents,"agent_total":all_agents.len(),"attention":needs,"coordinators":coordinators,"worktrees":worktrees,"resources":resources}))
         }
         "repos_list" => {
             let mut rows = ctx.db.query("SELECT r.*,(SELECT count(*) FROM worktrees w WHERE w.repo_id=r.id) AS worktree_count FROM repos r ORDER BY name", [])?;

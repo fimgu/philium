@@ -54,12 +54,10 @@ mod sandbox;
 mod secrets;
 mod drafts;
 mod capture;
-mod selfdev;
 mod setup;
 mod pins;
 mod util;
 mod publish;
-mod pilot;
 mod stats;
 mod storage;
 mod shims;
@@ -204,9 +202,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
     let ctx = app.ctx.clone();
     let args = args.unwrap_or(Value::Null);
     let (module, m) = method.split_once('.').ok_or("method must be module.name")?;
-    if pilot::active() && ((module == "selfdev" && !matches!(m, "status" | "list")) || (module == "reaper" && !matches!(m, "ledger" | "proposals"))) {
-        return Err("Host cleanup and self-update are disabled in the side-by-side pilot".into());
-    }
     match module {
         "app" => app_call(app, m, args).await,
         "activity" => match m {
@@ -239,7 +234,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "reaper" => reaper::call(&ctx, m, args).await,
         "library" => library::call(&ctx, m, args).await,
         "skills" => skills::call(&ctx, m, args).await,
-        "selfdev" => selfdev::call(&ctx, m, args).await,
         "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
         "mcp" => mcp::call(&ctx, m, args).await,
         "setup" => setup::call(m).await,
@@ -259,7 +253,6 @@ async fn app_call(app: &App, m: &str, args: Value) -> Result<Value, String> {
                 "root": ctx.root,
                 "data_dir": ctx.data_dir,
                 "version": env!("CARGO_PKG_VERSION"),
-                "pilot": pilot::active(),
             }))
         }
         "update_state" => Ok(updater::state()),
@@ -391,34 +384,13 @@ fn main() {
         std::process::exit(code);
     }
     if std::env::args().nth(1).as_deref()==Some("--observe-sql-contract") {std::process::exit(if release_sql::worker().is_some(){0}else{2});}
-    let mut config = tauri::generate_context!();
-    let first_arg=std::env::args().nth(1);
-    let scripted=first_arg.as_deref()==Some("--pilot-ui-script");
-    let ui_script=if scripted{std::env::args().nth(2)}else{None};
-    if scripted&&ui_script.is_none(){eprintln!("Usage: --pilot-ui-script SCRIPT [SECONDS]");std::process::exit(2);}
-    let offscreen=scripted||first_arg.as_deref()==Some("--pilot-check-review-form");
-    if offscreen{attention::HIDDEN.store(true,std::sync::atomic::Ordering::Relaxed);}
-    if offscreen {let home=std::env::var_os("HOME").map(std::path::PathBuf::from);if !cfg!(target_os="macos")||config.config().identifier!=pilot::ID||!home.is_some_and(|p|std::fs::read_to_string(p.join(".philium-pilot-fixture")).ok().as_deref()==Some("disposable\n")){eprintln!("Disposable Pilot home required");std::process::exit(2);}for w in &mut config.config_mut().app.windows{w.visible=false;w.focus=false;w.focusable=false;w.skip_taskbar=true;w.incognito=true;}}
-    let checking = std::env::args().nth(1).as_deref() == Some("--pilot-check");
-    if checking && config.config().identifier != pilot::ID {
-        eprintln!("Not a pilot bundle"); std::process::exit(2);
-    }
-    if config.config().identifier == pilot::ID {
-        if let Err(e) = pilot::prepare() { eprintln!("Could not isolate pilot: {e}"); std::process::exit(1); }
-        if matches!(std::env::args().nth(1).as_deref(),Some("--review-url"|"--pin-review-driver")){match tauri::async_runtime::block_on(release_verify::cli()){Ok(v)=>println!("{}",v),Err(e)=>{eprintln!("Philium: {e}");std::process::exit(2);}}return;}
-        if checking {
-            if let Err(e) = tauri::async_runtime::block_on(pilot::check()) { eprintln!("Pilot check failed: {e}"); std::process::exit(1); }
-            return;
-        }
-    } else if !offscreen {
-        // One-time move of data, caches and Keychain items from the previous identifier.
-        if config.config().identifier == app_id::ID && std::env::var_os("PHILIUM_DATA_DIR").is_none() { app_id::migrate_legacy(); }
-        // Dock launches get a bare PATH; Improve Philium needs cargo/npm from the login shell.
-        if let Some(home) = std::env::var_os("HOME") { pilot::adopt_login_path(std::path::Path::new(&home)); }
-    }
+    let config = tauri::generate_context!();
+    // One-time move of data, caches and Keychain items from the previous identifier.
+    if config.config().identifier == app_id::ID && std::env::var_os("PHILIUM_DATA_DIR").is_none() { app_id::migrate_legacy(); }
+    // Dock launches get a bare PATH; agents need cargo/npm from the login shell.
+    if let Some(home) = std::env::var_os("HOME") { shims::adopt_login_path(std::path::Path::new(&home)); }
     let builder=tauri::Builder::default();
-    #[cfg(target_os="macos")] let builder=if offscreen{builder.activate_ignoring_other_apps(false)}else{builder};
-    let mut tauri_app = builder
+    let tauri_app = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
@@ -446,7 +418,7 @@ fn main() {
             let db = db::Db::open(&data_dir.join("philium.db")).map_err(|e| format!("database: {e}"))?;
             let ctx = Ctx::new(db, data_dir, philium_root(), gateway.clone(), gateway_url);
             ctx.set_handle(app.handle().clone());
-            if !offscreen { updater::spawn_background(ctx.clone()); }
+            updater::spawn_background(ctx.clone());
             oauth::init_claude_version(&ctx);
             attention::refresh(&ctx);
             let c_learn = ctx.clone();
@@ -494,7 +466,7 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 18] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 17] = [
                 ("access", access::init),
                 ("library", library::init),
                 ("providers", providers::init),
@@ -511,7 +483,6 @@ fn main() {
                 ("usage", account_usage::init),
                 ("routing", routing::init),
                 ("reaper", reaper::init),
-                ("selfdev", selfdev::init),
                 ("pr_review", pr_review::init),
                 // Last: check runs Philium quit during continue, with every module ready.
                 ("pipeline", pipeline::app::init),
@@ -524,10 +495,8 @@ fn main() {
             }
 
             // Memory's local embedder and reranker: fetched once in the background, then offline.
-            if !pilot::active() {
-                local_models::start(&ctx);
-                dream::start(&ctx);
-            }
+            local_models::start(&ctx);
+            dream::start(&ctx);
             app.manage(App { ctx: ctx.clone() });
             let c_desk = ctx.clone();
             tauri::async_runtime::spawn_blocking(move || refresh_desk(&c_desk));
@@ -572,9 +541,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![hal, rpc, open_markdown_link, drafts::drafts_load, drafts::drafts_save, drafts::drafts_put_blob, drafts::drafts_blob, capture::capture_screenshot, capture::open_screen_settings, capture::agent_attachment])
         .build(config)
         .expect("error while building Philium");
-    #[cfg(target_os="macos")] if offscreen{tauri_app.set_activation_policy(tauri::ActivationPolicy::Prohibited);}
     tauri_app.run(move |handle, event| {
-        if offscreen && matches!(&event,RunEvent::Ready){match &ui_script{Some(path)=>pilot::ui_script(handle.clone(),path.clone()),None=>pilot::review_form(handle.clone())}}
         if let RunEvent::Exit = event {
             if let Some(app) = handle.try_state::<App>() {
                 // Drop UI emits first so the shutdown thread can never queue

@@ -65,7 +65,7 @@ struct DiscoveryRoots {
 #[cfg(unix)]
 impl DiscoveryRoots {
     fn from_host() -> Option<Self> {
-        let home = crate::pilot::real_home().or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
         Some(Self {
             orbstack_run: home.join(".orbstack").join("run"),
             colima: home.join(".colima"),

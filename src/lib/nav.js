@@ -1,4 +1,4 @@
-// Global navigation state, palette command registry and "Improve Philium".
+// Global navigation state and palette command registry.
 import { createMemo, createRoot, createSignal } from "solid-js";
 
 const [route, setRoute] = createSignal(localStorage.getItem("route") || "home");
@@ -29,14 +29,4 @@ export const commands = cmds;
 export function registerCommands(list) {
   setCmds((c) => [...c, ...list]);
   return () => setCmds((c) => c.filter((x) => !list.includes(x)));
-}
-
-// "Improve Philium" opens a modal owned by the selfdev screen code.
-const [improveOpen, setImproveOpen] = createSignal(null);
-export { improveOpen };
-export function improve(context = {}) {
-  setImproveOpen({ screen: route(), ...context });
-}
-export function closeImprove() {
-  setImproveOpen(null);
 }

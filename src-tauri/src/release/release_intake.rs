@@ -80,7 +80,7 @@ fn sha(s: &str) -> bool {
 /// form can be taken through a moved head or an outage. A person's profile never has the marker,
 /// and with the stand-in active the real origin and its CLI are not contacted at all.
 pub(crate) fn fixture_origin() -> Option<String> {
-    if !crate::pilot::disposable() {
+    if true {
         return None;
     }
     let port = std::env::var("PHILIUM_FIXTURE_ORIGIN_PORT")
@@ -101,9 +101,6 @@ fn gh_exe() -> Option<&'static str> {
 fn github_command(exe: &str, args: &[&str]) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(exe);
     c.current_dir("/").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    if let Some(home) = crate::pilot::real_home() {
-        c.env("HOME", home);
-    }
     for k in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GH_DEBUG", "GH_FORCE_TTY"] {
         c.env_remove(k);
     }

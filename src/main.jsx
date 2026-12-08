@@ -5,14 +5,13 @@ import { render } from "solid-js/web";
 import { For, Show, createSignal, createMemo, createEffect, lazy, Suspense, onMount, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ToastHost, ConfirmHost, Guard, Modal, Menu, toast, cleanError, confirm } from "./ui/kit.jsx";
-import { ImproveHost } from "./ui/improve.jsx";
 import { UpdateBanner } from "./ui/update.jsx";
 import { Icon } from "./ui/icons.jsx";
 import { rpc, useEvent, failures, clearFailures } from "./lib/rpc.js";
 import { repoLabels } from "./lib/repo-labels.js";
 import { workspaceAgents } from "./lib/agent-workspace.js";
 import { agentNeedsUser, pendingAccessByAgent } from "./lib/access-helpers.js";
-import { route, go, commands, improve } from "./lib/nav.js";
+import { route, go, commands } from "./lib/nav.js";
 import { isMac, SHORTCUTS, shortcutLabel } from "./lib/shortcuts.js";
 import { useStore, activeRepoId, setActiveRepoId } from "./lib/store.js";
 import { ScreenVisibilityProvider } from "./lib/visibility.js";
@@ -125,7 +124,6 @@ function Palette(props) {
     const actionCmds = [
       ...(!hasNewAgent ? [{ group: "Actions", icon: "plus", label: "New agent", kbd: shortcutLabel("agent.new"), run: () => go("agents", { spawn: true }) }] : []),
       { group: "Actions", icon: "keyboard", label: "Keyboard shortcuts", kbd: `${mod}/`, run: () => props.onShortcuts?.() },
-      { group: "Actions", icon: "spark", label: "Improve Philium…", run: () => improve() },
       ...registered,
     ];
     return [...actionCmds, ...coreCmds, ...agentCmds, ...repoCmds, ...extraScreens];
@@ -427,7 +425,6 @@ function App() {
             title="More"
             items={[
               { label: "Keyboard shortcuts", onClick: () => setShortcutsOpen(true) },
-              { label: "Improve Philium", onClick: () => improve() },
               { label: soundEnabled() ? "Mute sounds" : "Enable sounds", onClick: () => { const next = !soundEnabled(); setSoundEnabled(next); if (next) playSound("done"); } },
             ]}
           />
@@ -461,7 +458,6 @@ function App() {
       <Show when={shortcutsOpen()}><ShortcutsModal onClose={() => setShortcutsOpen(false)} /></Show>
       <ToastHost />
       <ConfirmHost />
-      <ImproveHost />
     </div>
   );
 }

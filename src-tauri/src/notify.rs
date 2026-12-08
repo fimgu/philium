@@ -57,7 +57,7 @@ fn enabled(ctx: &Ctx) -> bool {
 /// Called for each applied HAL event of an agent.
 pub fn on_event(ctx: &Ctx, agent_id: &str, agent_name: &str, ev: &Value) {
     let Some(kind) = classify(ev["type"].as_str().unwrap_or("")) else { return };
-    if crate::attention::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) || !enabled(ctx) {
+    if !enabled(ctx) {
         return;
     }
     static SEEN: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();

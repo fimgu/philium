@@ -238,8 +238,6 @@ function Changes(props) {
 
 function Details(props) {
   const a = () => props.agent;
-  const [host] = createResource(() => rpc("app.status").catch(() => null));
-  const canChangeClusters = () => host()?.pilot === false;
   const kv = () => a()?.kv || {};
   const [kindInfo, { refetch: refetchKind }] = createResource(
     () => a()?.id,
@@ -268,7 +266,7 @@ function Details(props) {
 
   const deleteKind = async (cluster) => {
     const owner = a().id;
-    if (!canChangeClusters() || !await confirm("Delete test cluster?", `Delete ${cluster} and the workloads inside it? This cannot be undone.`)) return;
+    if (!await confirm("Delete test cluster?", `Delete ${cluster} and the workloads inside it? This cannot be undone.`)) return;
     if (a()?.id !== owner) return;
     setKindBusy(true);
     try {
@@ -307,11 +305,10 @@ function Details(props) {
           <span class="small dim grow">
             Isolated cluster on ports <code class="mono">:{a().port_base + 10}</code> / <code class="mono">:{a().port_base + 11}</code>.
           </span>
-          <Button size="sm" variant="primary" disabled={!canChangeClusters()} busy={kindBusy()} onClick={createKind}>
+          <Button size="sm" variant="primary" busy={kindBusy()} onClick={createKind}>
             <Icon name="plus" size={11} /> Create cluster
           </Button>
         </div>
-        <Show when={host()?.pilot}><p class="small faint">Cluster inventory is read-only in this pilot.</p></Show>
         <Show when={(kindState()?.clusters ?? []).length} fallback={
           <div class="xs faint" role={kindState()?.error ? "alert" : undefined}>
             {kindState()?.error
@@ -327,7 +324,7 @@ function Details(props) {
                   <span class="mono small grow">{cl.handle}</span>
                   <span class="mono xs faint">HTTP :{cl.meta.http_port ?? "?"} · HTTPS :{cl.meta.https_port ?? "?"}</span>
                   <span class="mono xs faint ellipsis" style={{ "max-width": "240px" }} title={cl.meta.kubeconfig}>{cl.meta.kubeconfig}</span>
-                  <Button size="sm" variant="ghost" disabled={!canChangeClusters() || kindBusy()} onClick={() => deleteKind(cl.handle)}>
+                  <Button size="sm" variant="ghost" disabled={kindBusy()} onClick={() => deleteKind(cl.handle)}>
                     <Icon name="trash" size={12} /> Delete
                   </Button>
                 </div>

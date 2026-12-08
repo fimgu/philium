@@ -2285,11 +2285,6 @@ async fn remove_many_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> 
         }
         _ => return Err("scope is finished, all, tree or selected".into()),
     };
-    // An Improve Philium run still in progress is not swept up by a bulk clean-up: its
-    // worktree is the user's pending change. Discard it from Improve, or pick it explicitly.
-    if args["scope"] != "selected" {
-        picked.retain(|id| ctx.db.query("SELECT id FROM selfdev WHERE agent_id=?1 AND state IN ('building','preview')", [id.as_str()]).map(|r| r.is_empty()).unwrap_or(true));
-    }
     if let (Some(only), false) = (args["ids"].as_array(), args["scope"] == "selected") {
         let only: Vec<&str> = only.iter().filter_map(Value::as_str).collect();
         picked.retain(|id| only.contains(&id.as_str()));
@@ -2367,9 +2362,6 @@ async fn kind_delete_rpc(ctx: &Arc<Ctx>, args: &Value) -> Result<Value, String> 
 }
 
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
-    if crate::pilot::active() && matches!(method,"kind_create" | "kind_delete") {
-        return Err("Host cluster changes are disabled in the side-by-side pilot".into());
-    }
     let id = || agent_id(ctx, &args);
     match method {
         "list" => list(ctx),

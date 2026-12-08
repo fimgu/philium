@@ -62,7 +62,7 @@ pub const CLIENTS_FILE: &str = "read-only-clients.json";
 
 /// The person's configured clients. Missing or unreadable config means only built-ins.
 pub fn clients() -> Clients {
-    let dir = crate::pilot::data_dir().or_else(|| std::env::var_os("PHILIUM_DATA_DIR").map(std::path::PathBuf::from));
+    let dir = std::env::var_os("PHILIUM_DATA_DIR").map(std::path::PathBuf::from);
     let Some(raw) = dir.and_then(|d| std::fs::read_to_string(d.join(CLIENTS_FILE)).ok()) else { return Clients::new() };
     #[derive(serde::Deserialize)]
     struct File {

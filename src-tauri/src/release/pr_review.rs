@@ -62,11 +62,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             let Some(ctx) = weak.upgrade() else { break };
-            // Budgets are local and always polled; only the GitHub/network part waits while hidden.
             check_budgets(&ctx);
-            if crate::attention::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
-                continue;
-            }
             if let Err(e) = tick(&ctx).await {
                 ctx.log_event("pr_review_watcher_error", None, &json!({ "error": e }));
             }

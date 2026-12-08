@@ -118,17 +118,15 @@ export function Cleanup(props) {
       >
         {(r) => <Row dot="live" owner={r.agent_name} scoped={!!r.repo_id} kind={r.kind} handle={r.handle} note={`Since ${fmt.ago(r.created_at)}`} />}
       </Group>
-      <Show when={!props.pilot}>
-        <Group
-          title="Not tracked"
-          sub="Philium worktree folders, labelled containers and philium-* clusters that no agent owns any more."
-          rows={orphans()?.resources}
-          empty={orphans() ? (orphans().errors?.length ? `Some checks could not run: ${orphans().errors.join("; ")}` : "Nothing found.") : "Not scanned yet."}
-          action={<Button size="sm" busy={busy()} onClick={() => act(async () => setOrphans(await rpc("reaper.orphans")))}>Scan</Button>}
-        >
-          {(r) => <Row dot="warn" owner={r.agent} kind={r.kind} handle={r.handle} note={r.action || "Check who owns it before you delete it."} />}
-        </Group>
-      </Show>
+      <Group
+        title="Not tracked"
+        sub="Philium worktree folders, labelled containers and philium-* clusters that no agent owns any more."
+        rows={orphans()?.resources}
+        empty={orphans() ? (orphans().errors?.length ? `Some checks could not run: ${orphans().errors.join("; ")}` : "Nothing found.") : "Not scanned yet."}
+        action={<Button size="sm" busy={busy()} onClick={() => act(async () => setOrphans(await rpc("reaper.orphans")))}>Scan</Button>}
+      >
+        {(r) => <Row dot="warn" owner={r.agent} kind={r.kind} handle={r.handle} note={r.action || "Check who owns it before you delete it."} />}
+      </Group>
     </div>
   );
 }

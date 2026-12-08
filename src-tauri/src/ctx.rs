@@ -1,7 +1,7 @@
 //! Shared runtime context and the module contract.
 //!
 //! Every feature module (`providers`, `terminals`, `workspace`, `agents`,
-//! `board`, `browser`, `graph`, `sandbox`, `stats`, `reaper`, `selfdev`)
+//! `board`, `browser`, `graph`, `sandbox`, `stats`, `reaper`)
 //! exposes:
 //!
 //! ```ignore
