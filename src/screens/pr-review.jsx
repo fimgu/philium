@@ -12,7 +12,7 @@ import { Markdown } from '../ui/markdown.jsx';
 import { Button, Toggle, TextArea, Modal, toast, confirm } from '../ui/kit.jsx';
 import {
   verdictLabel, verdictTone, tally, tallyLine, groupByKind,
-  itemMark, verifyLine, originLabel, severityLabel, basisLabel, coverageLine,
+  itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
   MODES, modeLabel, levelLabel, parsePolicy, normalisePolicyGet, modeCeiling, modeAllowed,
   effectiveMode, policySourceLabel, budgetLine, formatTokens, wouldPostLabel, humansLine, ownPr,
 } from '../lib/pr-review.js';
@@ -92,6 +92,7 @@ function ItemRow(props) {
         {it.detail}
         <Show when={it.evidence}><details><summary>Evidence</summary><p style={{ 'white-space': 'pre-wrap' }}>{it.evidence}</p></details></Show>
         <Show when={verifyLine(it)}><p><small>{verifyLine(it)}</small></p></Show>
+        <Show when={escalationLine(it)}><p><small>{escalationLine(it)}</small></p></Show>
         <Show when={it.status === 'blocked'}>
           <p class="blocked"><small>Needs you: {it.detail || 'see evidence above'}</small></p>
           <Show when={props.onWaive}>

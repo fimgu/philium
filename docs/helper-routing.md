@@ -88,3 +88,7 @@ Settings > "Helper models":
 - Model per job (Explore, Code, Verify): select with "Same as parent" first.
 - "Avoid a provider above N% usage" number, "Verify on a different provider" toggle.
 - Live preview line per job from `routing.preview`.
+
+## Escalation (PR review)
+
+`escalate` runs on the **strong tier** (the provider's most expensive general model, else its flagship), and never on the configured verify model. A review item gets an `escalation` reason, kept on the item and shown in the review, when a helper records a P0/P1 failure, a cheap verifier rates it P0/P1, or a verifier refutes a result (a dispute). An escalated item is then decided only by a verifier spawned with `job: "escalate"`.

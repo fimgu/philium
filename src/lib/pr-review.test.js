@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tally, tallyLine, groupByKind, sortWorstFirst, weight, verdictLabel, verdictTone, itemMark, verifyLine, originLabel, severityLabel, basisLabel, coverageLine } from './pr-review.js';
+import { tally, tallyLine, groupByKind, sortWorstFirst, weight, verdictLabel, verdictTone, itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine } from './pr-review.js';
 
 const items = () => [
   { kind: 'claim', status: 'open', title: 'claim 1' },
@@ -67,6 +67,9 @@ test('itemMark gives a glyph and tone per status, blocked explains what is neede
 
 test('verifyLine and origin/severity labels only show for relevant items', () => {
   assert.equal(verifyLine({ verify: 'needed' }), 'Needs verification');
+  assert.equal(verifyLine({ verify: 'needed', escalation: 'Disputed' }), 'Needs verification on a stronger model');
+  assert.equal(escalationLine({ escalation: 'High severity: a P1 failure' }), 'Escalated: High severity: a P1 failure');
+  assert.equal(escalationLine({}), '');
   assert.equal(verifyLine({ verify: 'confirmed', verifier: 'heron' }), 'Confirmed by heron');
   assert.equal(verifyLine({ verify: 'refuted' }), 'Refuted');
   assert.equal(verifyLine({ verify: 'none' }), '');

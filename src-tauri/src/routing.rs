@@ -71,6 +71,8 @@ pub enum Job {
     Code,
     /// Decide on another agent's finding.
     Verify,
+    /// Decide a disputed or high-severity finding on a stronger model.
+    Escalate,
 }
 
 /// Cost tier, resolved against the live model catalog at spawn time. No model ID is ever named.
@@ -89,7 +91,8 @@ impl Job {
             "test" => Ok(Job::Test),
             "code" => Ok(Job::Code),
             "verify" => Ok(Job::Verify),
-            _ => Err(format!("unknown job {s}: use explore, test, code or verify")),
+            "escalate" => Ok(Job::Escalate),
+            _ => Err(format!("unknown job {s}: use explore, test, code, verify or escalate")),
         }
     }
     /// Explicit job, else from the role: reviewer/verifier verify, everything else codes.
@@ -106,6 +109,7 @@ impl Job {
             Job::Test => "test",
             Job::Code => "code",
             Job::Verify => "verify",
+            Job::Escalate => "escalate",
         }
     }
     fn label(self) -> &'static str {
@@ -114,14 +118,21 @@ impl Job {
             Job::Test => "Test",
             Job::Code => "Code",
             Job::Verify => "Verify",
+            Job::Escalate => "Escalate",
         }
     }
-    /// Reading, running and judging go to the cheap tier; writing code keeps the parent's model.
+    /// Reading, running and judging go to the cheap tier, escalations to the strong one; writing
+    /// code keeps the parent's model.
     pub fn tier(self) -> Option<Tier> {
         match self {
             Job::Explore | Job::Test | Job::Verify => Some(Tier::Fast),
+            Job::Escalate => Some(Tier::Strong),
             Job::Code => None,
         }
+    }
+    /// The job an agent was spawned for (recorded by `agent_spawn`).
+    pub fn of_agent(ctx: &Ctx, id: &str) -> Option<Job> {
+        Job::parse(&ctx.db.kv_get(&format!("agent.job.{id}"))?).ok()
     }
 }
 
@@ -179,7 +190,10 @@ fn tier_ref(p: &Prov, job: Job) -> Option<String> {
 }
 
 fn tier_reason(job: Job) -> String {
-    format!("{} job: cheapest model", job.label())
+    match job.tier() {
+        Some(Tier::Strong) => format!("{} job: strongest model", job.label()),
+        _ => format!("{} job: cheapest model", job.label()),
+    }
 }
 
 /// The providers a helper may use: allowed list plus the parent's own, trusted and enabled only.
@@ -240,20 +254,22 @@ pub fn choose(
     let mut note = String::new();
     // (model_ref, reason when picked first)
     let mut cands: Vec<(String, String)> = vec![];
+    // Escalations skip the configured verify model: that is the model being second-guessed.
     let job_ref = match job {
-        Job::Explore => &cfg.jobs.explore,
-        Job::Test => &cfg.jobs.test,
-        Job::Code => &cfg.jobs.code,
-        Job::Verify => &cfg.jobs.verify,
+        Job::Explore => cfg.jobs.explore.as_deref(),
+        Job::Test => cfg.jobs.test.as_deref(),
+        Job::Code => cfg.jobs.code.as_deref(),
+        Job::Verify => cfg.jobs.verify.as_deref(),
+        Job::Escalate => None,
     };
-    if let Some(r) = job_ref.as_deref().filter(|r| !r.is_empty()) {
+    if let Some(r) = job_ref.filter(|r| !r.is_empty()) {
         if pickable(cfg, parent, provs, pid(r)).is_some() && r.contains('/') {
             cands.push((r.to_string(), format!("{} job: configured model", job.label())));
         } else {
             note = format!("{} job model ignored ({} is not allowed, trusted and enabled). ", job.label(), name(pid(r)));
         }
     }
-    if job == Job::Verify && cfg.verify_elsewhere {
+    if matches!(job, Job::Verify | Job::Escalate) && cfg.verify_elsewhere {
         for o in &others {
             if let Some(r) = default_of(o) {
                 cands.push((r, "Second opinion on another provider".into()));
@@ -784,6 +800,9 @@ mod tests {
             assert!(r.reason.contains("cheapest"), "{}", r.reason);
         }
         assert_eq!(route(None, Job::Code).model_ref, "a/m1");
+        // Escalations go to the strongest model, never the configured verify model.
+        let r = route(None, Job::Escalate);
+        assert_eq!((r.model_ref.as_str(), r.reason.as_str()), ("a/m1", "Escalate job: strongest model"));
         // Strict parents keep the exact model.
         assert_eq!(choose(None, "a/m1", true, Job::Explore, None, &p, &none(), &[]).unwrap().model_ref, "a/m1");
         // Routing on: verify elsewhere uses the other provider's cheap tier; a busy home falls over.
@@ -795,5 +814,8 @@ mod tests {
         let mut c = cfg(&["b"]);
         c.jobs.test = Some("b/m1".into());
         assert_eq!(route(Some(&c), Job::Test).model_ref, "b/m1");
+        c.jobs.verify = Some("a/m0".into());
+        c.verify_elsewhere = false;
+        assert_eq!(route(Some(&c), Job::Escalate).model_ref, "a/m1");
     }
 }

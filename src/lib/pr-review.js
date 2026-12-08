@@ -99,10 +99,15 @@ export function itemMark(it) {
 /** Verifier line for a row, or '' when nothing to show. */
 export function verifyLine(it) {
   if (!it || !it.verify || it.verify === 'none') return '';
-  if (it.verify === 'needed') return VERIFY_LABEL.needed;
+  if (it.verify === 'needed') return it.escalation ? `${VERIFY_LABEL.needed} on a stronger model` : VERIFY_LABEL.needed;
   if (it.verify === 'confirmed') return it.verifier ? `Confirmed by ${it.verifier}` : VERIFY_LABEL.confirmed;
   if (it.verify === 'refuted') return it.verifier ? `Refuted by ${it.verifier}` : VERIFY_LABEL.refuted;
   return '';
+}
+
+/** Why the item went to a stronger model, or ''. */
+export function escalationLine(it) {
+  return it?.escalation ? `Escalated: ${it.escalation}` : '';
 }
 
 export function originLabel(it) {

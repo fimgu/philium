@@ -17,7 +17,7 @@ pub const FILE: &str = "store.db";
 pub const OLD_FILE: &str = "philium.db";
 
 /// Schema steps in order. Index + 1 is the `user_version` after the step runs.
-const STEPS: &[&str] = &[V1];
+const STEPS: &[&str] = &[V1, V2];
 
 /// Version this build expects.
 pub fn version() -> i64 {
@@ -165,6 +165,9 @@ CREATE INDEX IF NOT EXISTS terminals_agent_state ON terminals(agent_id, state);
 CREATE INDEX IF NOT EXISTS worktrees_agent_state ON worktrees(agent_id, state);
 CREATE INDEX IF NOT EXISTS worktrees_repo_state ON worktrees(repo_id, state);
 "#;
+
+/// Review items record why a check went to a stronger model (issue #5, item 26).
+const V2: &str = "ALTER TABLE pr_items ADD COLUMN escalation TEXT;";
 
 /// Bring `c` up to [`version`]. Each step runs in its own transaction with its version bump,
 /// so a crash mid-step leaves the previous version intact. A file newer than this build is

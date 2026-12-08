@@ -437,7 +437,7 @@ fn brief(review: &Review, base: &str, head: &str, origin: &str, pr: i64, size: &
          Severity (0-5) is from the impact you verified, not from who commented or how often: 0 is a critical control failure (a reachable credential exposure, irreversible data loss); 1 is a material security, audit, or data-integrity failure, or a core workflow blocked for ordinary users with no practical workaround; 2 is a bounded reliability, compatibility, or operator issue that has a mitigation; 3-5 are narrow (copy, diagnostics, docs, cosmetics). Weigh reach as well as impact: a failure that needs a rare combination of states (legacy data plus an unrelated sibling in a particular state, a specific race) is at most 2 unless it loses data or exposes credentials, and lower still when an operator can clear it (archive, retry, reconnect). Write the preconditions and the workaround next to the severity.\n\
          3. For a failure, blocked, not_addressed, outdated, or not_applicable result, check every comment against the head code and determine origin by running the same check on the base (`git checkout --detach {base}`) and on the head (`git checkout --detach {head}`). A guess is not an origin.\n\
          4. `blocked` means the item needs a credential, environment, or decision from the person: say exactly what it needs.\n\
-         5. Every item you or a helper records needs independent verification: spawn a separate verifier agent (never the one who recorded it, `job: \"verify\"`) for each item with `verify: needed`, and have it call `pr_item_verify`.\n\
+         5. Every item you or a helper records needs independent verification: spawn a separate verifier agent (never the one who recorded it, `job: \"verify\"`) for each item with `verify: needed`, and have it call `pr_item_verify`. An item with an `escalation` (a disputed or P0/P1 finding) is decided only by a verifier spawned with `job: \"escalate\"`, which runs on a stronger model; use it for nothing else.\n\
          6. When every required item is resolved and every item needing verification has been verified, call `pr_review_submit` once with a short summary. Do not post or comment yourself; Philium handles GitHub.\n\n\
          Spawn agents with `agent_spawn` and no hardcoded model id; let Philium choose the model.{}",
         if review.prev.as_deref().is_some_and(|p| !p.is_empty()) { " This is a rerun after the head moved: items carry their previous status/evidence as prev_status/prev_evidence; re-verify quickly where unchanged." } else { "" }
@@ -567,8 +567,16 @@ pub fn pr_item_result(ctx: &Arc<Ctx>, agent_row: &Value, id: &str, status: &str,
     };
     let evidence = format!("{me}: {evidence}");
     store::record(&ctx.db, id, &store::Result_ { status: &status, evidence: &evidence, severity: severity_v, origin: origin_v, agent: agent_row["id"].as_str().unwrap_or(""), path, line, verify_needed, basis: basis_v })?;
+    // A blocking-level failure is decided on a stronger model, not the cheap one that found it.
+    if verify_needed {
+        if let Some(s) = severity_v.filter(|s| *s <= 1) {
+            store::escalate(&ctx.db, id, &format!("High severity: {me} recorded a P{s} failure"))?;
+        }
+    }
+    let escalation = store::item(&ctx.db, id)?.and_then(|i| i.escalation).filter(|_| verify_needed);
     changed(ctx, &r);
-    Ok(json!({"recorded": status, "severity": severity_v.map(|s| format!("P{s}")), "origin": origin_v, "basis": basis_v, "verify": if verify_needed {"needed"} else {"none"}}))
+    Ok(json!({"recorded": status, "severity": severity_v.map(|s| format!("P{s}")), "origin": origin_v, "basis": basis_v, "verify": if verify_needed {"needed"} else {"none"},
+              "escalation": escalation, "verifier_job": if escalation.is_some() {"escalate"} else {"verify"}}))
 }
 
 /// Deep reviews: a risk `pass` must rest on running it, not only reading the code.
@@ -595,12 +603,25 @@ pub fn pr_item_verify(ctx: &Ctx, agent_row: &Value, id: &str, verdict_in: &str, 
         return Err("evidence says what you checked and what it showed: 20 to 6000 characters".into());
     }
     let me = agent_row["name"].as_str().unwrap_or("agent");
+    let strong = crate::routing::Job::of_agent(ctx, me_id) == Some(crate::routing::Job::Escalate);
+    if let Some(why) = item.escalation.as_deref().filter(|_| !strong) {
+        return Err(format!("This item was escalated ({why}). Only a helper spawned with job \"escalate\" (a stronger model) decides it."));
+    }
     if verdict_in == "confirm" {
         let severity_v = severity.filter(|s| (0..=5).contains(s)).or(item.severity);
+        // A cheap verifier raising a finding to blocking level hands it to a stronger model.
+        if let Some(s) = severity_v.filter(|s| *s <= 1 && !strong) {
+            store::escalate(&ctx.db, id, &format!("High severity: {me} rated it P{s} while verifying"))?;
+            changed(ctx, &r);
+            return Ok(json!({"verify": "needed", "escalation": format!("High severity: {me} rated it P{s} while verifying"), "verifier_job": "escalate"}));
+        }
         let origin_v = origin.and_then(origin_of).or_else(|| item.origin.as_deref().and_then(origin_of));
         store::confirm(&ctx.db, id, me_id, &format!("{me}: {evidence}"), severity_v, origin_v)?;
     } else {
         store::refute(&ctx.db, id, me_id, &format!("Refuted by {me}: {evidence}"))?;
+        // Two agents disagree: whatever the redo finds is decided on a stronger model.
+        let recorder = item.agent.as_deref().and_then(|a| agents::get_row(ctx, a)).and_then(|a| a["name"].as_str().map(str::to_string)).unwrap_or_else(|| "the recorder".into());
+        store::escalate(&ctx.db, id, &format!("Disputed: {me} refuted {recorder}'s {}", item.status))?;
     }
     changed(ctx, &r);
     Ok(json!({"verify": if verdict_in == "confirm" {"confirmed"} else {"refuted"}}))
@@ -1280,6 +1301,50 @@ mod tests {
         assert!(body.contains("checks 2/5"));
     }
 
+    /// Cheap verifiers decide routine findings; a dispute or a blocking-level rating goes to a
+    /// stronger model with the reason on the item.
+    #[tokio::test]
+    async fn disputed_and_high_severity_findings_escalate() {
+        let ctx = Ctx::test();
+        init(&ctx).unwrap();
+        let t = now();
+        ctx.db.exec("INSERT INTO repos(id,name,path,remote_url,added_at) VALUES('r1','inv','/tmp/pr-review-esc','https://github.com/o/inv.git',?1)", [t]).unwrap();
+        for (id, name, role, parent) in [("lead", "lead", "orchestrator", None), ("h1", "helper", "worker", Some("lead")), ("v1", "cheap", "worker", Some("lead")), ("s1", "strong", "worker", Some("lead"))] {
+            ctx.db.exec("INSERT INTO agents(id,name,role,model_ref,parent_id,repo_id,created_at,last_active_at) VALUES(?1,?2,?3,'m',?4,'r1',?5,?5)", params![id, name, role, parent, t]).unwrap();
+        }
+        ctx.db.kv_set("agent.job.v1", "verify").unwrap();
+        ctx.db.kv_set("agent.job.s1", "escalate").unwrap();
+        ctx.db.exec("INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,lead,started,coverage,errors) VALUES('rv','r1','o/inv',7,'b','h','running','lead',?1,'{}','[]')", [t]).unwrap();
+        let agent = |id: &str| ctx.db.query("SELECT * FROM agents WHERE id=?1", [id]).unwrap().pop().unwrap();
+        let (lead, h1, v1, s1) = (agent("lead"), agent("h1"), agent("v1"), agent("s1"));
+        let ids = pr_checklist_add(&ctx, &lead, &json!([{"title":"a","detail":"d"},{"title":"b","detail":"d"},{"title":"c","detail":"d"}])).unwrap();
+        let id = |i: usize| ids["items"][i]["id"].as_str().unwrap().to_string();
+        let ev = "ran the check on head h and base b, output attached";
+        let esc = |i: &str| store::item(&ctx.db, i).unwrap().unwrap().escalation;
+
+        // Routine: a P3 the cheap verifier confirms stays on the cheap tier.
+        assert_eq!(pr_item_result(&ctx, &h1, &id(0), "fail", ev, Some(3), Some("introduced"), None, None, Some("runtime")).unwrap()["verifier_job"], "verify");
+        pr_item_verify(&ctx, &v1, &id(0), "confirm", "reproduced it on head h as described", None, None).unwrap();
+        assert_eq!(esc(&id(0)), None);
+
+        // Disputed: a refute escalates, and only the strong verifier decides the redo.
+        pr_item_result(&ctx, &h1, &id(1), "fail", ev, Some(3), Some("introduced"), None, None, Some("runtime")).unwrap();
+        pr_item_verify(&ctx, &v1, &id(1), "refute", "could not reproduce on head h at all", None, None).unwrap();
+        assert_eq!(esc(&id(1)).as_deref(), Some("Disputed: cheap refuted helper's fail"));
+        assert_eq!(pr_item_result(&ctx, &h1, &id(1), "fail", ev, Some(3), Some("introduced"), None, None, Some("runtime")).unwrap()["verifier_job"], "escalate");
+        assert!(pr_item_verify(&ctx, &v1, &id(1), "confirm", "reproduced it on head h after all", None, None).is_err());
+        pr_item_verify(&ctx, &s1, &id(1), "confirm", "reproduced it on head h after all", None, None).unwrap();
+        assert_eq!(store::item(&ctx.db, &id(1)).unwrap().unwrap().verify, "confirmed");
+
+        // A cheap verifier rating it P1 hands it on instead of confirming.
+        pr_item_result(&ctx, &h1, &id(2), "fail", ev, Some(3), Some("introduced"), None, None, Some("runtime")).unwrap();
+        assert_eq!(pr_item_verify(&ctx, &v1, &id(2), "confirm", "worse than reported: data is lost", Some(1), None).unwrap()["verifier_job"], "escalate");
+        let it = store::item(&ctx.db, &id(2)).unwrap().unwrap();
+        assert_eq!((it.verify.as_str(), it.escalation.as_deref()), ("needed", Some("High severity: cheap rated it P1 while verifying")));
+        pr_item_verify(&ctx, &s1, &id(2), "confirm", "data loss reproduced on head h", Some(1), None).unwrap();
+        assert_eq!(store::item(&ctx.db, &id(2)).unwrap().unwrap().severity, Some(1));
+    }
+
     /// The whole flow through the real tables and the agent-facing functions, with stored rows
     /// (SQLite integers for flags), short of GitHub I/O: checklist build, a live must-note, tool
     /// validation, independent verification, refute, and the verdict each step produces.
@@ -1289,7 +1354,7 @@ mod tests {
         init(&ctx).unwrap();
         let t = now();
         ctx.db.exec("INSERT INTO repos(id,name,path,remote_url,added_at) VALUES('r1','inv','/tmp/pr-review-flow','https://github.com/o/inv.git',?1)", [t]).unwrap();
-        for (id, name, role, parent) in [("lead", "lead", "orchestrator", None), ("h1", "helper", "worker", Some("lead")), ("v1", "verifier", "worker", Some("lead")), ("x", "stranger", "orchestrator", None)] {
+        for (id, name, role, parent) in [("lead", "lead", "orchestrator", None), ("h1", "helper", "worker", Some("lead")), ("v1", "verifier", "worker", Some("lead")), ("v2", "cheap", "worker", Some("lead")), ("x", "stranger", "orchestrator", None)] {
             ctx.db.exec("INSERT INTO agents(id,name,role,model_ref,parent_id,repo_id,created_at,last_active_at) VALUES(?1,?2,?3,'m',?4,'r1',?5,?5)", params![id, name, role, parent, t]).unwrap();
         }
         ctx.db.exec("INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,lead,started,coverage,errors) VALUES('rv','r1','o/inv',7,'b','h','running','lead',?1,'{}','[]')", [t]).unwrap();
@@ -1302,7 +1367,9 @@ mod tests {
         // A must-note added while running becomes a required item right away.
         call(&ctx, "note_add", json!({"repo_id":"r1","pr":7,"text":"Upgrade path from 1.0 still works","must":true})).await.unwrap();
         let agent = |id: &str| ctx.db.query("SELECT * FROM agents WHERE id=?1", [id]).unwrap().pop().unwrap();
-        let (lead, h1, v1, x) = (agent("lead"), agent("h1"), agent("v1"), agent("x"));
+        let (lead, h1, v1, v2, x) = (agent("lead"), agent("h1"), agent("v1"), agent("v2"), agent("x"));
+        ctx.db.kv_set("agent.job.v1", "escalate").unwrap();
+        ctx.db.kv_set("agent.job.v2", "verify").unwrap();
         let items = items_of(&ctx, "rv").unwrap();
         let id_of = |k: &str| items.iter().find(|i| i.key.starts_with(k)).unwrap().id.clone();
         let (bot, thread, note) = (id_of("comment:1"), id_of("thread:t"), id_of("note:"));
@@ -1318,7 +1385,10 @@ mod tests {
         assert!(pr_item_result(&ctx, &h1, &thread, "pass", ev, None, None, None, None, Some("runtime")).is_err(), "comments are answered, not passed");
         assert!(pr_item_result(&ctx, &h1, &risk, "fail", ev, Some(1), Some("introduced"), None, None, None).is_err(), "basis is required");
         assert!(pr_item_result(&ctx, &h1, &risk, "fail", ev, Some(1), None, None, None, Some("runtime")).is_err(), "origin is required on a fail");
-        pr_item_result(&ctx, &h1, &risk, "fail", ev, Some(1), Some("introduced"), None, None, Some("runtime")).unwrap();
+        let rec = pr_item_result(&ctx, &h1, &risk, "fail", ev, Some(1), Some("introduced"), None, None, Some("runtime")).unwrap();
+        assert_eq!((rec["verifier_job"].as_str(), rec["escalation"].as_str()), (Some("escalate"), Some("High severity: helper recorded a P1 failure")));
+        // A cheap verifier cannot decide an escalated item.
+        assert!(pr_item_verify(&ctx, &v2, &risk, "confirm", "reproduced the token in the logs on head", None, None).unwrap_err().contains("escalate"));
         // A bot comment is answered like any comment and not escalated to verification when dismissed.
         assert_eq!(pr_item_result(&ctx, &h1, &bot, "not_applicable", "same as the token risk item, checked sync.rs:40 on head", None, None, None, None, None).unwrap()["verify"], "none");
         pr_item_result(&ctx, &h1, &thread, "addressed", "head a.rs:3 now returns early on None; test null_input passes on head", None, None, None, None, Some("runtime_and_source")).unwrap();
@@ -1331,6 +1401,7 @@ mod tests {
         let reopened = items_of(&ctx, "rv").unwrap().into_iter().find(|i| i.id == risk).unwrap();
         assert_eq!(reopened.status, "open");
         assert!(reopened.prev_evidence.unwrap().contains("Refuted"));
+        assert_eq!(reopened.escalation.as_deref(), Some("High severity: helper recorded a P1 failure"), "the first reason sticks");
 
         // Redo, then an independent confirm: a confirmed introduced P1 requests changes.
         pr_item_result(&ctx, &h1, &risk, "fail", "redaction skipped on the retry path: ran sync with failing upstream, token in logs", Some("P1".trim_start_matches('P').parse().unwrap()), Some("introduced"), None, None, Some("runtime")).unwrap();

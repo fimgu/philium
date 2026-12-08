@@ -243,6 +243,8 @@ pub struct Item {
     pub updated: i64,
     /// runtime, source_trace or runtime_and_source.
     pub basis: Option<String>,
+    /// Why this check went to a stronger model; None while the cheap tier handles it.
+    pub escalation: Option<String>,
 }
 
 impl Item {
@@ -277,6 +279,7 @@ fn item_row(r: &Row) -> rusqlite::Result<Item> {
         prev_evidence: r.get("prev_evidence")?,
         updated: r.get("updated")?,
         basis: r.get("basis")?,
+        escalation: r.get("escalation")?,
     })
 }
 
@@ -350,6 +353,11 @@ pub fn waive(db: &Db, id: &str, evidence: &str) -> Result<(), String> {
         params![evidence, now(), id],
     )
     .map(|_| ())
+}
+
+/// Send the item to a stronger model, saying why. The first reason sticks.
+pub fn escalate(db: &Db, id: &str, reason: &str) -> Result<(), String> {
+    db.exec("UPDATE pr_items SET escalation=?1, updated=?2 WHERE id=?3 AND escalation IS NULL", params![reason, now(), id]).map(|_| ())
 }
 
 // -------- Notes --------
