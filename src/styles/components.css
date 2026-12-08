@@ -508,3 +508,5 @@
   color: var(--text-dim); font-size: var(--fs-xs); text-align: left; cursor: pointer;
 }
 .model-picker-more:hover { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.sidebar-new.paused { color: var(--warn, #d9a441); }
+.sidebar-new.paused .sidebar-new-icon { color: var(--warn, #d9a441); }

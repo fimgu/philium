@@ -81,8 +81,52 @@ fn provisioning() -> &'static Mutex<HashSet<String>> {
 
 struct ProvisionAdmission(String);
 
+/// Global "Pause all agents" switch. While set, no agent starts or resumes and the gateway
+/// refuses agent model requests. It survives restarts through `agents.paused` in kv, restored
+/// by `init`, so a paused Philium stays paused until the person resumes it.
+pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const PAUSED_MSG: &str = "All agents are paused. Resume them from the sidebar first.";
+
+pub fn paused() -> bool {
+    PAUSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Pause: set the gate first so nothing new slips in, then stop every running agent.
+/// Resume only lifts the gate; stopped agents stay stopped until someone resumes them.
+pub fn set_paused(ctx: &Arc<Ctx>, on: bool) -> Result<Value, String> {
+    PAUSED.store(on, std::sync::atomic::Ordering::SeqCst);
+    let mut stopped = 0;
+    if on {
+        let ids: Vec<String> = runtimes().lk().keys().cloned().collect();
+        stopped = ids.len();
+        for id in ids {
+            stop(ctx, &id, "stopped");
+        }
+    }
+    record_pause(ctx, on)?;
+    ctx.emit("agents:paused", json!({ "paused": on }));
+    ctx.emit("agents:changed", json!({}));
+    Ok(json!({ "paused": on, "stopped": stopped }))
+}
+
+/// What a pause leaves in the database: the flag `init` restores after a restart, and reviews
+/// whose agent trees just died marked stopped instead of looking busy.
+fn record_pause(ctx: &Ctx, on: bool) -> Result<(), String> {
+    ctx.db.kv_set("agents.paused", if on { "1" } else { "0" })?;
+    if on {
+        ctx.db.exec("UPDATE pr_reviews SET state='stopped', finished=COALESCE(finished, ?1) WHERE state IN ('running','queued')", [crate::db::now()])?;
+    }
+    Ok(())
+}
+
+/// The pause gate itself, separate from the global so tests can check it without racing.
+fn admit(paused: bool) -> Result<(), String> {
+    if paused { Err(PAUSED_MSG.into()) } else { Ok(()) }
+}
+
 impl ProvisionAdmission {
     fn acquire(id: &str) -> Result<Self, String> {
+        admit(paused())?;
         if !provisioning().lk().insert(id.to_string()) {
             return Err("agent is already provisioning".into());
         }
@@ -1549,6 +1593,9 @@ pub(crate) fn message_body(text: &str, images: Value) -> Value {
 }
 
 pub async fn send_with_images(ctx: &Arc<Ctx>, id: &str, text: &str, images: Value) -> Result<Value, String> {
+    if paused() {
+        return Err(PAUSED_MSG.into());
+    }
     let r = rt(id)?;
     let _turn = r.turns.lock().await;
     if let Some(model) = ctx.db.kv_get(&next_model_key(id)).filter(|m| !m.is_empty()) {
@@ -1817,6 +1864,7 @@ pub fn shutdown(ctx: &Arc<Ctx>) {
 }
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
+    PAUSED.store(ctx.db.kv_get("agents.paused").as_deref() == Some("1"), std::sync::atomic::Ordering::SeqCst);
     // A previous run's agents have no HAL any more (HAL exits when our stdin
     // pipe closes, so a crashed Philium leaves no live HALs behind). Only agents cut off
     // mid-turn are interrupted: an idle agent had finished and must not be resumed.
@@ -2376,6 +2424,12 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
     let id = || agent_id(ctx, &args);
     match method {
         "list" => list(ctx),
+        "paused" => Ok(json!({ "paused": paused() })),
+        "pause_all" => {
+            let c = ctx.clone();
+            tokio::task::spawn_blocking(move || set_paused(&c, true)).await.map_err(|e| e.to_string())?
+        }
+        "resume_all" => set_paused(ctx, false),
         "names" => Ok(json!(free_names(ctx, 8))),
         "get" => {
             let id = id()?;
@@ -3116,6 +3170,26 @@ mod tests {
         assert_eq!(body["allow_browser"], true);
         assert_eq!(body["text"], "open a page");
         assert_eq!(body["images"], images);
+    }
+
+    #[test]
+    fn pause_gate_refuses_admission_only_while_paused() {
+        assert_eq!(admit(true).err().as_deref(), Some(PAUSED_MSG));
+        assert!(admit(false).is_ok());
+    }
+
+    /// Checks only what a pause stores. The process-wide flag is never set in tests: they run
+    /// in parallel and others would see a paused gate.
+    #[test]
+    fn pause_persists_and_stops_running_reviews() {
+        let ctx = Ctx::test();
+        crate::release::pr_review::init(&ctx).unwrap();
+        ctx.db.exec("INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,started) VALUES('rv','r','o',1,'b','h','running',0)", []).unwrap();
+        record_pause(&ctx, true).unwrap();
+        assert_eq!(ctx.db.kv_get("agents.paused").as_deref(), Some("1"), "survives a restart");
+        assert_eq!(ctx.db.query("SELECT state FROM pr_reviews WHERE id='rv'", []).unwrap()[0]["state"], "stopped");
+        record_pause(&ctx, false).unwrap();
+        assert_eq!(ctx.db.kv_get("agents.paused").as_deref(), Some("0"));
     }
 
     #[tokio::test]

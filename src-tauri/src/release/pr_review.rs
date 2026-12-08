@@ -431,6 +431,9 @@ fn parse_pr_url(url: &str, expected: &str) -> Result<i64, String> {
 
 /// Start a review for a PR, or reuse one already running at the same head.
 async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result<Value, String> {
+    if agents::paused() {
+        return Err(agents::PAUSED_MSG.into());
+    }
     let origin = origin_for(ctx, repo)?;
     let login = crate::release::release_intake::require_login(&origin)?;
     let snapshot = pr_github::snapshot(&origin, pr).await?;
@@ -1223,6 +1226,9 @@ fn check_budgets(ctx: &Arc<Ctx>) {
 }
 
 async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
+    if agents::paused() {
+        return Ok(());
+    }
     let auto = ctx.db.kv_get("pr_review.auto").as_deref() == Some("1");
     let repos = ctx.db.query("SELECT id,remote_url FROM repos", [])?;
     for repo in &repos {

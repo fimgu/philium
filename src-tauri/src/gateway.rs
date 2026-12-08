@@ -575,6 +575,10 @@ async fn proxy(
             }
     }
     let agent = credential.map(|(name, _)| name);
+    // Backstop for "Pause all agents": a HAL that outlived its stop cannot spend.
+    if agent.is_some() && crate::agents::paused() {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "philium_paused", crate::agents::PAUSED_MSG.into());
+    }
     let Some(route) = gw.routes.rd().get(&provider).cloned() else {
         return error_response(StatusCode::NOT_FOUND, "philium_route", format!("unknown provider {provider}"));
     };

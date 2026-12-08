@@ -4,7 +4,7 @@
 import { render } from "solid-js/web";
 import { For, Show, createSignal, createMemo, createEffect, lazy, Suspense, onMount, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ToastHost, ConfirmHost, Guard, Modal, Menu, toast, cleanError } from "./ui/kit.jsx";
+import { ToastHost, ConfirmHost, Guard, Modal, Menu, toast, cleanError, confirm } from "./ui/kit.jsx";
 import { ImproveHost } from "./ui/improve.jsx";
 import { UpdateBanner } from "./ui/update.jsx";
 import { Icon } from "./ui/icons.jsx";
@@ -230,6 +230,24 @@ function App() {
       .catch(() => {});
   };
   useEvent("settings", loadShellSettings);
+  // Global kill switch: stops every agent and blocks new ones and their model requests.
+  const [paused, setPaused] = createSignal(false);
+  rpc("agents.paused", {}, { local: true }).then((r) => setPaused(!!r?.paused)).catch(() => {});
+  useEvent("agents:paused", (p) => setPaused(!!p?.paused));
+  const togglePause = async () => {
+    try {
+      if (paused()) {
+        await rpc("agents.resume_all", {}, { local: true });
+        toast("Agents can run again. Stopped agents stay stopped until you resume them.");
+      } else {
+        if (!(await confirm("Pause all agents?", "Every running agent and review stops now. No agent can start or call a model until you resume.", { danger: true, ok: "Pause all" }))) return;
+        const r = await rpc("agents.pause_all", {}, { local: true });
+        toast(`Paused. Stopped ${r?.stopped ?? 0} agent${r?.stopped === 1 ? "" : "s"}.`);
+      }
+    } catch (e) {
+      toast(cleanError(e), "bad");
+    }
+  };
   const workbenchScreens = createMemo(() => SCREENS.filter((s) => s.group === "workbench"));
   const systemScreens = createMemo(() =>
     SCREENS.filter((s) => s.group === "system" && (!s.optional || (s.optional === "show_workday" && showWorkday()))),
@@ -335,6 +353,10 @@ function App() {
         <button type="button" class="sidebar-new" onClick={() => go("agents", { spawn: true })} title={`New agent (${shortcutLabel("agent.new")})`}>
           <span class="sidebar-new-icon"><Icon name="plus" size={12} /></span>
           <span>New agent</span>
+        </button>
+        <button type="button" class={`sidebar-new${paused() ? " paused" : ""}`} onClick={togglePause} title={paused() ? "Let agents run again" : "Stop every agent and block new ones"}>
+          <span class="sidebar-new-icon"><Icon name={paused() ? "play" : "stop"} size={12} /></span>
+          <span>{paused() ? "Agents paused: resume" : "Pause all agents"}</span>
         </button>
         <button type="button" class="nav-item" onClick={() => setPalette(true)} title="Command palette">
           <Icon name="search" /> Search
