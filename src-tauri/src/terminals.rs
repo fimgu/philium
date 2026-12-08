@@ -68,7 +68,8 @@ fn manager(ctx: &Arc<Ctx>) -> Arc<Manager> {
             cv: Condvar::new(),
         });
         let weak = Arc::downgrade(&m);
-        std::thread::spawn(move || loop {
+        crate::supervisor::spawn_thread("terminal-flush", "terminals", "sends terminal output to the window", move |cancel| loop {
+            if cancel.is_cancelled() { break }
             let Some(m) = weak.upgrade() else { break };
             {
                 let mut dirty = m.dirty.lk();
@@ -234,6 +235,7 @@ fn open_in_repo(ctx: &Arc<Ctx>, o: Opts, repo_id: Option<&str>) -> Result<String
     let weak_mgr = Arc::downgrade(&mgr);
     let weak = Arc::downgrade(ctx);
     let tid = id.clone();
+    // unsupervised: reads one terminal and ends when its pty closes.
     std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0; 8192];

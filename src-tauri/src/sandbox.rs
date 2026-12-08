@@ -626,6 +626,7 @@ async fn test_profile(ctx: &Arc<Ctx>) -> Result<Value, String> {
     // Local upstream so the "allowed host via proxy" probe works offline.
     let up = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let up_port = up.local_addr().map_err(|e| e.to_string())?.port();
+    // unsupervised: the self-check's local upstream, aborted when the check ends.
     let srv = tokio::spawn(async move {
         while let Ok((mut s, _)) = up.accept().await {
             let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;

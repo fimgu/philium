@@ -81,10 +81,6 @@ pub fn list(db: &Db) -> Result<Vec<Repo>, String> {
     })
 }
 
-pub fn exists(db: &Db, id: &str) -> bool {
-    get(db, id).ok().flatten().is_some()
-}
-
 /// Register a checkout. `path` must be unique.
 pub fn insert(db: &Db, id: &str, name: &str, path: &str, default_branch: &str, remote_url: Option<&str>, root_commits: Option<&str>) -> Result<Repo, String> {
     db.exec(
@@ -149,7 +145,7 @@ mod tests {
         insert(&db, "r0", "alpha", "/src/alpha", "main", None, None).unwrap();
         assert_eq!(list(&db).unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r0", "r1"]);
         delete(&db, "r1").unwrap();
-        assert!(!exists(&db, "r1"));
+        assert!(get(&db, "r1").unwrap().is_none());
         assert!(get(&db, "missing").unwrap().is_none());
     }
 

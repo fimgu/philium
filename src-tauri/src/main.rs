@@ -54,6 +54,7 @@ mod util;
 mod publish;
 mod stats;
 mod storage;
+mod supervisor;
 mod shims;
 mod terminals;
 mod workspace;
@@ -222,6 +223,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "routing" => routing::call(&ctx, m, args).await,
         "storage" => storage::call(&ctx, m, args).await,
         "reaper" => reaper::call(&ctx, m, args).await,
+        "supervisor" => supervisor::call(m, args).await,
         "library" => library::call(&ctx, m, args).await,
         "skills" => skills::call(&ctx, m, args).await,
         "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
@@ -416,7 +418,7 @@ fn main() {
             // Live activity -> UI and stats.
             let mut rx = gateway.events.subscribe();
             let c2 = ctx.clone();
-            tauri::async_runtime::spawn(async move {
+            supervisor::spawn("activity", "app", "records gateway activity and shows it live", async move {
                 loop {
                     match rx.recv().await {
                         Ok(a) => {
@@ -432,7 +434,7 @@ fn main() {
             // Live stream progress -> conversation activity indicator.
             let mut prx = gateway.progress.subscribe();
             let c3 = ctx.clone();
-            tauri::async_runtime::spawn(async move {
+            supervisor::spawn("progress", "app", "shows streaming progress in conversations", async move {
                 loop {
                     match prx.recv().await {
                         Ok(p) => c3.emit("gateway:progress", p),
@@ -444,7 +446,7 @@ fn main() {
 
             // Keep store.db-wal from growing without bound between restarts.
             let c_wal = ctx.clone();
-            tauri::async_runtime::spawn(async move {
+            supervisor::spawn("wal-checkpoint", "app", "keeps the database log small every 10 minutes", async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                     let c = c_wal.clone();
@@ -484,7 +486,7 @@ fn main() {
 
             // Desk HAL watcher: surface a crash and restart it with backoff.
             let c4 = ctx.clone();
-            tauri::async_runtime::spawn(async move {
+            supervisor::spawn("desk-watcher", "app", "restarts the desk agent's HAL when it crashes", async move {
                 let mut backoff = 2u64;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
@@ -505,7 +507,7 @@ fn main() {
             // Provider changes -> restart desk HAL if its model list changed.
             let mut changes = ctx.changes.subscribe();
             let c3 = ctx.clone();
-            tauri::async_runtime::spawn(async move {
+            supervisor::spawn("changes", "app", "forwards setting changes to the window and the desk agent", async move {
                 while let Ok(what) = changes.recv().await {
                     // Some UI listeners subscribe to bare notify topics.
                     if ctx::forwards_to_ui(&what) {
@@ -548,6 +550,7 @@ fn main() {
                 let handle = std::thread::Builder::new()
                     .name("philium-shutdown".into())
                     .spawn(move || {
+                        supervisor::shutdown();
                         agents::shutdown(&ctx);
                         terminals::shutdown(&ctx);
                         let _ = reaper::shutdown(&ctx);

@@ -427,7 +427,7 @@ pub fn switch_target(ctx: &Ctx, helper: &Value, parent: &Value, limited: &str, n
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     let mut rx = ctx.gateway.events.subscribe();
     let c = ctx.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::supervisor::spawn("routing", "routing", "moves routed helpers off a provider that hit its limit", async move {
         loop {
             let a = match rx.recv().await {
                 Ok(a) => a,

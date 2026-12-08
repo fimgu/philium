@@ -18,7 +18,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     }
     let weak = Arc::downgrade(ctx);
     // init runs on the main thread outside any Tokio context, so use Tauri's runtime.
-    tauri::async_runtime::spawn(async move {
+    crate::supervisor::spawn("review-watcher", "pr_review", "checks watched pull requests and budgets every 2 minutes", async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             let Some(ctx) = weak.upgrade() else { break };

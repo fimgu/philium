@@ -120,6 +120,7 @@ Key choice: **Philium offers its services to agents as MCP tools**, served by th
 | Browser Manager | One webview, created on first use. Agents take a lease to drive it. The user can take over. |
 | Gateway and Guard | Exists today. Gains per-agent attribution, budgets and rate limits. |
 | Provider Registry | Provider types, credentials (keychain), live model discovery and caching. |
+| Background Supervisor | `supervisor.rs`. Every background loop is a named job with an owner and a reason. `supervisor.list` and `supervisor.cancel` show and stop them, and exit cancels all of them. A scan test fails on a loop spawned any other way. |
 | Stats Store | Per-request usage rows in SQLite, kept 30 days. Read by review budgets. |
 
 ## 4. Domain model

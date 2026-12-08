@@ -367,15 +367,14 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // In the background: removing a hundred gigabytes of old cache takes minutes, and the
     // window must not wait for it. Nothing it removes can be in use (see `RECENT`).
     let c = ctx.clone();
-    std::thread::spawn(move || {
+    crate::supervisor::spawn_thread("storage", "storage", "trims caches at start and then periodically", move |cancel| {
         let out = clean(&c, true);
         if out["freed"].as_u64().unwrap_or(0) > 0 || out["steps"].as_array().is_some_and(|s| !s.is_empty()) {
             c.log_event("storage_cleaned", None, &out);
         }
         // A long session with many agents grows caches far past the budget before the next
         // start, so the same rules run again while Philium is open. Safe for the same reason.
-        loop {
-            std::thread::sleep(PERIODIC);
+        while cancel.sleep(PERIODIC) {
             let out = clean(&c, false);
             if out["freed"].as_u64().unwrap_or(0) > 0 {
                 c.log_event("storage_cleaned", None, &out);

@@ -176,6 +176,7 @@ impl Gateway {
     pub fn new(token: String, log_file: Option<PathBuf>) -> Arc<Self> {
         let log_tx = log_file.map(|path| {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Activity>(512);
+            // unsupervised: writes the activity log and ends when the gateway drops its sender.
             std::thread::Builder::new()
                 .name("philium-gateway-log".into())
                 .spawn(move || {

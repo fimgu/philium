@@ -187,6 +187,7 @@ fn refresh_branches(path: &Path, timeout: Duration, env: &[(String, String)]) ->
     let mut child = command.spawn().map_err(|e| format!("git fetch: {e}"))?;
     let mut stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
+    // unsupervised: drains one git fetch's stderr and ends with it.
     std::thread::spawn(move || {
         use std::io::Read;
         let mut message = Vec::new();

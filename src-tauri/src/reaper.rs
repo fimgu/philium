@@ -22,9 +22,7 @@ const TERM_GRACE_POLLS: u32 = if cfg!(test) { 10 } else { 50 };
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     let weak = Arc::downgrade(ctx);
-    std::thread::Builder::new()
-        .name("philium-reaper".into())
-        .spawn(move || {
+    crate::supervisor::spawn_thread("reaper", "reaper", "stops processes left by agents that are gone", move |cancel| {
             if let Some(ctx) = weak.upgrade() {
                 let stale = reap_stale_processes(&ctx);
                 if !stale["removed"].as_array().map_or(true, |a| a.is_empty())
@@ -33,7 +31,9 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
                     ctx.log_event("reaper:stale_processes", None, &stale);
                 }
             }
-            std::thread::sleep(Duration::from_secs(15));
+            if !cancel.sleep(Duration::from_secs(15)) {
+                return;
+            }
             let mut tick = 0u64;
             loop {
                 let Some(ctx) = weak.upgrade() else { break };
@@ -47,10 +47,11 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
                 }
                 drop(ctx);
                 tick = tick.wrapping_add(1);
-                std::thread::sleep(Duration::from_secs(300));
+                if !cancel.sleep(Duration::from_secs(300)) {
+                    break;
+                }
             }
-        })
-        .map_err(|e| e.to_string())?;
+        });
     Ok(())
 }
 fn is_executable(path: &Path) -> bool {

@@ -89,7 +89,7 @@ pub fn restart(ctx: &Arc<Ctx>) -> Result<Value, String> {
 /// Check shortly after launch, then every few hours. Preview builds never update.
 pub fn spawn_background(ctx: Arc<Ctx>) {
     if cfg!(debug_assertions) || std::env::var_os("PHILIUM_PREVIEW").is_some() { return; }
-    tauri::async_runtime::spawn(async move {
+    crate::supervisor::spawn("updater", "app", "checks for a new Philium every few hours", async move {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         loop {
             let _ = check(&ctx, true).await;

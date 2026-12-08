@@ -742,7 +742,7 @@ async fn start_chatgpt(ctx: &Arc<Ctx>) -> Result<Value, String> {
     }
     open_browser(OPENAI_VERIFY_URL);
     let (c, id2, code2) = (ctx.clone(), id.clone(), code.clone());
-    tauri::async_runtime::spawn(async move {
+    crate::supervisor::spawn("chatgpt-signin", "oauth", "waits up to 15 minutes for the device code to be approved", async move {
         let poll = async {
             loop {
                 let r = cl.post(format!("{OPENAI_ISSUER}/api/accounts/deviceauth/token")).json(&json!({ "device_auth_id": dev_id, "user_code": code2 })).send().await.map_err(|e| e.without_url().to_string())?;
