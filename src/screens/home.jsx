@@ -56,7 +56,6 @@ function GlobalHome() {
   const [stats, st] = createResource(() => rpc("stats.summary", { range: "24h" }).catch(() => null));
   const [events, ev] = createResource(() => rpc("app.events", { limit: 30 }).catch(() => []));
   const [disk] = createResource(() => rpc("app.disk").catch(() => null));
-  const [libStatus, libSt] = createResource(() => rpc("library.status", {}, { local: true }).catch(() => null));
   const [spawn, setSpawn] = createSignal(false);
   const [quickBrief, setQuickBrief] = createSignal("");
   const [quickRepo, setQuickRepo] = createSignal("");
@@ -87,7 +86,6 @@ function GlobalHome() {
   useVisibleEvent("reaper:proposals", () => pr.refetch(), { debounceMs: 200 });
   useVisibleEvent("reaper:changed", () => { pr.refetch(); lk.refetch(); }, { debounceMs: 200 });
   useVisibleEvent("agents:changed", () => lk.refetch(), { debounceMs: 300 });
-  useVisibleEvent("library", () => libSt.refetch(), { debounceMs: 300 });
 
   const live = createMemo(() => (agents() ?? []).filter((a) => a.live));
   const waiting = createMemo(() => (agents() ?? []).filter((a) => a.state === "waiting"));
@@ -100,19 +98,17 @@ function GlobalHome() {
   const guardHits = createMemo(() => (events() ?? []).filter((e) => /guard|blocked|denied/.test(e.kind)));
   const totals = () => stats()?.totals ?? {};
   const diskTotal = () => Object.values(disk() ?? {}).reduce((s, v) => s + (v.bytes ?? 0), 0);
-  const proposedMemories = () => Number(libStatus()?.proposed ?? 0);
-  const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length + (proposedMemories() > 0 ? 1 : 0);
+  const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length;
 
   const [setupRaw, su] = createResource(async () => {
-    const [models, github, runtimes, settings, skills, mcp] = await Promise.all([
-      rpc("library.models_status", {}, { local: true }).catch(() => null),
+    const [github, runtimes, settings, skills, mcp] = await Promise.all([
       rpc("setup.github", {}, { local: true }).catch(() => ({ installed: false, signed_in: false })),
       rpc("environments.runtimes", {}, { local: true }).catch(() => []),
       rpc("app.settings_get", {}, { local: true }).catch(() => ({})),
       rpc("skills.list", {}, { local: true }).then((r) => r?.skills?.length ?? 0).catch(() => 0),
       rpc("mcp.servers_list", {}, { local: true }).then((r) => r?.length ?? 0).catch(() => 0),
     ]);
-    return { models: models ?? { embed: { state: "missing" } }, github, runtimes: runtimes ?? [], notifications: settings?.notifications === "true", skills, mcp };
+    return { github, runtimes: runtimes ?? [], notifications: settings?.notifications === "true", skills, mcp };
   });
   useVisibleEvent("library", () => su.refetch(), { debounceMs: 500 });
   useVisibleEvent("mcp:changed", () => su.refetch(), { debounceMs: 500 });
@@ -236,13 +232,6 @@ function GlobalHome() {
                 </div>
               )}
             </For>
-            <Show when={proposedMemories() > 0}>
-              <div class="list-item" onClick={() => go("memory")}>
-                <Dot state="warn" /><Icon name="brain" size={12} />
-                <span class="grow small">{proposedMemories()} proposed memory update{proposedMemories() === 1 ? "" : "s"} waiting for review</span>
-                <Button size="sm">Review in Memory</Button>
-              </div>
-            </Show>
             <For each={leaked()}>
               {(r) => (
                 <div class="list-item">

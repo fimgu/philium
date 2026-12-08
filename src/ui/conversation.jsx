@@ -881,8 +881,7 @@ export function Composer(props) {
     const list = [
       { cmd: "/model", desc: "Switch model (0 tokens)", immediate: true, show: !!props.onSlashModel },
       { cmd: "/effort", desc: "Change reasoning effort (0 tokens)", args: true, show: !!(props.onEffort || props.onSpeed) },
-      { cmd: "/context", desc: "Open live Context & Memory inspector", immediate: true, show: !!props.onSlashContext },
-      { cmd: "/remember", desc: "Save a decision to memory (0 tokens)", args: true, show: !!props.onSlashRemember },
+      { cmd: "/context", desc: "Open the shared access panel", immediate: true, show: !!props.onSlashContext },
       { cmd: "/fork", desc: "Fork a new agent from this workspace", args: true, show: !!props.onSlashFork },
       { cmd: "/compact", desc: "Compact conversation context", immediate: true, show: !!props.onSlashCompact },
       { cmd: "/skill", desc: "Run a saved skill: /skill <name> [task]", args: true, show: true },
@@ -923,13 +922,10 @@ export function Composer(props) {
       return { kind: "model", label: "Press Enter to choose from a list, or type a name: /model <name>. Switching costs no tokens." };
     }
     if (t.startsWith("/context") && props.onSlashContext) {
-      return { kind: "context", label: "Open the live Context Slate Inspector (budget, active facts, working note). 0 tokens." };
-    }
-    if (t.startsWith("/remember") && props.onSlashRemember) {
-      return { kind: "remember", label: "Save a direct decision to the fact ledger: /remember [key=]decision text. 0 tokens." };
+      return { kind: "context", label: "Open the shared access panel. 0 tokens." };
     }
     if (t.startsWith("/fork") && props.onSlashFork) {
-      return { kind: "fork", label: "Fork a new agent on this workspace with the current working handoff: /fork [brief]" };
+      return { kind: "fork", label: "Fork a new agent on this workspace: /fork [brief]" };
     }
     if (t.startsWith("/skill")) {
       return { kind: "skill", label: "Send with a skill from the Skills screen: /skill <name> [task]" };
@@ -1043,12 +1039,6 @@ export function Composer(props) {
     if (!attached.length && /^\/context(\s+.*)?$/i.test(t) && props.onSlashContext) {
       await props.onSlashContext();
       clearSentDraft(target, draft, attached);
-      return;
-    }
-    if (!attached.length && /^\/remember(\s+.*)?$/i.test(t) && props.onSlashRemember) {
-      const arg = t.replace(/^\/remember\s*/i, "").trim();
-      const ok = await props.onSlashRemember(arg);
-      if (ok !== false) clearSentDraft(target, draft, attached);
       return;
     }
     if (!attached.length && /^\/fork(\s+.*)?$/i.test(t) && props.onSlashFork) {

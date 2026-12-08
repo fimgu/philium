@@ -11,65 +11,33 @@ import { McpServersSection } from "./mcp-servers.jsx";
 import { HelperModelsSection } from "./helper-models.jsx";
 import { Cleanup } from "./cleanup.jsx";
 import { useUpdate, UpdateControls } from "../ui/update.jsx";
-import { modelsSummary, retrievalInUse, customServerFields } from "../lib/memory-format.js";
 
-function LocalModelsRow() {
-  const [st, setSt] = createSignal(null);
-  const [busy, setBusy] = createSignal(false);
-  let timer;
-  const info = () => modelsSummary(st());
-  async function load() {
-    clearTimeout(timer);
-    const r = await rpc("library.models_status", {}, { local: true }).catch(() => null);
-    setSt(r);
-    if (modelsSummary(r).downloading) timer = setTimeout(load, 1500);
-  }
-  async function download() {
-    setBusy(true);
-    try { await rpc("library.models_download", { enabled: true }, { local: true }); }
-    catch (e) { toast(String(e), "danger"); }
-    finally { setBusy(false); load(); }
-  }
+function StandingRulesSection() {
+  const [draft, setDraft] = createSignal("");
+  const [isDefault, setIsDefault] = createSignal(true);
+  const [saving, setSaving] = createSignal(false);
+  const load = () => rpc("library.rules_get", {}, { local: true })
+    .then((r) => { setDraft(r?.rules ?? ""); setIsDefault(!!r?.is_default); })
+    .catch(() => null);
   onMount(load);
-  onCleanup(() => clearTimeout(timer));
-  return (
-    <div class="ws-row">
-      <div class="col" style={{ gap: "2px" }}>
-        <strong style={{ "font-size": "12px" }}>Local search models</strong>
-        <span class="xs faint">On-device embedding and reranking, about 90 MB, downloaded once.</span>
-      </div>
-      <div class="ws-actions">
-        <Badge title={st()?.embed?.error || st()?.rerank?.error || ""} tone={info().state === "ready" ? "secure" : info().state === "failed" ? "strict" : ""}>{info().text}</Badge>
-        <Show when={info().action}>
-          <Button size="sm" busy={busy()} onClick={download}>{info().action}</Button>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
-function DreamingRow() {
-  const [cfg, setCfg] = createSignal(null);
-  const load = () => rpc("library.dream_config_get", {}, { local: true }).then(setCfg).catch(() => null);
-  async function save(patch) {
-    try { setCfg(await rpc("library.dream_config_set", patch, { local: true })); }
-    catch (e) { toast(String(e), "danger"); load(); }
+  async function save(e) {
+    e.preventDefault();
+    setSaving(true);
+    try { await rpc("library.rules_set", { rules: draft() }); toast("Rules saved", "secure"); load(); }
+    catch (err) { toast(String(err), "danger"); }
+    finally { setSaving(false); }
   }
-  onMount(load);
   return (
-    <div class="ws-row">
-      <div class="col" style={{ gap: "2px" }}>
-        <strong style={{ "font-size": "12px" }}>Dreaming</strong>
-        <span class="xs faint">When a workspace is idle, re-read recent sessions to fix, merge and re-rank its memories.</span>
-      </div>
-      <div class="ws-actions">
-        <Show when={cfg()}>
-          <Input type="number" min="0" step="10000" style={{ width: "96px" }} title="Daily token budget per workspace" value={String(cfg().daily_tokens)} onChange={(e) => save({ daily_tokens: Math.max(0, parseInt(e.currentTarget.value, 10) || 0) })} />
-          <span class="xs faint">tokens/day</span>
-          <Toggle on={!!cfg().enabled} label="" onChange={(v) => save({ enabled: v })} />
-        </Show>
-      </div>
-    </div>
+    <section class="ws-section">
+      <h2>Standing rules</h2>
+      <p class="xs dim">Added to every Standard agent's instructions.{isDefault() ? " Showing the built-in default." : ""}</p>
+      <form class="col" style={{ gap: "8px" }} onSubmit={save}>
+        <TextArea rows={8} value={draft()} onValue={setDraft} class="mono" />
+        <div class="row" style={{ "justify-content": "flex-end" }}>
+          <Button size="sm" variant="primary" type="submit" busy={saving()}>Save rules</Button>
+        </div>
+      </form>
+    </section>
   );
 }
 
@@ -458,204 +426,6 @@ function PlaybooksSection(props) {
   );
 }
 
-function MemoryEmbeddingsSection(props) {
-  const [cfg, setCfg] = createSignal(null);
-  const [embProvider, setEmbProvider] = createSignal("");
-  const [embEndpoint, setEmbEndpoint] = createSignal("");
-  const [embModel, setEmbModel] = createSignal("");
-  const [rrProvider, setRrProvider] = createSignal("");
-  const [rrEndpoint, setRrEndpoint] = createSignal("");
-  const [rrModel, setRrModel] = createSignal("");
-  const [memBusy, setMemBusy] = createSignal(false);
-  const [reindexing, setReindexing] = createSignal(false);
-  const [memErr, setMemErr] = createSignal("");
-
-  const trustedProviders = createMemo(() =>
-    (props.providers ?? []).filter((p) => p && p.enabled !== 0 && p.enabled !== false && p.trusted !== false),
-  );
-
-  const providerOptions = (current) => {
-    const list = trustedProviders();
-    const opts = [
-      { value: "", label: "Auto / Direct loopback" },
-      ...list.map((p) => ({ value: p.id, label: p.name || p.id })),
-    ];
-    if (current && !opts.some((o) => o.value === current)) {
-      opts.push({ value: current, label: current });
-    }
-    return opts;
-  };
-
-  async function loadConfig() {
-    setMemErr("");
-    try {
-      const c = await rpc("library.config_get", {}, { local: true });
-      if (!c) return;
-      setCfg(c);
-      const f = customServerFields(c);
-      setEmbProvider(f.embProvider);
-      setEmbEndpoint(f.embEndpoint);
-      setEmbModel(f.embModel);
-      setRrProvider(f.rrProvider);
-      setRrEndpoint(f.rrEndpoint);
-      setRrModel(f.rrModel);
-    } catch {
-      // Degrade gracefully if backend config_get is unavailable.
-    }
-  }
-
-  async function saveConfig() {
-    setMemBusy(true);
-    setMemErr("");
-    try {
-      await rpc("library.config_set", {
-        embedding_provider: embProvider().trim(),
-        embedding_endpoint: embEndpoint().trim(),
-        embedding_model: embModel().trim(),
-        rerank_provider: rrProvider().trim(),
-        rerank_endpoint: rrEndpoint().trim(),
-        rerank_model: rrModel().trim(),
-      });
-      await loadConfig();
-      toast("Memory retrieval config saved", "good");
-    } catch (e) {
-      setMemErr(String(e));
-      toast(String(e), "danger");
-    } finally {
-      setMemBusy(false);
-    }
-  }
-
-  async function runReindex() {
-    setReindexing(true);
-    setMemErr("");
-    try {
-      const res = await rpc("library.reindex", {});
-      await loadConfig();
-      const label = res?.embed_model || res?.mode || "Lexical (FTS5)";
-      toast(`Reindexed ${res?.indexed ?? 0} memories (${label})`, "good");
-    } catch (e) {
-      setMemErr(String(e));
-      toast(String(e), "danger");
-    } finally {
-      setReindexing(false);
-    }
-  }
-
-  onMount(loadConfig);
-
-  const activeEmbed = () => cfg()?.active_embed_model || "";
-  const rerankerOn = () => Boolean(cfg()?.reranker_active || cfg()?.active_rerank_model);
-
-  return (
-    <section class="ws-section">
-      <details onToggle={(e) => e.currentTarget.open && loadConfig()}>
-        <summary class="ws-row" style={{ cursor: "pointer" }}>
-          <strong>Memory Embeddings &amp; Reranker</strong>
-          <div class="ws-actions">
-            <Badge tone={activeEmbed() ? "secure" : ""}>
-              {activeEmbed() || "Lexical (FTS5)"}
-            </Badge>
-            <Badge
-              tone={rerankerOn() ? "secure" : ""}
-              title={cfg()?.active_rerank_model ? `Active reranker: ${cfg().active_rerank_model}` : "Cross-encoder reranker off"}
-            >
-              {rerankerOn() ? "Reranker: Active" : "Reranker: Off"}
-            </Badge>
-          </div>
-        </summary>
-        <div class="col" style={{ gap: "14px", "margin-top": "14px" }}>
-          <p class="ws-row" data-testid="retrieval-in-use">
-            <span>
-              In use: embedder <code>{retrievalInUse(cfg()).embed}</code>, reranker <code>{retrievalInUse(cfg()).rerank}</code>
-            </span>
-            <Button busy={reindexing() || props.busy} onClick={runReindex}>
-              Reindex
-            </Button>
-          </p>
-          <LocalModelsRow />
-          <DreamingRow />
-          <Show when={memErr()}>
-            <div class="ws-alert" role="alert">{memErr()}</div>
-          </Show>
-          <details open={customServerFields(cfg()).open}>
-            <summary class="ws-muted" style={{ cursor: "pointer" }}>Use a different model server</summary>
-            <div class="col" style={{ gap: "14px", "margin-top": "10px" }}>
-          <p class="ws-muted">
-            Only needed to replace the local models. Remote providers route via Philium&apos;s gateway; direct endpoints must be localhost/loopback.
-          </p>
-          <div class="ws-row">
-            <Field label="Embedding provider" hint="Trusted gateway provider, or leave on Auto for loopback.">
-              <Select
-                value={embProvider()}
-                options={providerOptions(embProvider())}
-                onValue={setEmbProvider}
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-            <Field label="Loopback endpoint" hint="Localhost only (e.g. http://127.0.0.1:11434/v1/embeddings).">
-              <Input
-                mono
-                value={embEndpoint()}
-                onValue={setEmbEndpoint}
-                placeholder="http://127.0.0.1:11434/v1/embeddings"
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-            <Field label="Embedding model" hint="e.g. bge-m3, Qwen3-Embedding-0.6B">
-              <Input
-                mono
-                value={embModel()}
-                onValue={setEmbModel}
-                placeholder="bge-m3"
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-          </div>
-          <div class="ws-row">
-            <Field label="Reranker provider" hint="Optional cross-encoder via trusted provider.">
-              <Select
-                value={rrProvider()}
-                options={providerOptions(rrProvider())}
-                onValue={setRrProvider}
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-            <Field label="Reranker endpoint" hint="Optional loopback /rerank endpoint.">
-              <Input
-                mono
-                value={rrEndpoint()}
-                onValue={setRrEndpoint}
-                placeholder="http://127.0.0.1:8080/rerank"
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-            <Field label="Reranker model" hint="e.g. bge-reranker-v2-m3, Qwen3-Reranker-0.6B">
-              <Input
-                mono
-                value={rrModel()}
-                onValue={setRrModel}
-                placeholder="bge-reranker-v2-m3"
-                disabled={memBusy() || props.busy}
-              />
-            </Field>
-          </div>
-          <div class="ws-row">
-            <span />
-            <div class="ws-actions">
-              <Button variant="primary" busy={memBusy() || props.busy} onClick={saveConfig}>
-                Save
-              </Button>
-            </div>
-          </div>
-            </div>
-          </details>
-        </div>
-      </details>
-    </section>
-  );
-}
-
 export default function Settings() {
   const store = useStore();
   const status = () => store.status() ?? {};
@@ -725,7 +495,6 @@ export default function Settings() {
     ["models", "Models & Helpers"],
     ["security", "Security & Sandbox"],
     ["tools", "Playbooks & MCP"],
-    ["memory", "Memory & Search"],
     ["storage", "Storage & Cleanup"],
     ["about", "About"],
   ];
@@ -790,6 +559,7 @@ export default function Settings() {
                 <Toggle on={value("build.go_trimpath", "true") === "true"} disabled={busy()} label="Share Go build cache" onChange={(v) => save("build.go_trimpath", v ? "true" : "false")} />
               </Field>
             </section>
+            <StandingRulesSection />
           </Show>
           <Show when={showSec("models")}>
             <HelperModelsSection repos={store.repos() ?? []} models={models()} parentModel={model()} busy={busy()} />
@@ -800,9 +570,6 @@ export default function Settings() {
           <Show when={showSec("tools")}>
             <PlaybooksSection busy={busy()} />
             <McpServersSection repos={store.repos() ?? []} />
-          </Show>
-          <Show when={showSec("memory")}>
-            <MemoryEmbeddingsSection providers={store.providers()} busy={busy()} />
           </Show>
           <Show when={showSec("storage")}>
             <Storage refreshTick={storageTick()} />

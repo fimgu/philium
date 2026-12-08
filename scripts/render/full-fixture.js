@@ -88,7 +88,7 @@ names.forEach((name, i) => {
     title: briefs[i % briefs.length], task_title: briefs[i % briefs.length], task_id: `t${i + 1}`,
     created_at: now - (i * 37 + 5) * min, last_active_at: now - (i % 11) * 3 * min,
     parent_id: parent?.id ?? null, parent_name: parent?.name ?? null,
-    effort: pick(["low", "default", "high"]), memory_count: i % 5, has_working_note: i % 4 === 0,
+    effort: pick(["low", "default", "high"]),
     warnings: state === "waiting" ? [{ kind: "waiting", severity: "med", text: "Waiting for your approval" }] : i % 6 === 2 ? [warnKinds[i % warnKinds.length]] : i % 17 === 4 ? warnKinds.slice(0, 3) : [],
     kv: { hit: +(0.4 + rnd() * 0.55).toFixed(2), warm: rnd() > 0.2 },
     rate_limited: i % 23 === 7,
@@ -228,11 +228,6 @@ const memTexts = [
   "Mobile release builds need JDK 21; CI caches Gradle under ~/.gradle.", "Search index rebuilds take ~40 minutes; run them off-peak.", "Design tokens come from tokens.css, not hardcoded hex.",
   "The cart drawer e2e test is flaky because of an animation; wait for [data-open=true].", "Docs site deploys from docs/ on merge to main.", "Never log full request bodies in the API; they contain PII.",
 ];
-const memories = Array.from({ length: 60 }, (_, i) => ({
-  id: `m${i + 1}`, title: memTexts[i % memTexts.length].split(/[;.]/)[0].slice(0, 48), content: memTexts[i % memTexts.length], category: memCats[i % memCats.length],
-  status: i % 15 === 7 ? "proposed" : "active", scope: i % 4 === 0 ? "global" : `repo:${repos[i % repos.length].id}`, trust_tier: pick(["verified", "observed", "user_direct", "agent_inferred"]),
-  created_at: (now - i * 9 * hr) / 1000, updated_at: (now - i * 2 * hr) / 1000, files: [],
-}));
 const skillDefs = [
   ["review-pr", "Review a pull request with real workflow testing and a coverage matrix."], ["release", "Bump the version, tag, publish and watch the release land."],
   ["nextjs-conventions", "Routing, data fetching and caching rules for acme/web."], ["db-migrations", "Write reversible Postgres migrations and verify them on a branch database."],
@@ -320,9 +315,6 @@ export const FULL = {
   "usage.accounts": usageAccounts,
   "skills.list": skills,
   "mcp.servers_list": mcp,
-  "library.list": memories,
-  "library.count": { count: memories.length },
-  "library.status": { memories: memories.length, proposed: memories.filter((m) => m.status === "proposed").length },
   "browser.tabs": browserTabs,
   "hal GET /sessions": sessions,
   ...Object.fromEntries(sessions.map((s, i) => [`hal GET /sessions/${s.id}/events`, i === 0 ? chatEvents : []])),

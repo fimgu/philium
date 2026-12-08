@@ -22,15 +22,6 @@ export function setupSteps(s = {}) {
     (repos?.length ?? 0) > 0 ? `${repos.length} added.` : "Point Philium at a project you work on.",
     "repos", false, !known(repos));
 
-  const m = s.models;
-  const parts = m ? [m.embed, m.rerank].filter(Boolean) : [];
-  const ready = parts.length > 0 && parts.every((p) => p.state === "ready");
-  const busy = parts.some((p) => p.state === "downloading");
-  const failed = parts.some((p) => p.state === "failed");
-  add("models", "Download local memory models", ready,
-    ready ? "Ready." : busy ? "Downloading now." : failed ? "The last download did not finish. Try again from Memory." : "Lets memory search work on this machine.",
-    "memory", false, !known(m));
-
   const gh = s.github;
   add("github", "Sign in to the GitHub CLI", gh?.signed_in,
     gh?.signed_in ? "Signed in." : gh?.installed ? "Installed. Run its auth login in a terminal." : "Not found on your PATH. Install it to review and publish pull requests.",

@@ -2,15 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setupSteps, setupComplete, setupVisible } from "./setup-steps.js";
 
-const ready = { state: "ready" };
 const done = {
-  providers: [{ id: "p" }], repos: [{ id: "r" }], models: { embed: ready, rerank: ready },
+  providers: [{ id: "p" }], repos: [{ id: "r" }],
   github: { installed: true, signed_in: true }, runtimes: [], notifications: false, skills: 0, mcp: 0,
 };
 
 test("a fresh install shows every step as not done", () => {
-  const rows = setupSteps({ providers: [], repos: [], models: { embed: { state: "missing" }, rerank: { state: "missing" } }, github: { installed: false }, runtimes: [], notifications: false, skills: 0, mcp: 0 });
-  assert.equal(rows.length, 7);
+  const rows = setupSteps({ providers: [], repos: [], github: { installed: false }, runtimes: [], notifications: false, skills: 0, mcp: 0 });
+  assert.equal(rows.length, 6);
   assert.ok(rows.every((r) => !r.done));
   assert.ok(setupVisible(rows));
   assert.match(rows.find((r) => r.id === "github").detail, /PATH/);
@@ -27,11 +26,8 @@ test("stays hidden while required state is still loading", () => {
   assert.ok(!setupVisible(setupSteps({ ...done, providers: undefined, repos: [] })));
 });
 
-test("models need both parts ready; downloading and installed-but-signed-out read calmly", () => {
-  const rows = setupSteps({ ...done, models: { embed: ready, rerank: { state: "downloading" } }, github: { installed: true, signed_in: false } });
-  const m = rows.find((r) => r.id === "models");
-  assert.equal(m.done, false);
-  assert.equal(m.detail, "Downloading now.");
+test("installed-but-signed-out GitHub reads calmly", () => {
+  const rows = setupSteps({ ...done, github: { installed: true, signed_in: false } });
   assert.match(rows.find((r) => r.id === "github").detail, /Installed/);
   assert.ok(setupVisible(rows));
 });

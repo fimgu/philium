@@ -33,13 +33,6 @@ mod hunks;
 mod inspect;
 mod hal;
 mod library;
-mod dream;
-mod local_models;
-mod memory_consolidation;
-mod memory_ledger;
-mod memory_skills;
-#[cfg(test)]
-mod memory_e2e_tests;
 mod mcp;
 mod mcp_servers;
 mod notify;
@@ -484,9 +477,6 @@ fn main() {
                 }
             }
 
-            // Memory's local embedder and reranker: fetched once in the background, then offline.
-            local_models::start(&ctx);
-            dream::start(&ctx);
             app.manage(App { ctx: ctx.clone() });
             let c_desk = ctx.clone();
             tauri::async_runtime::spawn_blocking(move || refresh_desk(&c_desk));
@@ -799,10 +789,8 @@ mod e2e {
         println!("real HAL image: forwarded upstream, stored as {sha}, scoped read ok, peer denied");
         h.stop();
 
-        // Exercise the production rules builder: standing instructions travel, archived memory does not.
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
+        // Exercise the production rules builder: standing instructions travel.
         crate::library::init(&ctx).unwrap();
-        crate::library::memory_save(&ctx, "Filip-pref-marker-7731 keep replies short", "preference", None, "test").unwrap();
         let adir = dir.join("agent-hal");
         let mut setup = providers::hal_setup(&ctx, &adir.join("hal"), &providers::ConfigOpts::default());
         setup.config["prompt"] = json!({ "extra": crate::agents::prompt_rules(&ctx, false) });
@@ -814,8 +802,7 @@ mod e2e {
         wait_turn(&ah, &sid).await;
         let bodies: Vec<String> = seen.lk()[before..].iter().map(|(_, b)| b.clone()).collect();
         assert!(bodies.iter().any(|b| b.contains("standing rules") && b.contains("skill_get review-pr")));
-        assert!(bodies.iter().all(|b| !b.contains("Filip-pref-marker-7731")));
-        println!("real HAL rules reached the recording recipient; archived personal memory did not");
+        println!("real HAL rules reached the recording recipient");
         ah.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -834,7 +821,6 @@ mod e2e {
         let router = gw.router();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let ctx = Ctx::new(db::Db::memory(), dir.path().join("data"), dir.path().join("root"), gw.clone(), addr);
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
         library::init(&ctx).unwrap();
         let p = Provider { id:"record".into(), name:"Loopback".into(), kind:Kind::OpenaiChat, base_url:url, trusted:true, guard:GuardMode::Redact, enabled:true, default_model:Some("up-model".into()) };
         providers::upsert(&ctx, &p).unwrap();

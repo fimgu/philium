@@ -328,3 +328,46 @@
   min-width: 0;
   flex-wrap: wrap;
 }
+
+/* Agent side panel. */
+.ctx-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 18px;
+  gap: 14px;
+}
+
+.ctx-section {
+  display: grid;
+  gap: 8px;
+}
+
+.ctx-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-faint);
+}
+
+.quiet-details summary {
+  list-style: none;
+}
+
+.quiet-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.access-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+}

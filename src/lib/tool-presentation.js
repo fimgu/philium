@@ -218,47 +218,6 @@ export function summarizeTool(tool, args, result, out = "", meta = null) {
       label = "Search";
       summary = truncate([a.query || a.pattern, a.glob || a.path || (a.grant_id ? `[${a.grant_id}]` : "")].filter(Boolean).join(" in "), 84);
       break;
-    case "memory_slate":
-      label = "Memory";
-      summary = truncate(`${repoPfx}${a.q ? `slate: ${collapseWs(a.q)}` : "context slate"}`, 84);
-      break;
-    case "memory_search":
-      label = "Memory";
-      summary = truncate(`${repoPfx}${collapseWs(a.q || "search")}`, 84);
-      break;
-    case "memory_save": {
-      label = "Remember";
-      const parts = [];
-      if (a.category) parts.push(`[${a.category}]`);
-      if (a.fact_key) parts.push(`${a.fact_key}:`);
-      if (a.content) parts.push(collapseWs(a.content));
-      summary = truncate(parts.join(" ") || "save memory", 84);
-      break;
-    }
-    case "memory_get": {
-      label = "Memory";
-      const n = Array.isArray(a.ids) ? a.ids.length : 0;
-      summary = n === 1 ? "read 1 memory" : `read ${n} memories`;
-      break;
-    }
-    case "memory_as_of":
-      label = "Memory";
-      summary = truncate(`as of ${a.at || ""}${a.q ? ` · ${collapseWs(a.q)}` : ""}`.trim(), 84);
-      break;
-    case "memory_procedures":
-      label = "Procedures";
-      summary = truncate(collapseWs(a.q || "active procedures"), 84);
-      break;
-    case "working_note_get":
-      label = "Handoff";
-      summary = truncate(`${repoPfx}read working note`, 84);
-      break;
-    case "working_note_set": {
-      label = "Handoff";
-      const fields = ["requirements", "decisions", "failed_attempts", "next_steps"].filter((k) => a[k]);
-      summary = truncate(`update ${fields.length ? fields.join(", ") : "working note"}`, 84);
-      break;
-    }
     case "access_request": {
       label = "Access";
       const scopes = Array.isArray(a.scopes) && a.scopes.length ? `(${a.scopes.join(", ")})` : "";

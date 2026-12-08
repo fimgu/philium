@@ -50,12 +50,11 @@ const social = base(1280, 640, `
  <img class="logo" src="${LOGO}" width="150" height="150">
  <div class="name" style="font-size:104px;margin-top:34px;line-height:1">Philium</div>
  <div class="tag" style="font-size:34px;margin-top:20px">One calm workspace for <span class="acc">all your coding agents</span>.</div>
- <div style="margin-top:36px;display:flex;gap:12px"><span class="pill">Parallel agents</span><span class="pill">Local memory</span><span class="pill">Any model</span><span class="pill">Private</span></div>
+ <div style="margin-top:36px;display:flex;gap:12px"><span class="pill">Parallel agents</span><span class="pill">PR review</span><span class="pill">Any model</span><span class="pill">Private</span></div>
 </div>`);
 
 const feats = [
   ["Parallel agents and swarms", "Run many agents side by side and let them coordinate on one plan."],
-  ["Local memory that dreams", "Memory stays on your machine and consolidates itself between sessions."],
   ["Skills and MCP", "Plug in reusable skills and any MCP server, no glue code."],
   ["Review and PR flow", "Diffs, reviews and pull requests without leaving the workspace."],
   ["Any model provider", "Bring the models you already use and switch freely."],

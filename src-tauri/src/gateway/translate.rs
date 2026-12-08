@@ -646,7 +646,7 @@ mod tests {
         assert_eq!(blocks["system"][1]["text"], "dev");
     }
 
-    /// Memory observation and dreaming send no tools. Anthropic refuses `tools: null`, so marking
+    /// Requests may send no tools. Anthropic refuses `tools: null`, so marking
     /// cache breakpoints must not add a key the request did not have.
     #[test]
     fn cache_breakpoints_add_no_missing_keys() {

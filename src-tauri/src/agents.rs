@@ -217,7 +217,6 @@ fn set_state(ctx: &Ctx, id: &str, state: &str) {
         rusqlite::params![id, state, now()],
     );
     ctx.emit("agents:changed", json!({ "id": id, "state": state }));
-    crate::dream::on_agent_state(ctx, id, state);
     crate::attention::refresh(ctx);
 }
 
@@ -298,8 +297,7 @@ fn shared_instructions(strict: bool) -> String {
          - Code: search with `rg` and `git grep` through `shell_run`, then read a bounded range rather than a whole file. Use `git diff` to see what you changed.\n\
          - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
-         - Memory: `memory_slate`, `memory_search`, `memory_save`, `working_note_get`, `working_note_set` manage repository facts and handoff notes (Standard mode only).\n\
-         - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, code index, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `code_*`, `memory_*`, `working_note_get`, `board_list`, `agent_status`.\n\
+         - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, code index, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `board_list`, `agent_status`.\n\
          - Tasks and people: `board_*` for tasks (claim before working, keep the lease alive), `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
          - Philium renders `mermaid`, `diff`, `svg`, `math` and `csv` blocks and GFM tables in your replies.\n\
          \n\
@@ -412,98 +410,6 @@ fn project_docs_prompt(repo_path: &Path) -> Option<String> {
         out.push('\n');
     }
     Some(out)
-}
-
-/// Post-prefix session context (due reminders + bounded working note + budgeted memory slate)
-/// placed AFTER `<!-- PHILIUM_CACHE_BREAK -->` so shared prefix KV caching stays intact.
-/// Strictly empty for Strict/untrusted agents.
-#[cfg(test)]
-pub(crate) fn agent_session_context(ctx: &Ctx, strict: bool, repo_id: Option<&str>) -> String {
-    agent_session_context_with_budget(ctx, strict, repo_id, None, "")
-}
-
-#[cfg(test)]
-pub(crate) fn agent_session_context_with_budget(
-    ctx: &Ctx,
-    strict: bool,
-    repo_id: Option<&str>,
-    model_ref: Option<&str>,
-    query: &str,
-) -> String {
-    if strict {
-        return String::new();
-    }
-    let mut out = String::new();
-    if let Some(reminders) = crate::library::session_start_reminders_prompt(ctx, repo_id) {
-        out.push_str(&reminders);
-    }
-    if let Some(rid) = repo_id.filter(|s| !s.is_empty()) {
-        if let Some(note) = crate::library::working_note_prompt(ctx, rid) {
-            out.push_str(&note);
-        }
-        let budget = crate::library::model_memory_budget(ctx, model_ref);
-        if let Ok(slate) = crate::library::build_context_slate(ctx, Some(rid), query, budget, false, false) {
-            // Keep rendered slate bounded cleanly to the per-model budget (~4 bytes/token, capped for prompt hygiene).
-            let max_slate_bytes = (budget * 4).clamp(1024, 12_000);
-            if let Some(block) = crate::library::format_slate_memories_prompt(&slate, max_slate_bytes) {
-                out.push_str(&block);
-            }
-            let shown: Vec<String> = slate["items"].as_array().map(|a| a.iter().filter_map(|i| i["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-            if let Some(index) = crate::library::memory_index_prompt(ctx, rid, &shown, crate::dream::INDEX_BUDGET, 4000) {
-                out.push_str(&index);
-            }
-        }
-    }
-    out
-}
-
-async fn agent_session_context_async(
-    ctx: &Arc<Ctx>,
-    strict: bool,
-    repo_id: Option<&str>,
-    model_ref: Option<&str>,
-    query: &str,
-) -> String {
-    if strict {
-        return String::new();
-    }
-    let mut out = String::new();
-    if let Some(reminders) = crate::library::session_start_reminders_prompt(ctx, repo_id) {
-        out.push_str(&reminders);
-    }
-    if let Some(rid) = repo_id.filter(|s| !s.is_empty()) {
-        if let Some(note) = crate::library::working_note_prompt(ctx, rid) {
-            out.push_str(&note);
-        }
-        let budget = crate::library::model_memory_budget(ctx, model_ref);
-        if let Ok(slate) = crate::library::build_context_slate_for_model_async(
-            ctx,
-            Some(rid),
-            query,
-            budget,
-            false,
-            false,
-            vec!["on_session_start".into()],
-            model_ref,
-        )
-        .await
-        {
-            let max_slate_bytes = (budget * 4).clamp(1024, 12_000);
-            if let Some(block) = crate::library::format_slate_memories_prompt(&slate, max_slate_bytes) {
-                out.push_str(&block);
-            }
-            let shown: Vec<String> = slate["items"].as_array().map(|a| a.iter().filter_map(|i| i["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-            if let Some(index) = crate::library::memory_index_prompt(ctx, rid, &shown, crate::dream::INDEX_BUDGET, 4000) {
-                out.push_str(&index);
-            }
-        }
-        if let Ok(dose) = crate::memory_skills::select_skill_dose(ctx, rid, query, model_ref) {
-            if let Some(proc_block) = crate::memory_skills::format_skill_dose_prompt(&dose, 2048) {
-                out.push_str(&proc_block);
-            }
-        }
-    }
-    out
 }
 
 /// Per-agent identity tail placed after the shared repo cache prefix.
@@ -759,7 +665,6 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         .and_then(|pid| get_row(ctx, pid))
         .and_then(|pr| pr["name"].as_str().map(str::to_string));
     let mut extra = prompt_rules(ctx, strict);
-    let seed_query = brief.as_deref().unwrap_or("");
     // Personal/imported memories are not standing rules. Agents may query ID-bound memory only.
     // Load project docs and session memory context concurrently to cut startup latency.
     let docs_fut = {
@@ -779,9 +684,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
                 .map_err(|e| e.to_string())
         }
     };
-    let mem_fut = agent_session_context_async(ctx, strict, row["repo_id"].as_str(), Some(&model_ref), seed_query);
-    let (docs_res, session_ctx) = tokio::join!(docs_fut, mem_fut);
-    if let Some(docs) = docs_res? {
+    if let Some(docs) = docs_fut.await? {
         extra.push_str(&docs);
     }
     extra.push_str("\n<!-- PHILIUM_CACHE_BREAK -->\n");
@@ -790,7 +693,6 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         extra.push_str("\n## Grill-me mode (enabled)\n");
         extra.push_str(crate::board::GRILL_ME);
     }
-    extra.push_str(&session_ctx);
     if let Some(grants_block) = crate::access::active_grants_prompt(ctx, id) {
         extra.push_str(&grants_block);
     }
@@ -1092,8 +994,6 @@ fn on_hal_exit(ctx: &Arc<Ctx>, id: &str, hal: &Arc<Hal>, reason: &str) {
     }
     crate::mcp::revoke(id);
     crate::access::cleanup_agent(ctx, id);
-    crate::library::clear_agent_reminder_state(id);
-    crate::library::schedule_session_observe(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     hal.stop();
     set_state(ctx, id, "failed");
@@ -1452,15 +1352,6 @@ fn apply_event(
         "turn.failed" => {
             ctx.log_event("agent_turn_failed", Some(id), &json!({ "error": ev["error"] }));
             let error = ev["error"].as_str().map(str::to_string).unwrap_or_else(|| ev["error"].to_string());
-            if let Some(arow) = get_row(ctx, id) {
-                if arow["strict"].as_i64() != Some(1) {
-                    let repo_id = arow["repo_id"].as_str().filter(|s| !s.is_empty());
-                    let rems = crate::library::error_reminders(ctx, repo_id, &error);
-                    if let Some(txt) = crate::library::format_trigger_reminders("on_error", &rems) {
-                        crate::library::push_agent_reminder(id, txt);
-                    }
-                }
-            }
             if rate_limited(&error) {
                 schedule_continue(ctx, id);
             } else {
@@ -1477,21 +1368,6 @@ fn apply_event(
             }
         }
         "context.compacted" => {
-            if let Some(arow) = get_row(ctx, id) {
-                if arow["strict"].as_i64() != Some(1) {
-                    crate::library::reset_agent_path_reminders(id);
-                    let repo_id = arow["repo_id"].as_str().filter(|s| !s.is_empty());
-                    let rems = crate::library::compaction_reminders(ctx, repo_id);
-                    if let Some(txt) = crate::library::format_trigger_reminders("on_compact", &rems) {
-                        crate::library::push_agent_reminder(id, txt);
-                    }
-                    if let Some(rid) = repo_id {
-                        if let Some(note) = crate::library::working_note_prompt(ctx, rid) {
-                            crate::library::push_agent_reminder(id, format!("[Post-compaction handoff]{note}"));
-                        }
-                    }
-                }
-            }
             flush_now = true;
         }
         // A step that went through: the limit is behind it.
@@ -1500,7 +1376,6 @@ fn apply_event(
                 let _ = ctx.db.kv_set(&retry_key(id), "");
                 ctx.emit("agents:changed", json!({ "id": id }));
             }
-            crate::library::schedule_session_observe(ctx, id);
             flush_now = true;
         }
         _ => {}
@@ -1746,8 +1621,6 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
     }
     crate::mcp::revoke(id);
     crate::access::cleanup_agent(ctx, id);
-    crate::library::clear_agent_reminder_state(id);
-    crate::library::schedule_session_observe(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     crate::board::release_agent(ctx, id);
     set_state(ctx, id, state);
@@ -1856,8 +1729,6 @@ struct LiveSnapshot {
     stats: HashMap<String, Value>,
     errors: HashMap<String, String>,
     retries: HashMap<String, Value>,
-    memory_counts: HashMap<String, i64>,
-    working_note_scopes: HashSet<String>,
     plans: HashMap<String, Value>,
     helpers: HashMap<String, Vec<Value>>,
 }
@@ -1893,35 +1764,13 @@ impl LiveSnapshot {
                 }
             }
         }
-        let mut memory_counts = HashMap::new();
-        if let Ok(mem_rows) = ctx.db.query(
-            "SELECT scope, COUNT(*) AS n FROM memories WHERE status='active' AND active=1 GROUP BY scope",
-            [],
-        ) {
-            for r in mem_rows {
-                if let (Some(scope), Some(n)) = (r["scope"].as_str(), r["n"].as_i64()) {
-                    memory_counts.insert(scope.to_string(), n);
-                }
-            }
-        }
-        let mut working_note_scopes = HashSet::new();
-        if let Ok(note_rows) = ctx.db.query(
-            "SELECT scope FROM working_notes WHERE trim(requirements)!='' OR trim(decisions)!='' OR trim(failed_attempts)!='' OR trim(next_steps)!=''",
-            [],
-        ) {
-            for r in note_rows {
-                if let Some(scope) = r["scope"].as_str() {
-                    working_note_scopes.insert(scope.to_string());
-                }
-            }
-        }
         let mut helpers: HashMap<String, Vec<Value>> = HashMap::new();
         for h in ctx.db.query("SELECT id,name,state,parent_id FROM agents WHERE parent_id IS NOT NULL AND parent_id!='' ORDER BY created_at", []).unwrap_or_default() {
             if let Some(p) = h["parent_id"].as_str() {
                 helpers.entry(p.to_string()).or_default().push(h);
             }
         }
-        Self { runtimes, stats, errors, retries, memory_counts, working_note_scopes, plans, helpers }
+        Self { runtimes, stats, errors, retries, plans, helpers }
     }
 }
 
@@ -2003,23 +1852,9 @@ fn with_live_snapshot(snap: &LiveSnapshot, mut row: Value) -> Value {
             "text": format!("Provider rate-limited 429 ({rl}x)"),
         }));
     }
-    let (memory_count, has_working_note) = if is_strict {
-        (0i64, false)
-    } else {
-        let global = snap.memory_counts.get("global").copied().unwrap_or(0);
-        if let Some(rid) = row["repo_id"].as_str().filter(|s| !s.is_empty()) {
-            let scope = format!("repo:{rid}");
-            let repo_n = snap.memory_counts.get(&scope).copied().unwrap_or(0);
-            (repo_n + global, snap.working_note_scopes.contains(&scope))
-        } else {
-            (global, snap.working_note_scopes.contains("global"))
-        }
-    };
     row["progress"] = progress_json(&id);
     row["plan"] = snap.plans.get(&id).cloned().unwrap_or(Value::Null);
     row["helpers_plan"] = snap.helpers.get(&id).map(|hs| rollup_rows(hs, &snap.plans)).unwrap_or(Value::Null);
-    row["memory_count"] = json!(memory_count);
-    row["has_working_note"] = json!(has_working_note);
     row["kv"] = kv;
     row["warnings"] = json!(warnings);
     row
@@ -3242,74 +3077,6 @@ mod tests {
         std::fs::remove_dir_all(ctx.data_dir.parent().unwrap()).ok();
     }
 
-    #[test]
-    fn standard_agents_get_post_prefix_session_context_and_strict_never_does() {
-        let ctx = Ctx::test();
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
-        crate::library::init(&ctx).unwrap();
-        crate::library::intention_add(&ctx, "repo:ra", "on_session_start", "", "Run cargo check first", "user").unwrap();
-        crate::library::intention_add(&ctx, "repo:rb", "on_session_start", "", "Sibling repo secret", "user").unwrap();
-        crate::library::intention_add(&ctx, "global", "on_session_start", "", "Keep diffs minimal", "user").unwrap();
-        let huge = "handoff detail ".repeat(250);
-        crate::library::working_note_set(&ctx, "repo:ra", &huge, "Use SQLite", "", "Finish wiring", None, "user").unwrap();
-
-        // Shared prefix lists memory tools cleanly and NEVER includes working note or reminders.
-        let prefix = prompt_rules(&ctx, false);
-        for tok in ["memory_slate", "memory_search", "memory_save", "working_note_get", "working_note_set"] {
-            assert!(prefix.contains(tok), "shared_instructions missing {tok}");
-        }
-        assert!(!prefix.contains("Run cargo check first") && !prefix.contains("handoff detail"));
-
-        // Standard agent gets active on_session_start reminders + bounded working note after prefix.
-        let std_tail = agent_session_context(&ctx, false, Some("ra"));
-        assert!(std_tail.contains("Run cargo check first"));
-        assert!(std_tail.contains("Keep diffs minimal"));
-        assert!(std_tail.contains("Workspace working note"));
-        assert!(!std_tail.contains("Sibling repo secret"));
-        assert!(std_tail.len() <= 4096, "session context must stay bounded: {}", std_tail.len());
-
-        // Strict agent NEVER receives reminders or working notes.
-        assert!(agent_session_context(&ctx, true, Some("ra")).is_empty());
-        assert!(agent_session_context(&ctx, true, None).is_empty());
-
-        // Repo memory slate is auto-injected after the cache break (never in prefix) with provenance tags,
-        // and per-model budget B scales with context window.
-        crate::library::save_structured(&ctx, crate::library::SaveOpts {
-            content: "Local mode must boot without internet access.",
-            category: "preference",
-            scope: "repo:ra",
-            source: "user",
-            trust_tier: "user_direct",
-            fact_key: Some("network.local"),
-            supersedes_id: None,
-            source_event_id: None,
-            provenance: Some("operator"),
-        }).unwrap();
-        let prefix2 = prompt_rules(&ctx, false);
-        assert!(!prefix2.contains("Local mode must boot without internet access."));
-        let tail2 = agent_session_context_with_budget(&ctx, false, Some("ra"), None, "internet");
-        assert!(tail2.contains("## Workspace memory slate"));
-        assert!(tail2.contains("Local mode must boot without internet access."));
-        assert!(tail2.contains("key=network.local"));
-        assert!(agent_session_context_with_budget(&ctx, true, Some("ra"), None, "internet").is_empty());
-
-        // context.compacted queues on_compact reminders for Standard agents and NEVER for Strict agents.
-        ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','ra','/tmp/ra',0)", []).unwrap();
-        ctx.db.exec(
-            "INSERT INTO agents(id,name,repo_id,model_ref,strict,state,created_at,last_active_at)
-             VALUES('std_c','std_c','ra','p/m',0,'running',0,0),('str_c','str_c','ra','p/m',1,'running',0,0)",
-            [],
-        ).unwrap();
-        crate::library::intention_add(&ctx, "repo:ra", "on_compact", "", "Re-verify offline tests after compaction", "user").unwrap();
-        let mut st = "running".to_string();
-        let mut dirty = false;
-        apply_event(&ctx, "std_c", &json!({"type": "context.compacted"}), &mut st, &mut dirty);
-        let q_std = crate::library::take_agent_reminders("std_c").expect("Standard agent gets compaction reminder");
-        assert!(q_std.contains("Re-verify offline tests after compaction"), "{q_std}");
-        apply_event(&ctx, "str_c", &json!({"type": "context.compacted"}), &mut st, &mut dirty);
-        assert!(crate::library::take_agent_reminders("str_c").is_none());
-    }
-
     fn routing_fixture() -> Arc<Ctx> {
         let ctx = Ctx::test();
         for (id, trusted) in [("a", true), ("b", true), ("c", true), ("u", false)] {
@@ -3578,10 +3345,8 @@ mod tests {
     }
 
     #[test]
-    fn live_snapshot_warnings_are_quiet_and_expose_memory_summary() {
+    fn live_snapshot_warnings_are_quiet() {
         let ctx = Ctx::test();
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
-        crate::library::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('r1','r1','/tmp/r1',0)", []).unwrap();
         ctx.db
             .exec(
@@ -3590,24 +3355,6 @@ mod tests {
                 [],
             )
             .unwrap();
-        crate::library::memory_save(&ctx, "Global preference", "preference", None, "user").unwrap();
-        crate::library::save_structured(
-            &ctx,
-            crate::library::SaveOpts {
-                content: "Repo fact",
-                category: "fact",
-                scope: "repo:r1",
-                source: "user",
-                trust_tier: "user_direct",
-                fact_key: None,
-                supersedes_id: None,
-                source_event_id: None,
-                provenance: None,
-            },
-        )
-        .unwrap();
-        crate::library::working_note_set(&ctx, "repo:r1", "Req", "", "", "", None, "user").unwrap();
-
         let mut snap = LiveSnapshot::capture(&ctx);
         // Simulate fresh agent below new Cold KV cache threshold (reqs=3, inp=15k, hit=20)
         snap.stats.insert(
@@ -3620,12 +3367,6 @@ mod tests {
         );
         let std_row = with_live_snapshot(&snap, get_row(&ctx, "std1").unwrap());
         let str_row = with_live_snapshot(&snap, get_row(&ctx, "str1").unwrap());
-
-        // Memory summary: Standard gets repo+global active count & working note; Strict always 0 / false.
-        assert_eq!(std_row["memory_count"], 2);
-        assert_eq!(std_row["has_working_note"], true);
-        assert_eq!(str_row["memory_count"], 0);
-        assert_eq!(str_row["has_working_note"], false);
 
         // Waiting pill removed; fresh KV cache not warned.
         let std_w = std_row["warnings"].as_array().unwrap();

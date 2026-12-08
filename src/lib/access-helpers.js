@@ -21,7 +21,7 @@ const ACCESS_SCOPES = [
   {
     id: "context",
     label: "Context",
-    description: "Repo notes, memory & tasks",
+    description: "Repo notes & tasks",
     kinds: ["repo"],
     strictAllowed: false,
     caution: false,

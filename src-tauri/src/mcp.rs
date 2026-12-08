@@ -118,22 +118,7 @@ pub async fn dispatch(ctx: &Arc<Ctx>, agent: &str, req: Value) -> Option<Value> 
                 rusqlite::params![agent, crate::db::now()],
             );
             let r = call_tool(ctx, agent, &name, args.clone()).await;
-            let (is_err, error_text) = match &r {
-                Err(e) => (true, e.clone()),
-                Ok(v) => {
-                    let exit_err = v
-                        .get("exit_code")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|code| code != 0);
-                    if exit_err {
-                        let out = v["output"].as_str().unwrap_or("");
-                        (true, format!("exit_code={} {}", v["exit_code"], out.chars().take(500).collect::<String>()))
-                    } else {
-                        (false, String::new())
-                    }
-                }
-            };
-            let mut res = match r {
+            let res = match r {
                 Ok(v) if v.get("__mcp_content").is_some() => {
                     json!({ "content": v["__mcp_content"].clone(), "isError": false })
                 }
@@ -146,40 +131,6 @@ pub async fn dispatch(ctx: &Arc<Ctx>, agent: &str, req: Value) -> Option<Value> 
                 }
                 Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
             };
-            // Event-driven prospective reminders (on_error, path_match, queued on_compact) for Standard agents ONLY.
-            if let Ok(arow) = agent_row(ctx, agent) {
-                if arow["strict"].as_i64() != Some(1) {
-                    let repo_id = arow["repo_id"].as_str().filter(|s| !s.is_empty());
-                    if let Some(items) = res["content"].as_array_mut() {
-                        if let Some(queued) = crate::library::take_agent_reminders(agent) {
-                            items.push(json!({ "type": "text", "text": queued }));
-                        }
-                        if is_err {
-                            let err_rems = crate::library::error_reminders(ctx, repo_id, &error_text);
-                            if let Some(txt) = crate::library::format_trigger_reminders("on_error", &err_rems) {
-                                items.push(json!({ "type": "text", "text": txt }));
-                            }
-                        }
-                        let path_hay = [
-                            args["path"].as_str(),
-                            args["file_path"].as_str(),
-                            args["cwd"].as_str(),
-                            args["command"].as_str(),
-                            args["symbol"].as_str(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                        if !path_hay.trim().is_empty() {
-                            let path_rems = crate::library::path_reminders_once(ctx, agent, repo_id, &path_hay);
-                            if let Some(txt) = crate::library::format_trigger_reminders("path_match", &path_rems) {
-                                items.push(json!({ "type": "text", "text": txt }));
-                            }
-                        }
-                    }
-                }
-            }
             Ok(res)
         }
         _ => Err(json!({ "code": -32601, "message": format!("method not found: {method}") })),
@@ -237,22 +188,6 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "job": s }), &["job"]),
         t("skill_list", "Your skills (reusable procedures like review-pr, make-plan, babysit): name and when to use each.", json!({}), &[]),
         t("skill_get", "Read a listed skill (built-in review-pr, or imported skills in Standard mode).", json!({ "name": s }), &["name"]),
-        t("memory_search", "Search active, non-superseded memories saved under this agent's registered repository ID, or a granted external repo (`repo`, requires `context` scope, Standard only).",
-          json!({ "q": s, "limit": i, "repo": s }), &["q"]),
-        t("memory_slate", "Fetch a pre-resolved, provenance-tagged, token-budgeted context slate (current decisions, working handoff note, and repo facts) for this workspace, or a granted external repo (`repo`, requires `context` scope, Standard only).",
-          json!({ "q": s, "budget_tokens": i, "repo": s }), &[]),
-        t("memory_save", "Save a repository-scoped memory. Give a short title and the repo-relative files it concerns. Optional fact_key enables code-level supersession; optional valid_from/valid_to set temporal validity. Category: decision, bugfix, discovery, architecture, gotcha, preference, correction, procedure, fact, entity.",
-          json!({ "content": s, "category": s, "title": s, "files": { "type": "array", "items": { "type": "string" } }, "project": b, "fact_key": s, "supersedes_id": s, "trust_tier": s, "provenance": s, "valid_from": s, "valid_to": s }), &["content", "category"]),
-        t("memory_get", "Read full memory records by id (ids come from the Memory index in your context). This repository only.",
-          json!({ "ids": { "type": "array", "items": { "type": "string" } } }), &["ids"]),
-        t("memory_as_of", "Point-in-time historical query over this repository's fact ledger (includes superseded facts valid at `at`).",
-          json!({ "at": s, "q": s, "limit": i }), &["at"]),
-        t("memory_procedures", "Fetch verified active procedures for this repository sized to your model's measured skill dose.",
-          json!({ "q": s }), &[]),
-        t("working_note_get", "Read the structured working-state handoff note (requirements, current decisions, failed attempts, next steps) for this repository, or a granted external repo (`repo`, requires `context` scope, Standard only).",
-          json!({ "repo": s }), &[]),
-        t("working_note_set", "Partially update the structured working-state handoff note for this repository; omitted fields preserve their existing values.",
-          json!({ "requirements": s, "decisions": s, "failed_attempts": s, "next_steps": s }), &[]),
         t("access_request", "Request human approval to access an external repository, folder, or file (read-only by default). `target` may be a repo name/id, a path, or a description for the person to pick. `scopes`: array of `read`, `code` (repo), `context` (repo, Standard only), `communicate` (repo, Standard only), or `write` (non-repo folder only, explicit opt-in). Waits inline for approval and returns `{status, grant}`.",
           json!({ "target": s, "kind": { "type": "string", "enum": ["repo", "folder", "file"] }, "scopes": { "type": "array", "items": s }, "reason": s }), &["target", "reason"]),
         t("access_list", "List your active external access grants (id, target, kind, scopes, lifetime).", json!({}), &[]),
@@ -273,8 +208,6 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "id": s, "verdict": { "type": "string", "enum": ["confirm", "refute"] }, "evidence": s, "severity": i, "origin": s }), &["id", "verdict", "evidence"]),
         t("pr_review_submit", "Hands-off PR review, orchestrator only: submit the finished review. Philium recomputes the verdict and, unless pending or needs_you, posts Approve/Request changes to GitHub itself. On the person's own PR it never posts by itself; the person may publish it as a comment.",
           json!({ "summary": s }), &["summary"]),
-        t("session_search", "Search same-repository Philium sessions and bounded raw turn/tool-output excerpts bound to this repository ID. Cross-repo and imported histories are excluded.",
-          json!({ "q": s, "repo_only": b, "limit": i }), &[]),
         t("resource_register", "Declare something you created outside Philium's tools (container, process, temp dir) so it is cleaned up with you. Use kind_cluster for managed clusters.",
           json!({ "kind": s, "handle": s, "note": s }), &["kind", "handle"]),
         t("kind_cluster", "Manage an isolated Kubernetes-in-Docker (kind) test cluster scoped to your agent (`philium-<agent>-<suffix>`), pre-registered in Philium's Reaper and wired to your isolated KUBECONFIG and port block. action: create | list | delete.",
@@ -699,158 +632,6 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
         "pr_item_result" => crate::review::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
         "pr_item_verify" => crate::review::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
         "pr_review_submit" => crate::review::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
-        "memory_search" | "memory_get" | "memory_slate" | "memory_save" | "memory_as_of" | "memory_procedures" | "working_note_get" | "working_note_set" | "session_search" => {
-            // Personal memory and past sessions never go to agents on untrusted (Strict) providers.
-            if row["strict"].as_i64() == Some(1) {
-                return Err("memory and past sessions are not available to Strict agents".into());
-            }
-            let ext_target = matches!(name, "memory_search" | "memory_slate" | "working_note_get")
-                .then(|| a["repo"].as_str().or_else(|| a["grant_id"].as_str()).filter(|s| !s.trim().is_empty()))
-                .flatten();
-            let (target_repo, external_label): (String, Option<String>) = if let Some(ext) = ext_target {
-                let g = crate::access::resolve_grant(ctx, agent, ext, "context", true)?;
-                let rid = g.target_repo_id.ok_or("External grant is not a registered repository")?;
-                ctx.log_event("access_context_read", Some(agent), &json!({ "grant_id": g.id, "tool": name, "target": g.label }));
-                (rid, Some(g.label))
-            } else {
-                let r = row["repo_id"].as_str().filter(|id| !id.is_empty()).ok_or("A registered repository is required for memory and history")?;
-                if ctx.db.query("SELECT id FROM repos WHERE id=?1", [r])?.is_empty() {
-                    return Err("Repository identity is unavailable".into());
-                }
-                (r.to_string(), None)
-            };
-            let repo = target_repo.as_str();
-            let tag_ext = |mut v: Value| -> Value {
-                if let Some(ref lbl) = external_label {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("external_repo".into(), json!(lbl));
-                        obj.insert("read_only".into(), json!(true));
-                    } else {
-                        return json!({ "external_repo": lbl, "read_only": true, "items": v });
-                    }
-                }
-                v
-            };
-            match name {
-                "memory_search" => {
-                    crate::library::agent_memories_async(ctx, arg(&a, "q")?, repo, a["limit"].as_i64().unwrap_or(10))
-                        .await
-                        .map(tag_ext)
-                }
-                "memory_slate" => {
-                    let budget = a["budget_tokens"]
-                        .as_u64()
-                        .filter(|b| *b > 0)
-                        .map(|b| b as usize)
-                        .unwrap_or_else(|| crate::library::model_memory_budget(ctx, row["model_ref"].as_str()));
-                    crate::library::build_context_slate_for_model_async(
-                        ctx,
-                        Some(repo),
-                        a["q"].as_str().unwrap_or(""),
-                        budget,
-                        false,
-                        false,
-                        vec![],
-                        row["model_ref"].as_str(),
-                    )
-                    .await
-                    .map(|mut slate| {
-                        // Ranker training features are for the operator's feedback buttons, not agent context.
-                        for item in slate["items"].as_array_mut().into_iter().flatten() {
-                            if let Some(o) = item.as_object_mut() {
-                                o.remove("rank_features");
-                            }
-                        }
-                        tag_ext(slate)
-                    })
-                }
-                "memory_get" => {
-                    let ids: Vec<String> = a["ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    crate::library::agent_memory_get(ctx, repo, &ids)
-                }
-                "memory_as_of" => crate::memory_ledger::query_as_of(
-                    ctx,
-                    &format!("repo:{repo}"),
-                    false,
-                    arg(&a, "at")?,
-                    a["q"].as_str().unwrap_or(""),
-                    a["limit"].as_i64().unwrap_or(20),
-                ),
-                "memory_procedures" => crate::memory_skills::select_skill_dose(
-                    ctx,
-                    repo,
-                    a["q"].as_str().unwrap_or(""),
-                    row["model_ref"].as_str(),
-                ),
-                "working_note_get" => crate::library::working_note_get(ctx, &format!("repo:{repo}")).map(tag_ext),
-                "working_note_set" => crate::library::working_note_patch(
-                    ctx,
-                    &format!("repo:{repo}"),
-                    a.get("requirements").and_then(Value::as_str),
-                    a.get("decisions").and_then(Value::as_str),
-                    a.get("failed_attempts").and_then(Value::as_str),
-                    a.get("next_steps").and_then(Value::as_str),
-                    None,
-                    &format!("agent:{me}"),
-                ),
-                "session_search" => {
-                    if a["repo_only"] == false { return Err("Cross-repository history is unavailable".into()); }
-                    let c = ctx.clone();
-                    let q = a["q"].as_str().unwrap_or("").to_string();
-                    let repo = repo.to_string();
-                    let limit = a["limit"].as_u64().unwrap_or(8) as usize;
-                    tokio::task::spawn_blocking(move || crate::library::agent_sessions(&c, &q, &repo, limit))
-                        .await
-                        .map_err(|e| e.to_string())?
-                }
-                _ => {
-                    if a["project"] == false { return Err("Global memory writes are unavailable".into()); }
-                    let content = arg(&a, "content")?.to_string();
-                    let category = arg(&a, "category")?.to_string();
-                    let fact_key = a["fact_key"].as_str().map(str::to_string);
-                    let supersedes_id = a["supersedes_id"].as_str().map(str::to_string);
-                    let trust_tier = a["trust_tier"].as_str().map(str::to_string);
-                    let provenance = a["provenance"].as_str().map(str::to_string);
-                    let valid_from = a["valid_from"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
-                    let valid_to = a["valid_to"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
-                    let meta = crate::library::MemoryMeta {
-                        title: a["title"].as_str().map(str::to_string),
-                        files: a["files"].as_array().map(|v| v.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-                    };
-                    let (c, repo_s, me_s, content_embed) = (ctx.clone(), repo.to_string(), me.clone(), content.clone());
-                    let res = tokio::task::spawn_blocking(move || {
-                        let saved = crate::library::save_agent_memory_rich(
-                            &c,
-                            &content,
-                            &category,
-                            &repo_s,
-                            &me_s,
-                            fact_key.as_deref(),
-                            supersedes_id.as_deref(),
-                            trust_tier.as_deref(),
-                            provenance.as_deref(),
-                        )?;
-                        if let Some(mid) = saved["id"].as_str() {
-                            crate::library::set_memory_meta(&c, mid, &meta)?;
-                        }
-                        if valid_from.is_some() || valid_to.is_some() {
-                            if let Some(mid) = saved["id"].as_str() {
-                                crate::memory_ledger::set_validity(&c, mid, valid_from.as_deref(), valid_to.as_deref())?;
-                            }
-                        }
-                        Ok::<Value, String>(saved)
-                    })
-                    .await
-                    .map_err(|e| e.to_string())??;
-                    if res["status"].as_str() == Some("active") {
-                        if let Some(mid) = res["id"].as_str() {
-                            let _ = crate::library::embed_memory_async(ctx, mid, &content_embed).await;
-                        }
-                    }
-                    Ok(res)
-                }
-            }
-        }
         "resource_register" => {
             let kind = arg(&a, "kind")?;
             const KINDS: &[&str] =
@@ -974,9 +755,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skills_and_memory_tools_respect_strict() {
+    async fn skills_and_tools_respect_strict() {
         let ctx = Ctx::test();
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
         crate::library::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','same','/one/same',0),('rb','same','/two/same',0)", []).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,model_ref,strict,created_at,last_active_at) VALUES('t1','owl','p/m',0,0,0),('s1','fox','p/m',1,0,0)", []).unwrap();
@@ -1027,29 +807,6 @@ mod tests {
             assert_eq!(denied["result"]["isError"], true);
             assert!(text(&denied).to_lowercase().contains("helper"));
         }
-        let saved = call("t1", "memory_save", json!({"content":"Filip likes terse replies","category":"preference"})).await;
-        assert_ne!(saved["result"]["isError"], true, "{saved}");
-        assert!(text(&saved).contains("repo:ra"));
-        crate::library::memory_save(&ctx, "terse legacy-global", "preference", None, "fixture").unwrap();
-        crate::library::save_agent_memory(&ctx, "terse sibling-private", "fact", "rb", "fixture").unwrap();
-        assert_eq!(call("t1", "memory_search", json!({"q":""})).await["result"]["isError"], true);
-        for q in ["terse", "*"] {
-            let hits = text(&call("t1", "memory_search", json!({"q":q,"repo_id":"rb"})).await);
-            assert!(hits.contains("terse replies") && !hits.contains("legacy-global") && !hits.contains("sibling-private"), "fixture query {q:?}: {hits}");
-        }
-        let hits = text(&call("t1", "session_search", json!({"q":"scoped-marker","repo_id":"rb"})).await);
-        assert!(hits.contains("scoped-marker-A") && !hits.contains("scoped-marker-B"));
-        for (agent, tool, args) in [
-            ("none", "session_search", json!({})), ("none", "memory_search", json!({"q":"terse"})),
-            ("none", "memory_save", json!({"category":"fact","content":"blocked"})),
-            ("t1", "session_search", json!({"repo_only":false})),
-            ("t1", "memory_save", json!({"project":false,"category":"fact","content":"blocked"})),
-        ] { assert_eq!(call(agent, tool, args).await["result"]["isError"], true); }
-        assert_eq!(ctx.db.query("SELECT count(*) AS n FROM memories WHERE content='blocked'", []).unwrap()[0]["n"],0);
-        assert!(text(&call("t1", "memory_search", json!({"q":"terse"})).await).contains("terse replies"));
-        let denied = call("s1", "memory_search", json!({"q":"terse"})).await;
-        assert_eq!(denied["result"]["isError"], true);
-        assert!(!text(&denied).contains("terse replies"));
 
         // Imported skills are visible to Standard agents, never to Strict agents; built-in review-pr always wins.
         ctx.db.exec(
@@ -1079,87 +836,6 @@ mod tests {
         assert_eq!(strict_builtin["body"], crate::board::REVIEW_POLICY);
         assert_eq!(call("s2", "skill_get", json!({"name":"make-plan"})).await["result"]["isError"], true);
 
-        // board_submit surfaces matching on_pr / pre_release reminders to Standard agents ONLY, NEVER Strict.
-        crate::library::intention_add(&ctx, "repo:ra", "on_pr", "", "Verify changelog entry", "user").unwrap();
-        crate::library::intention_add(&ctx, "repo:ra", "pre_release", "release", "Run smoke suite", "user").unwrap();
-        crate::library::intention_add(&ctx, "repo:rb", "on_pr", "", "Sibling repo reminder", "user").unwrap();
-        ctx.db.exec(
-            "INSERT INTO tasks(id,title,repo_id,status,created_at,updated_at) VALUES('t_std','Ship release','ra','open',0,0),('t_strict','Strict task','ra','open',0,0)",
-            [],
-        ).unwrap();
-        assert_ne!(call("t1", "board_claim", json!({"id":"t_std"})).await["result"]["isError"], true);
-        let sub_std: Value = serde_json::from_str(&text(&call("t1", "board_submit", json!({"id":"t_std","summary":"Ready for release"})).await)).unwrap();
-        let rems = sub_std["reminders"].as_array().expect("Standard board_submit gets reminders");
-        assert_eq!(rems.len(), 2, "{sub_std}");
-        assert!(!sub_std.to_string().contains("Sibling repo reminder"));
-
-        assert_ne!(call("s2", "board_claim", json!({"id":"t_strict"})).await["result"]["isError"], true);
-        let sub_strict: Value = serde_json::from_str(&text(&call("s2", "board_submit", json!({"id":"t_strict","summary":"Ready for release"})).await)).unwrap();
-        assert!(sub_strict.get("reminders").is_none(), "Strict board_submit must never include reminders: {sub_strict}");
-
-        // Partial-patch working_note_set preserves omitted fields instead of wiping them with "".
-        let wn1: Value = serde_json::from_str(&text(&call("t1", "working_note_set", json!({
-            "requirements": "Offline startup required",
-            "decisions": "Use SQLite FTS5",
-            "failed_attempts": "ENETUNREACH on HF download",
-            "next_steps": "Run smoke test"
-        })).await)).unwrap();
-        assert_eq!(wn1["requirements"], "Offline startup required");
-        assert!(wn1["source_event_id"].as_str().is_some_and(|s| s.starts_with("evt:")));
-        let wn2: Value = serde_json::from_str(&text(&call("t1", "working_note_set", json!({
-            "next_steps": "Verify release bundle"
-        })).await)).unwrap();
-        assert_eq!(wn2["requirements"], "Offline startup required");
-        assert_eq!(wn2["decisions"], "Use SQLite FTS5");
-        assert_eq!(wn2["failed_attempts"], "ENETUNREACH on HF download");
-        assert_eq!(wn2["next_steps"], "Verify release bundle");
-
-        // on_error and path_match reminders fire on MCP tool calls for Standard agents ONLY, NEVER Strict.
-        crate::library::intention_add(&ctx, "repo:ra", "on_error", "unavailable", "Check workspace task ID before retrying", "user").unwrap();
-        crate::library::intention_add(&ctx, "repo:ra", "path_match", "migrations/", "Do not edit applied migrations", "user").unwrap();
-        let err_std = call("t1", "board_get", json!({"id": "b"})).await;
-        assert_eq!(err_std["result"]["isError"], true);
-        let err_blocks: Vec<&str> = err_std["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
-        assert!(err_blocks.iter().any(|b| b.contains("Check workspace task ID before retrying")), "{err_blocks:?}");
-        let err_strict = call("s2", "board_get", json!({"id": "b"})).await;
-        let strict_blocks: Vec<&str> = err_strict["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
-        assert!(!strict_blocks.iter().any(|b| b.contains("Check workspace task ID")), "{strict_blocks:?}");
-
-        let path_std = call("t1", "board_list", json!({"path": "db/migrations/001.sql"})).await;
-        let path_blocks: Vec<&str> = path_std["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
-        assert!(path_blocks.iter().any(|b| b.contains("Do not edit applied migrations")), "{path_blocks:?}");
-        // Deduped on immediate second call to the same path.
-        let path_again = call("t1", "board_list", json!({"path": "db/migrations/001.sql"})).await;
-        let again_blocks: Vec<&str> = path_again["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
-        assert!(!again_blocks.iter().any(|b| b.contains("Do not edit applied migrations")), "{again_blocks:?}");
-
-        // v2 MCP tools: memory_as_of (point-in-time) and memory_procedures (skill dose) work for Standard agents and block Strict agents.
-        let mon = call("t1", "memory_save", json!({
-            "content": "No API calls allowed anywhere.",
-            "category": "preference",
-            "fact_key": "net.mode",
-            "valid_from": "2026-11-16 09:00:00",
-            "valid_to": "2026-11-19 09:00:00"
-        })).await;
-        assert_ne!(mon["result"]["isError"], true, "{mon}");
-        let as_of_mon = text(&call("t1", "memory_as_of", json!({"at": "2026-11-17 12:00:00", "q": "API"})).await);
-        assert!(as_of_mon.contains("No API calls allowed anywhere."), "{as_of_mon}");
-        assert_eq!(call("s2", "memory_as_of", json!({"at": "2026-11-17 12:00:00"})).await["result"]["isError"], true);
-
-        let proc_rec = crate::memory_skills::record_verified_procedure(
-            &ctx, "repo:ra", "Offline startup check", "Disable network; run smoke test", "cargo test offline", "release", "run-1", Some("evt:1")
-        ).unwrap();
-        crate::memory_skills::promote_procedure(&ctx, proc_rec["id"].as_str().unwrap()).unwrap();
-        let procs_std = text(&call("t1", "memory_procedures", json!({"q": "offline"})).await);
-        assert!(procs_std.contains("Offline startup check"), "{procs_std}");
-        assert_eq!(call("s2", "memory_procedures", json!({"q": "offline"})).await["result"]["isError"], true);
-
-        // Progressive disclosure: memory_get returns full records for this repo only, never a sibling's, never to Strict.
-        let mine = crate::library::save_agent_memory_rich(&ctx, "Index detail for ra", "decision", "ra", "owl", None, None, None, None).unwrap();
-        let theirs = crate::library::save_agent_memory_rich(&ctx, "SIBLING_ONLY_DETAIL", "decision", "rb", "ibis", None, None, None, None).unwrap();
-        let got = text(&call("t1", "memory_get", json!({"ids": [mine["id"], theirs["id"]]})).await);
-        assert!(got.contains("Index detail for ra") && !got.contains("SIBLING_ONLY_DETAIL"), "{got}");
-        assert_eq!(call("s2", "memory_get", json!({"ids": [mine["id"]]})).await["result"]["isError"], true);
     }
 
     #[test]
@@ -1251,7 +927,6 @@ mod tests {
     #[tokio::test]
     async fn generalized_access_grants_end_to_end() {
         let ctx = Ctx::test();
-        ctx.db.kv_set("library.imported_at", "fixture").unwrap();
         crate::access::init(&ctx).unwrap();
         crate::library::init(&ctx).unwrap();
         crate::board::init(&ctx).unwrap();
@@ -1290,7 +965,6 @@ mod tests {
 
         ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r-fe','frontend',?1,'main',0),('r-be','backend',?2,'main',0)", rusqlite::params![repo_a.to_str().unwrap(), repo_b.to_str().unwrap()]).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,strict,created_at,last_active_at) VALUES('fe1','otter','r-fe','p/m',0,0,0),('be1','heron','r-be','p/m',0,0,0),('st1','lynx','r-fe','u/m',1,0,0)", []).unwrap();
-        crate::library::working_note_patch(&ctx, "repo:r-be", Some("JWT RS256"), Some("Use JWKS rotation"), None, None, None, "user").unwrap();
         ctx.db.exec("INSERT INTO tasks(id,title,repo_id,status,created_at,updated_at) VALUES('tb1','Rotate JWKS keys','r-be','open',0,0)", []).unwrap();
 
         let call = |agent: &'static str, name: &'static str, args: Value| {
@@ -1298,8 +972,7 @@ mod tests {
             async move { dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap() }
         };
 
-        // Without grant: cross-repo working_note_get, board_list, agent_status, mail_send all fail.
-        assert_eq!(call("fe1", "working_note_get", json!({"repo":"backend"})).await["result"]["isError"], true);
+        // Without grant: cross-repo board_list, agent_status, mail_send all fail.
         assert_eq!(call("fe1", "mail_send", json!({"to":"heron","body":"please update jwt"})).await["result"]["isError"], true);
 
         // Blocking access_request for backend repo approved concurrently by user.
@@ -1344,11 +1017,7 @@ mod tests {
         assert_eq!(req_resp["result"]["isError"], false, "{req_resp}");
         assert!(req_resp["result"]["content"][0]["text"].as_str().unwrap().contains("approved"));
 
-        // Now cross-repo working_note_get, board_list, agent_status, and mail_send all work!
-
-        let wn = call("fe1", "working_note_get", json!({"repo":"backend"})).await;
-        assert_eq!(wn["result"]["isError"], false, "{wn}");
-        assert!(wn["result"]["content"][0]["text"].as_str().unwrap().contains("Use JWKS rotation"));
+        // Now cross-repo board_list, agent_status, and mail_send all work!
 
         let bl = call("fe1", "board_list", json!({"repo":"backend"})).await;
         assert_eq!(bl["result"]["isError"], false, "{bl}");

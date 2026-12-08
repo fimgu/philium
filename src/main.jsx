@@ -18,14 +18,12 @@ import { ScreenVisibilityProvider } from "./lib/visibility.js";
 import { soundEnabled, setSoundEnabled, playSound } from "./lib/sound.js";
 import "./lib/alerts.js";
 import "./styles/sheet.css";
-import "./styles/memory.css";
 
 const SCREENS = [
   { id: "home", label: "Home", icon: "home", group: "work", load: () => import("./screens/home.jsx") },
   { id: "agents", label: "Agents", icon: "agents", group: "work", load: () => import("./screens/agents.jsx") },
   { id: "board", label: "Board", icon: "board", group: "work", load: () => import("./screens/board.jsx") },
   { id: "review", label: "Review", icon: "pr", group: "work", load: () => import("./screens/review.jsx") },
-  { id: "memory", label: "Memory", icon: "brain", group: "work", load: () => import("./screens/memory.jsx") },
   { id: "settings", label: "Settings", icon: "settings", group: "work", load: () => import("./screens/settings.jsx") },
   { id: "terminals", label: "Terminals", icon: "terminal", group: "workbench", load: () => import("./screens/terminals.jsx") },
   { id: "browser", label: "Browser", icon: "globe", group: "workbench", load: () => import("./screens/browser.jsx") },

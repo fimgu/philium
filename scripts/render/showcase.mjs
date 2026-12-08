@@ -77,11 +77,10 @@ const openAgent = async (page) => {
   await sleep(200);
 };
 
-for (const s of ["home", "board", "memory", "skills", "stats", "terminals"]) {
+for (const s of ["home", "board", "skills", "stats", "terminals"]) {
   const page = await open(s);
   await sleep(400);
   if (s === "skills") { await clickText(page, "button", "nextjs-conventions"); await sleep(500); }
-  if (s === "memory") { await page.evaluate(() => [...document.querySelectorAll("summary")].find((e) => e.textContent.includes("Changes"))?.click()); await sleep(300); }
   if (s === "terminals") { await clickText(page, "button", "lion: pnpm"); await sleep(1200); }
   await shot(page, s);
   await page.close();

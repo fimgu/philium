@@ -159,16 +159,6 @@ const termBuf = Buffer.from([
 ].join("\r\n")).toString("base64");
 
 const mem = (id, title, content, category, extra = {}) => ({ id, title, content, category, status: "active", scope: "repo:r1", trust_tier: "verified", created_at: now - 3 * 86400000, updated_at: now - 2 * hr, files: [], ...extra });
-const memories = [
-  mem("m1", "Checkout API conventions", "Route handlers live in src/api/**/route.ts and return NextResponse.json. Errors use { error } bodies.", "convention"),
-  mem("m2", "Redis client", "Use the shared client from src/lib/redis.ts. Never construct a new Redis() in request handlers.", "fact", { files: ["src/lib/redis.ts"] }),
-  mem("m3", "Test runner", "Unit tests run with pnpm vitest run. E2E uses Playwright via pnpm e2e; it needs the dev server on :3000.", "procedure"),
-  mem("m4", "Pricing page", "Pricing data comes from the CMS at build time; revalidate every 10 minutes.", "fact"),
-  mem("m5", "Design tokens", "Colors come from tokens.css. Dark mode uses the [data-theme=dark] selector, not media queries.", "convention"),
-  mem("m6", "Flaky e2e: cart drawer", "The cart drawer test is flaky on CI because of an animation. Wait for [data-open=true].", "gotcha", { trust_tier: "observed" }),
-  mem("m7", "Release process", "Merges to main deploy preview builds. Tag vX.Y.Z to ship to production.", "procedure"),
-];
-
 export const SHOWCASE = {
   "app.status": { root: HOME, desk: { ok: true }, version: "1.0.0" },
   "app.settings_get": { theme: "dark", sweep_hours: "24" },
@@ -233,27 +223,6 @@ export const SHOWCASE = {
       { name: "k6-load-test", description: "Generate and run k6 load tests against a local endpoint.", scope: "global", enabled: true },
       { name: "accessibility-audit", description: "Run axe and keyboard checks on changed pages.", scope: "global", enabled: false },
       { name: "changelog", description: "Draft release notes from merged PRs.", scope: "global", enabled: true },
-    ],
-  },
-  "library.list": memories,
-  "library.count": { count: memories.length },
-  "library.procedures": [],
-  "library.models_status": { embed: { state: "ready" }, rerank: { state: "ready" } },
-  "library.config_get": {},
-  "library.ranker_status": null,
-  "library.consolidate_versions": [],
-  "library.context_slate": null,
-  "library.rules_get": null,
-  "library.working_note_get": { text: "Checkout hardening this week: rate limits, idempotency, load tests." },
-  "library.intentions": [{ id: "i1", trigger_kind: "file", trigger_match: "src/api/**", instruction: "Add a rate limit check to every new public route." }],
-  "library.dream_status": {
-    enabled: true, running: false, last_dreamed_at: now - 3 * hr, daily_tokens: 200000, used_today: 41000,
-    actions: [
-      { id: "d1", kind: "merge", summary: "Merged two notes about the Redis client into one", reason: "Duplicate facts" },
-      { id: "d2", kind: "promote", summary: "Promoted \"Test runner\" to verified", reason: "Confirmed by 6 sessions" },
-      { id: "d3", kind: "correct", summary: "Corrected Node version in CI notes (22 → 24)", reason: "Superseded by t8" },
-      { id: "d4", kind: "new", summary: "Added \"Flaky e2e: cart drawer\" from wren's session", reason: "Recurring failure" },
-      { id: "d5", kind: "retire", summary: "Retired note about the old pricing API", reason: "Endpoint removed" },
     ],
   },
   // Helper routing (docs/helper-routing.md): on, two allowed providers, one busy.

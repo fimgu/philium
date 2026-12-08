@@ -51,13 +51,6 @@ const stateLabel = (s) => STATE[s]?.[1] ?? s;
 const roleLabel = (r) => (r === "orchestrator" ? "Coordinator" : r === "reviewer" ? "Reviewer" : "Agent");
 // "Needs you" badge + inline approval card already say "waiting"; don't repeat it as a warning pill.
 const calmWarnings = (ws) => (ws ?? []).filter((w) => w?.kind !== "waiting");
-// Repo memory loaded for this agent: count of active memories, or a dot for a working note only.
-const memoryHint = (a) => {
-  if (!a || a.strict) return "";
-  const n = Number(a.memory_count) || 0;
-  if (n > 0) return String(n);
-  return a.has_working_note ? "•" : "";
-};
 
 /**
  * Fast-path O(K) event merge when incoming events are strictly newer than previous.at(-1).seq.
@@ -809,43 +802,6 @@ function AgentView(props) {
 
   const toggleAside = (panel) => setAside(aside() === panel ? "none" : panel);
 
-  const handleSlashRemember = async (raw) => {
-    if (!raw) {
-      setAside("context");
-      toast("Usage: /remember [fact_key=]decision text", "info");
-      return false;
-    }
-    if (a()?.strict) {
-      toast("Strict agents cannot write to personal or repository memory.", "danger");
-      return false;
-    }
-    let factKey = null;
-    let body = raw;
-    const eq = raw.indexOf("=");
-    if (eq > 0 && eq < 48 && /^[a-zA-Z0-9._:/-]+$/.test(raw.slice(0, eq).trim())) {
-      factKey = raw.slice(0, eq).trim();
-      body = raw.slice(eq + 1).trim();
-    }
-    if (!body) return false;
-    try {
-      const scope = a()?.repo_id ? `repo:${a().repo_id}` : "global";
-      await rpc("library.save", {
-        content: body,
-        category: "preference",
-        scope,
-        fact_key: factKey,
-        trust_tier: "user_direct",
-        provenance: `slash:remember:${a()?.name || "agent"}`,
-      });
-      toast(`Saved direct decision${factKey ? ` (${factKey})` : ""} (0 tokens)`, "secure");
-      setAside("context");
-      return true;
-    } catch (e) {
-      toast(String(e), "danger");
-      return false;
-    }
-  };
-
   const handleSlashFork = async (brief) => {
     try {
       const cur = a();
@@ -855,7 +811,7 @@ function AgentView(props) {
         model: cur?.model_ref || null,
         strict: !!cur?.strict,
         base: cur?.branch || null,
-        brief: brief || `Forked from ${cur?.name}. Check memory_slate and working_note_get for current state.`,
+        brief: brief || `Forked from ${cur?.name}.`,
       });
       toast(`Forked ${cur?.name} -> ${forked.name}`, "secure");
       store.refetchAgents?.();
@@ -990,9 +946,9 @@ function AgentView(props) {
           <button type="button" class={`icon-btn ${aside() === "browser" ? "on" : ""}`} aria-pressed={aside() === "browser"} onClick={() => toggleAside("browser")} title="Browser: isolated agent browser" aria-label="Browser">
             <Icon name="globe" size={14} /><Show when={browserPing()}><span class="ping" /></Show>
           </button>
-          <button type="button" class={`icon-btn ${aside() === "context" ? "on" : ""}`} aria-pressed={aside() === "context"} onClick={() => toggleAside("context")} aria-label="Memory"
-            title={memoryHint(a()) ? `Memory: ${Number(a()?.memory_count) || 0} memories${a()?.has_working_note ? " + working note" : ""}, injected automatically` : "Memory: workspace memory & notes"}>
-            <Icon name="brain" size={14} />
+          <button type="button" class={`icon-btn ${aside() === "context" ? "on" : ""}`} aria-pressed={aside() === "context"} onClick={() => toggleAside("context")} aria-label="Access"
+            title="Access: folders and repos shared with this agent">
+            <Icon name="shield" size={14} />
           </button>
         </div>
         <Show when={live()} fallback={
@@ -1055,7 +1011,7 @@ function AgentView(props) {
               onTakeQueued={(q) => rpc("agents.queue_take", { id: props.id, item: q.id }).then((r) => r?.text).catch((e) => { toast(String(e), "danger"); return null; })}
               onRemoveQueued={(q) => rpc("agents.queue_remove", { id: props.id, item: q.id }).catch((e) => toast(String(e), "danger"))} onCancel={() => rpc("agents.cancel", { id: props.id }, { action: true }).catch((e) => toast(String(e), "danger"))}
               effort={effort()} speed={effortSpeed(effort())} effortOptions={activeModel()?.effort_details ?? []} effortPending={effortPending()} onEffort={changeEffort} onSpeed={changeEffort} onSlashModel={handleSlashModel}
-              onSlashContext={() => setAside("context")} onSlashRemember={handleSlashRemember} onSlashFork={handleSlashFork} onSlashCompact={(focus) => rpc("agents.compact", { id: props.id, ...(focus ? { focus } : {}) }, { action: true }).then((r) => toast(r?.compacted === 0 ? "Nothing to compact yet." : "Context compacted.", "success")).catch((e) => { toast(String(e), "danger"); return false; })}
+              onSlashContext={() => setAside("context")} onSlashFork={handleSlashFork} onSlashCompact={(focus) => rpc("agents.compact", { id: props.id, ...(focus ? { focus } : {}) }, { action: true }).then((r) => toast(r?.compacted === 0 ? "Nothing to compact yet." : "Context compacted.", "success")).catch((e) => { toast(String(e), "danger"); return false; })}
               placeholder={live() ? `Message ${a()?.name ?? ""}… (/ for commands, @ for files)` : isProvisioning() ? "Starting agent…" : "Stopped"} />
           </Show>
           <Show when={tab() === "terms"}><Terminals id={props.id} /></Show>
@@ -1066,8 +1022,8 @@ function AgentView(props) {
           <div class="aside-grip" onPointerDown={drag} title="Drag to resize" />
           <Show when={aside() !== "none"}>
             <div class="aside-header">
-              <Icon name={aside() === "terminal" ? "terminal" : aside() === "browser" ? "globe" : "brain"} size={13} />
-              <span class="grow">{aside() === "terminal" ? "Shell" : aside() === "browser" ? "Browser" : "Memory & Context"}</span>
+              <Icon name={aside() === "terminal" ? "terminal" : aside() === "browser" ? "globe" : "shield"} size={13} />
+              <span class="grow">{aside() === "terminal" ? "Shell" : aside() === "browser" ? "Browser" : "Shared access"}</span>
               <button type="button" class="icon-btn" onClick={() => setAside("none")} title="Close inspector panel" aria-label="Close inspector panel">
                 <Icon name="x" size={13} />
               </button>

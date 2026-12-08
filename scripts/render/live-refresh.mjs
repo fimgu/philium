@@ -5,16 +5,6 @@ import assert from "node:assert/strict";
 const until = (page, fn, arg, what) =>
   page.waitForFunction(fn, { timeout: 4000 }, arg).catch(() => { throw new Error(`no live update: ${what}`); });
 
-export async function checkMemoryLive(page) {
-  const marker = "Live memory marker";
-  await page.evaluate((marker) => {
-    const row = { id: "live-1", content: marker, scope: "global", status: "active", kind: "fact", created_at: Date.now() / 1000, updated_at: Date.now() / 1000 };
-    window.__fixtures["library.list"] = [row, ...(window.__fixtures["library.list"] ?? [])];
-    window.__emit("library", {});
-  }, marker);
-  await until(page, (m) => document.querySelector(".main")?.innerText.includes(m), marker, "Memory after a library change");
-}
-
 export async function checkMcpLive(page) {
   // The section stays collapsed, so the live signal is its "N custom" count; opening it would reload on its own.
   const name = "live-mcp-marker";

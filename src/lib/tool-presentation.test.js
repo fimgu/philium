@@ -133,27 +133,7 @@ test("file tools format path and line range cleanly", () => {
   assert.equal(s.summary, "migration in *.sql");
 });
 
-test("memory, working note, and access tools produce 1-line intent summaries", () => {
-  const slate = summarizeTool("memory_slate", { q: "scroll", repo: "philium" }, {});
-  assert.equal(slate.label, "Memory");
-  assert.equal(slate.summary, "[philium] slate: scroll");
-
-  const search = summarizeTool("memory_search", { q: "auto scroll" }, {});
-  assert.equal(search.label, "Memory");
-  assert.equal(search.summary, "auto scroll");
-
-  const save = summarizeTool("memory_save", { category: "decision", fact_key: "scroll.mode", content: "Use ResizeObserver for timeline growth" }, {});
-  assert.equal(save.label, "Remember");
-  assert.equal(save.summary, "[decision] scroll.mode: Use ResizeObserver for timeline growth");
-
-  const wg = summarizeTool("working_note_get", { repo: "philium" }, {});
-  assert.equal(wg.label, "Handoff");
-  assert.equal(wg.summary, "[philium] read working note");
-
-  const ws = summarizeTool("working_note_set", { decisions: "x", next_steps: "y" }, {});
-  assert.equal(ws.label, "Handoff");
-  assert.equal(ws.summary, "update decisions, next_steps");
-
+test("access tools produce 1-line intent summaries", () => {
   const acc = summarizeTool("access_request", { target: "docs-repo", scopes: ["read", "code"], reason: "Inspect API schema" }, {});
   assert.equal(acc.label, "Access");
   assert.equal(acc.summary, "docs-repo · (read, code) · Inspect API schema");

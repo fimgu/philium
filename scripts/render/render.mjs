@@ -12,7 +12,7 @@ import { checkAgentMessaging, checkChatMessaging } from "./robustness.mjs";
 import { checkStoppedHistory } from "./stopped-history.mjs";
 import { checkEffortProgress, checkLiveTps } from "./effort-progress.mjs";
 import { checkReviewPreview } from "./review-preview.mjs";
-import { checkMemoryLive, checkMcpLive, checkSkillsLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
+import { checkMcpLive, checkSkillsLive, checkHomeSetupLive, checkHomeSetupBackground } from "./live-refresh.mjs";
 const SETS = { empty: EMPTY, populated: POPULATED, failing: FAILING, slow: SLOW, huge: HUGE, stale: STALE, full: FULL };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "board", "review", "chat", "terminals", "browser", "skills", "memory", "repos", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "board", "review", "chat", "terminals", "browser", "skills", "repos", "activity", "stats", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -262,9 +262,7 @@ const stub = (fx, setName, serveOnly = false) => {
       get("board.mail_inbox", []).unshift({ id: Date.now(), from_agent: "you", to_target: x.to, body: x.body, created_at: Date.now() });
       return {};
     }
-    // Memory, MCP, skills, settings
-    if (m === "library.save") { get("library.list", []).unshift({ id: uid("m"), title: String(x.content).slice(0, 48), status: "active", created_at: Date.now() / 1000, updated_at: Date.now() / 1000, files: [], ...x }); window.__emit("library", {}); return {}; }
-    if (m === "library.forget") { fixtures["library.list"] = get("library.list", []).filter((r) => r.id !== x.id); window.__emit("library", {}); return {}; }
+    // MCP, skills, settings
     if (m === "mcp.servers_save") {
       const list = get("mcp.servers_list", []);
       const i = list.findIndex((s) => s.name === (x.original ?? x.server.name));
@@ -358,13 +356,6 @@ const stub = (fx, setName, serveOnly = false) => {
           (window.__test.planCalls ??= []).push({ method: a.method, ...a.args });
           return { ...st };
         }
-        if (a.method === "library.context_slate" && setName === "populated") return {
-          budget_tokens: 2000, used_tokens: 180, items: [
-            { id: "m1", content: "Run cargo test with the system TMPDIR; the session temp dir is a blocked root.", trust_tier: "user_direct", fact_key: "test.tmpdir", scope: "repo:r1", rank_features: { bm25_rrf: 0.016, dense_rrf: 0, rerank_score: 0, exact_key_match: 0, scope_local: 1, token_efficiency: 1.2 } },
-            { id: "m2", content: "Releases are cut from main only after the review gate passes.", trust_tier: "agent_inferred", scope: "repo:r1", rank_features: { bm25_rrf: 0.016, dense_rrf: 0, rerank_score: 0, exact_key_match: 0, scope_local: 1, token_efficiency: 0.9 } },
-          ],
-        };
-        if (a.method === "library.ranker_feedback") { (window.__test.feedback ??= []).push(a.args); return { recorded: true }; }
         if (a.method === "sandbox.test_profile") return { ok: true, probes: [
           { name: "read ~/.ssh", ok: true, detail: "denied" },
           { name: "direct egress to 1.1.1.1:443", ok: true, detail: "blocked" },
@@ -584,7 +575,7 @@ for (const setName of sets) {
         } catch (e) { problems.push(`${w} Stats live account usage and activity: ${e.message}`); }
       }
       if (setName === 'populated') {
-        const live = { memory: checkMemoryLive, settings: checkMcpLive, skills: checkSkillsLive }[s];
+        const live = { settings: checkMcpLive, skills: checkSkillsLive }[s];
         if (live) { try { await live(page); } catch (e) { problems.push(`${w} ${s} live: ${e.message}`); } }
       }
       // The setup card only shows while setup is incomplete, which is the empty set.
