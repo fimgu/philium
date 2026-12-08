@@ -1,6 +1,6 @@
-// PR reviewer: paste a URL, Philium builds a checklist, agents verify it, and the review
-// shows a verdict, a tally and the checklist grouped by kind, worst first. Notes are visible
-// before and during a review. Earlier heads (superseded reviews) collapse under history.
+// Pull request review as one flow: start (paste a URL), watch (agents work the checklist),
+// decide (what waits on you), post. The card shows the verdict, a tally, who spent what and
+// the checklist grouped by kind, worst first. Settings and history fold away below.
 import { createSignal, For, Show } from 'solid-js';
 import { createResource } from '../lib/resource.js';
 import { rpc } from '../lib/rpc.js';
@@ -15,7 +15,7 @@ import {
   itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
   MODES, modeLabel, levelLabel, parsePolicy, normalisePolicyGet, modeCeiling, modeAllowed,
   effectiveMode, policySourceLabel, budgetLine, formatTokens, wouldPostLabel, humansLine, ownPr,
-  helperRows, totalCost, carriedLine, newHeadLine,
+  helperRows, totalCost, carriedLine, newHeadLine, STAGES, reviewStage,
 } from '../lib/pr-review.js';
 
 function PolicyPanel(props) {
@@ -143,7 +143,7 @@ function NotesEditor(props) {
   }
   return (
     <section aria-label="Your notes">
-      <h4>Your notes</h4>
+      <h4>Notes for every run of this PR</h4>
       <For each={props.notes || []}>
         {(n) => (
           <div class="checkout-row">
@@ -180,6 +180,21 @@ function HelperSpend(props) {
         </tbody></table>
       </details>
     </Show>
+  );
+}
+
+function Stages(props) {
+  const at = () => STAGES.findIndex(s => s.id === props.stage.id);
+  return (
+    <ol class="segmented review-stages" aria-label="Review progress">
+      <For each={STAGES}>
+        {(s, i) => (
+          <li class={i() === at() ? 'on' : ''} aria-current={i() === at() ? 'step' : undefined}>
+            {i() < at() || (i() === at() && props.stage.done) ? '✓ ' : ''}{s.label}
+          </li>
+        )}
+      </For>
+    </ol>
   );
 }
 
@@ -355,6 +370,11 @@ export function PrReviewer(props) {
     } catch (e) { toast(String(e), 'danger'); }
   }
 
+  // The review on screen: a picked PR, else the latest one that is not finished.
+  const shown = () => {
+    const r = data()?.review;
+    return r && (pr() != null || r.state !== 'done') ? r : null;
+  };
   const currentPr = () => pr() ?? (data()?.review?.state !== 'done' ? data()?.review?.pr : null) ?? null;
   const history = () => (list() || []).filter((r) => r.state === 'superseded' && r.pr === currentPr());
   const recentPrs = () => {
@@ -372,14 +392,8 @@ export function PrReviewer(props) {
 
   return (
     <section aria-label="PR reviewer">
-      <div class="row"><h2 class="grow">PR reviewer</h2></div>
-      <p class="small faint" aria-label="Reviewer GitHub identity">
-        {github.latest?.login ? <>GitHub review account: <strong>{github.latest.login}</strong>.</>
-          : github.loading ? 'Checking reviewer GitHub account…'
-          : github.latest?.error ? 'Reviewer GitHub account unavailable.'
-          : 'No GitHub account configured for this repository.'}{' '}
-        <a href="#" onClick={e => { e.preventDefault(); go('repos', { repo_id: props.repo }); }}>Repository settings</a>
-      </p>
+      <div class="row"><h2 class="grow">Pull request review</h2></div>
+      <Stages stage={reviewStage(shown())} />
       <form class="row" style={{ 'flex-wrap': 'wrap', gap: '8px' }} onSubmit={(e) => { e.preventDefault(); startReview(); }}>
         <input
           aria-label="Pull request URL"
@@ -389,23 +403,12 @@ export function PrReviewer(props) {
           onInput={(e) => setUrl(e.currentTarget.value)}
         />
         <Button type="submit" variant="primary" busy={busy()} disabled={!url().trim()}>Review</Button>
-        <Toggle
-          label="Review PRs requested from me automatically"
-          on={Boolean(settings()?.auto)}
-          onChange={toggleAuto}
-        />
-        <Toggle
-          label="Rerun when a reviewed PR gets new commits"
-          on={settings()?.rerun === 'auto'}
-          onChange={setRerun}
-        />
       </form>
-      <PolicyPanel data={policy()} onMode={setMode} />
+      <Show when={shown()} fallback={<p class="small faint">Paste a pull request URL to start, or pick a reviewed PR below.</p>}>
+        <ReviewCard data={data()} onStop={stop} onRestart={restart} onDone={done} onPublish={publish} onWaive={waive} onClose={() => setPr(null)} />
+      </Show>
       <Show when={currentPr()}>
         <NotesEditor repo={props.repo} pr={currentPr()} notes={data()?.notes} onChanged={reloadData} />
-      </Show>
-      <Show when={data()?.review && (pr() != null || data().review.state !== 'done')} fallback={<p class="small faint">No active review. Paste a pull request URL above to start one, or pick a past review below.</p>}>
-        <ReviewCard data={data()} onStop={stop} onRestart={restart} onDone={done} onPublish={publish} onWaive={waive} onClose={() => setPr(null)} />
       </Show>
       <Show when={history().length}>
         <details aria-label="Earlier heads">
@@ -443,6 +446,27 @@ export function PrReviewer(props) {
           </Show>
         </details>
       </Show>
+      <details aria-label="Review settings">
+        <summary>Settings</summary>
+        <p class="small faint" aria-label="Reviewer GitHub identity">
+          {github.latest?.login ? <>Reviews as <strong>{github.latest.login}</strong>.</>
+            : github.loading ? 'Checking the GitHub account…'
+            : github.latest?.error ? 'GitHub account unavailable.'
+            : 'No GitHub account set for this repository.'}{' '}
+          <a href="#" onClick={e => { e.preventDefault(); go('repos', { repo_id: props.repo }); }}>Repository settings</a>
+        </p>
+        <Toggle
+          label="Review PRs requested from me automatically"
+          on={Boolean(settings()?.auto)}
+          onChange={toggleAuto}
+        />
+        <Toggle
+          label="Rerun when a reviewed PR gets new commits (otherwise ask)"
+          on={settings()?.rerun === 'auto'}
+          onChange={setRerun}
+        />
+        <PolicyPanel data={policy()} onMode={setMode} />
+      </details>
       <Show when={leftovers().length > 0}>
         <Modal
           title={`${leftovers().length} leftover process${leftovers().length === 1 ? '' : 'es'} to check`}

@@ -166,10 +166,33 @@ export function parsePolicy(p) {
 /** policy_get may return {policy, raw, override} or a bare effective policy. Normalise. */
 export function normalisePolicyGet(res) {
   if (!res) return { policy: null, raw: null, override: null };
-  if (res.policy !== undefined || res.raw !== undefined || res.override !== undefined) {
-    return { policy: parsePolicy(res.policy), raw: res.raw ?? null, override: res.override ?? null };
+  return { policy: parsePolicy(res.policy), raw: res.raw ?? null, override: res.override ?? null };
+}
+
+/** The review flow, in order. */
+export const STAGES = [
+  { id: 'start', label: 'Start' },
+  { id: 'watch', label: 'Watch' },
+  { id: 'decide', label: 'Decide' },
+  { id: 'post', label: 'Post' },
+];
+
+/**
+ * Where a review is in the flow. Start: none yet. Watch: agents working. Decide: waiting on
+ * the person (blocked items, a budget stop, new commits). Post: a result to publish or one
+ * already posted (`done` true once posted or finished). Stopped and failed reviews go back
+ * to Start with a Restart.
+ */
+export function reviewStage(r) {
+  if (!r) return { id: 'start', done: false };
+  if (r.new_head && r.new_head !== r.head && r.state !== 'done') return { id: 'decide', done: false };
+  switch (r.state) {
+    case 'queued': case 'running': return { id: 'watch', done: false };
+    case 'needs_you': return { id: 'decide', done: false };
+    case 'observed': case 'posting': return { id: 'post', done: false };
+    case 'posted': case 'done': return { id: 'post', done: true };
+    default: return { id: 'start', done: false };
   }
-  return { policy: parsePolicy(res), raw: null, override: null };
 }
 
 function rank(m) { const i = MODES.indexOf(m); return i < 0 ? 0 : i; }

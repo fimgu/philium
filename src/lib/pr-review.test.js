@@ -159,3 +159,17 @@ test('carried and new head lines', async () => {
   assert.equal(P.newHeadLine({ head: 'a', new_head: 'a' }), '');
   assert.equal(P.newHeadLine({ head: 'a' }), '');
 });
+
+test('review stage follows the flow', async () => {
+  const P = await import('./pr-review.js');
+  const at = (r) => P.reviewStage(r).id;
+  assert.equal(at(null), 'start');
+  assert.equal(at({ state: 'running' }), 'watch');
+  assert.equal(at({ state: 'queued' }), 'watch');
+  assert.equal(at({ state: 'needs_you' }), 'decide');
+  assert.equal(at({ state: 'posted', head: 'a', new_head: 'b' }), 'decide');
+  assert.equal(at({ state: 'observed' }), 'post');
+  assert.equal(P.reviewStage({ state: 'posted' }).done, true);
+  assert.equal(at({ state: 'stopped' }), 'start');
+  assert.deepEqual(P.STAGES.map(s => s.id), ['start', 'watch', 'decide', 'post']);
+});

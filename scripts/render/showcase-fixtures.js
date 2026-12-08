@@ -210,7 +210,7 @@ export const SHOWCASE = {
   },
   "routing.preview": { model_ref: "chatgpt/gpt-6.1", reason: "Claude at 92%, used ChatGPT" },
   "routing.set": { ok: true },
-  "pr_review.settings_get": { auto: true },
+  "pr_review.settings_get": { auto: true, rerun: "ask" },
   "pr_review.list": [],
   "pr_review.done": { review: { id: "rv1", state: "done" }, cleanup: { removed: ["lion", "otter"], kept: [], unsaved: [], left: [] } },
   // Repo default branch has an invalid policy file: UI caps the mode at Observe.
@@ -224,12 +224,17 @@ export const SHOWCASE = {
         matched: [{ purpose: "Gateway and auth need a person", paths: ["src-tauri/src/gateway/**"], files: 3 }, { purpose: "Docs are routine", paths: ["docs/**"], files: 2 }] }),
       coverage: { comments: { fetched: 9, total: 9 }, reviews: { fetched: 2, total: 2 }, threads: { fetched: 4, total: 4 }, checks: { fetched: 7, total: 7 } } },
     summary: "Adds a Redis rate limiter to `POST /api/checkout`. The approach is sound, but the limiter keys on `x-forwarded-for` without trusting the proxy chain, so clients can spoof it.",
+    helpers: [
+      { id: "a1", name: "lead-482", lead: true, model: "Fast tier", state: "idle", tokens: 820000, cost: 0.41 },
+      { id: "a2", name: "explore-1", job: "explore", model: "Fast tier", state: "stopped", tokens: 310000, cost: 0.12 },
+      { id: "a3", name: "escalate-1", job: "escalate", model: "Strong tier", state: "running", tokens: 210000, cost: 0.63, reason: "Disputed finding" },
+    ],
     notes: [{ id: "n1", text: "Make sure 429 responses include Retry-After", must: true }],
     items: [
       { id: "i1", kind: "risk", status: "fail", severity: 1, title: "Client IP can be spoofed", detail: "x-forwarded-for is read raw. Use the platform's trusted client IP.", origin: "introduced", basis: "reproduced" },
       { id: "i2", kind: "risk", status: "pass", title: "Limiter TTL set only on first hit", detail: "incr + expire on n === 1 is correct for a fixed window." },
       { id: "i3", kind: "risk", status: "doing", title: "Behaviour when Redis is down", detail: "Verifying fail-open vs fail-closed." },
-      { id: "i4", kind: "thread", status: "addressed", title: "Use a shared limiter helper", author: "reviewer-1", detail: "Moved to src/lib/rate-limit.ts." },
+      { id: "i4", kind: "thread", status: "addressed", title: "Use a shared limiter helper", author: "reviewer-1", detail: "Moved to src/lib/rate-limit.ts.", carried: "5be81c09d2a4" },
       { id: "i5", kind: "claim", status: "pass", title: "\"Returns 429 with Retry-After\"", detail: "Verified with a local burst of 25 requests." },
       { id: "i6", kind: "ci", status: "pass", title: "CI: test, lint, typecheck", detail: "7 of 7 checks green." },
       { id: "i7", kind: "note", status: "pass", title: "Make sure 429 responses include Retry-After", detail: "Header present." },
