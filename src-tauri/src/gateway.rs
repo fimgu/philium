@@ -130,7 +130,7 @@ pub struct Gateway {
     agent_tokens: RwLock<HashMap<String, AgentToken>>,
     /// Spend guard: tokens per agent tree, refused past the tree's cap.
     spend: Mutex<HashMap<String, Spend>>,
-    spend_cb: RwLock<Option<Arc<SpendFn>>>,
+    spend_cbs: RwLock<Vec<Arc<SpendFn>>>,
     /// Dynamic reasoning effort per agent (and desk chat under key `""`), applied at the gateway
     /// so custom provider effort values and token budgets work regardless of HAL's internal enum.
     efforts: RwLock<HashMap<String, String>>,
@@ -215,7 +215,7 @@ impl Gateway {
             routes: RwLock::new(HashMap::new()),
             agent_tokens: RwLock::new(HashMap::new()),
             spend: Mutex::new(HashMap::new()),
-            spend_cb: RwLock::new(None),
+            spend_cbs: RwLock::new(Vec::new()),
             efforts: RwLock::new(HashMap::new()),
             learned_efforts_cb: RwLock::new(None),
             log: Mutex::new(VecDeque::new()),
@@ -236,8 +236,10 @@ impl Gateway {
         *self.learned_efforts_cb.wr() = Some(cb);
     }
 
-    pub fn set_spend_cb(&self, cb: Arc<SpendFn>) {
-        *self.spend_cb.wr() = Some(cb);
+    /// Add a listener for finished agent requests (agents stop a tree at its cap, reviews
+    /// record their spend).
+    pub fn add_spend_cb(&self, cb: Arc<SpendFn>) {
+        self.spend_cbs.wr().push(cb);
     }
 
     /// Cap the tokens agent tree `tree` may spend. `None` lifts the cap.
@@ -271,7 +273,8 @@ impl Gateway {
             s.used = s.used.saturating_add(tokens);
             *s
         };
-        if let Some(cb) = self.spend_cb.rd().clone() {
+        let cbs = self.spend_cbs.rd().clone();
+        for cb in cbs {
             cb(tree, s.used, s.cap);
         }
     }
@@ -1561,7 +1564,7 @@ mod tests {
         let (gw, url) = gateway(&base, Kind::OpenaiChat, GuardMode::Redact).await;
         let calls: Arc<Mutex<Vec<(String, u64, Option<u64>)>>> = Default::default();
         let c2 = calls.clone();
-        gw.set_spend_cb(Arc::new(move |t, used, cap| c2.lk().push((t.to_string(), used, cap))));
+        gw.add_spend_cb(Arc::new(move |t, used, cap| c2.lk().push((t.to_string(), used, cap))));
         gw.set_cap("lead", Some(20));
         let (lead, helper) = (gw.issue_token("lead-name", "lead", None), gw.issue_token("helper", "lead", None));
         let c = reqwest::Client::new();

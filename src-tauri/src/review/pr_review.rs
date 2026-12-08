@@ -19,7 +19,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // Spend guard: the gateway counts every request of a review's tree and refuses past the
     // cap. Here a running review tree's spend is recorded, and past the cap the review stops.
     let w = Arc::downgrade(ctx);
-    ctx.gateway.set_spend_cb(Arc::new(move |tree, used, _cap| {
+    ctx.gateway.add_spend_cb(Arc::new(move |tree, used, _cap| {
         let Some(ctx) = w.upgrade() else { return };
         let tree = tree.to_string();
         // Stopping agents waits on processes: keep that off the gateway's request path.
@@ -507,8 +507,8 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
     })?;
     let lead = spawned["id"].as_str().ok_or("Orchestrator did not start")?;
     store::set_lead(&ctx.db, review, lead)?;
-    // The gateway refuses the tree's requests past the budget.
-    ctx.gateway.set_cap(lead, r.policy.budget_tokens);
+    // The gateway refuses the tree's requests past the budget: the policy's, else the default.
+    agents::set_tree_cap(ctx, lead, r.policy.budget_tokens)?;
     Ok(())
 }
 

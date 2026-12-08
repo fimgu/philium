@@ -528,6 +528,9 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
             ctx.db.exec("UPDATE resources SET agent_id=?2 WHERE kind='worktree' AND handle=?1 AND state!='released'", rusqlite::params![path, id])?;
         }
     }
+    if req.parent_id.is_none() {
+        ctx.gateway.set_cap(&id, tree_cap(ctx, &id));
+    }
     ctx.log_event("agent_spawned", Some(&id), &json!({ "name": name, "model": model_ref, "strict": strict }));
     ctx.emit("agents:changed", json!({ "id": id }));
     let c = ctx.clone();
@@ -1691,6 +1694,24 @@ pub fn shutdown(ctx: &Arc<Ctx>) {
 
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     PAUSED.store(ctx.db.kv_get("agents.paused").as_deref() == Some("1"), std::sync::atomic::Ordering::SeqCst);
+    // Every agent tree has a budget. Spend counts from this start; past the cap the gateway
+    // refuses the tree's requests and here the whole tree stops, waiting for the person.
+    apply_tree_budgets(ctx)?;
+    let w = Arc::downgrade(ctx);
+    ctx.gateway.add_spend_cb(Arc::new(move |tree, used, cap| {
+        let (Some(ctx), Some(cap)) = (w.upgrade(), cap) else { return };
+        if used < cap {
+            return;
+        }
+        let tree = tree.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            let stopped = stop_subtree(&ctx, &tree);
+            if stopped > 0 {
+                ctx.or_log(ctx.db.kv_set(&format!("agent_error.{tree}"), &format!("Token budget reached ({used} of {cap}). The tree was stopped. Raise the budget in Settings, then Resume.")));
+                ctx.notify("agents");
+            }
+        });
+    }));
     // A previous run's agents have no HAL any more (HAL exits when our stdin
     // pipe closes, so a crashed Philium leaves no live HALs behind). Only agents cut off
     // mid-turn are interrupted: an idle agent had finished and must not be resumed.
@@ -1870,6 +1891,60 @@ pub fn tree_members(ctx: &Ctx, root: &str) -> Result<Vec<(String, String, String
         i += 1;
     }
     Ok(out)
+}
+
+/// The default token budget for an agent tree, from Settings (`tree_budget_tokens`). Unset is
+/// the default; `0` turns budgets off.
+pub fn tree_budget(ctx: &Ctx) -> Option<u64> {
+    match ctx.db.kv_get("setting.tree_budget_tokens").and_then(|v| v.trim().trim_matches('"').parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(n) => Some(n),
+        None => Some(DEFAULT_TREE_BUDGET),
+    }
+}
+
+/// A tree's cap: its own (a PR review's policy sets one), else the Settings default.
+pub fn tree_cap(ctx: &Ctx, root: &str) -> Option<u64> {
+    match ctx.db.kv_get(&format!("agent.budget.{root}")).and_then(|v| v.parse::<u64>().ok()) {
+        Some(n) => Some(n),
+        None => tree_budget(ctx),
+    }
+}
+
+/// Give a tree its own cap (None: back to the Settings default) and apply it now.
+pub fn set_tree_cap(ctx: &Ctx, root: &str, cap: Option<u64>) -> Result<(), String> {
+    match cap {
+        Some(n) => ctx.db.kv_set(&format!("agent.budget.{root}"), &n.to_string())?,
+        None => {
+            ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("agent.budget.{root}")])?;
+        }
+    }
+    ctx.gateway.set_cap(root, tree_cap(ctx, root));
+    Ok(())
+}
+
+/// Apply every tree's cap to the gateway, at start and when the Settings default changes.
+pub fn apply_tree_budgets(ctx: &Ctx) -> Result<(), String> {
+    for r in ctx.db.query("SELECT id FROM agents WHERE parent_id IS NULL OR parent_id=''", [])? {
+        if let Some(id) = r["id"].as_str() {
+            ctx.gateway.set_cap(id, tree_cap(ctx, id));
+        }
+    }
+    Ok(())
+}
+
+/// Tokens an agent tree may spend when Settings does not say: enough for a long session.
+const DEFAULT_TREE_BUDGET: u64 = 5_000_000;
+
+/// Stop every live agent under and including `root`, children first, so no helper outlives
+/// its lead even for a moment. Returns how many were live.
+fn stop_subtree(ctx: &Arc<Ctx>, root: &str) -> usize {
+    let members = tree_members(ctx, root).unwrap_or_default();
+    let live: Vec<String> = members.into_iter().rev().filter(|(_, _, st)| LIVE.contains(&st.as_str())).map(|(id, _, _)| id).collect();
+    for id in &live {
+        stop(ctx, id, "stopped");
+    }
+    live.len()
 }
 
 /// States with a HAL process (an idle agent still has one, waiting for its next message).
@@ -2160,11 +2235,15 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             let r = rt(&id()?)?;
             r.hal.call(reqwest::Method::POST, &format!("/sessions/{}/cancel", r.session), None).await
         }
+        // Stop is one action for the agent and everything under it, helpers first.
         "stop" => {
             let (c, id) = (ctx.clone(), id()?);
-            tokio::task::spawn_blocking(move || stop(&c, &id, "stopped"))
-                .await
-                .map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                stop(&c, &id, "stopped");
+                stop_subtree(&c, &id)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "running" => running(ctx),
@@ -2175,14 +2254,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 return Err(crate::ctx::not_found("Agent not found"));
             }
             let c = ctx.clone();
-            let stopped = tokio::task::spawn_blocking(move || {
-                // Children first, so no helper outlives its lead even for a moment.
-                let live: Vec<String> = members.into_iter().rev().filter(|(_, _, st)| LIVE.contains(&st.as_str())).map(|(id, _, _)| id).collect();
-                for id in &live {
-                    stop(&c, id, "stopped");
-                }
-                live.len()
-            })
+            let stopped = tokio::task::spawn_blocking(move || stop_subtree(&c, &root))
             .await
             .map_err(|e| e.to_string())?;
             Ok(json!({ "stopped": stopped }))
@@ -2977,6 +3049,22 @@ mod tests {
         assert!(get_row(&ctx, w["id"].as_str().unwrap()).unwrap()["checkout_of"].is_null(), "code/test helpers get their own worktree");
         let tail = agent_identity_tail("h", "worker", Some("lead"), Some(Path::new("/w")), true);
         assert!(tail.contains("read-only") && tail.contains("Never edit"));
+    }
+
+    #[test]
+    fn every_tree_has_one_budget() {
+        let ctx = routing_fixture();
+        assert_eq!(tree_cap(&ctx, "lead"), Some(DEFAULT_TREE_BUDGET));
+        ctx.db.kv_set("setting.tree_budget_tokens", "\"1000\"").unwrap();
+        apply_tree_budgets(&ctx).unwrap();
+        assert_eq!(ctx.gateway.spend_snapshot()["lead"]["cap"], 1000);
+        // A review's policy overrides the default for its tree only, and can be cleared.
+        set_tree_cap(&ctx, "lead", Some(50)).unwrap();
+        assert_eq!(ctx.gateway.spend_snapshot()["lead"]["cap"], 50);
+        set_tree_cap(&ctx, "lead", None).unwrap();
+        assert_eq!(tree_cap(&ctx, "lead"), Some(1000));
+        ctx.db.kv_set("setting.tree_budget_tokens", "0").unwrap();
+        assert_eq!(tree_cap(&ctx, "lead"), None, "0 turns budgets off");
     }
 
     fn set_routing(ctx: &Ctx, allowed: &[&str]) {

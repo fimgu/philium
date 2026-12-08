@@ -563,6 +563,16 @@ export default function Settings() {
           </Show>
           <Show when={showSec("models")}>
             <HelperModelsSection repos={store.repos() ?? []} models={models()} parentModel={model()} busy={busy()} />
+            <section class="ws-section">
+              <h2>Agent budget</h2>
+              <Field label="Tokens per agent tree" hint="An agent and all its helpers share one budget. Past it, the whole tree stops and waits for you. 0 turns budgets off.">
+                <Input type="number" min="0" step="100000" value={value("tree_budget_tokens", "5000000")} onChange={e => {
+                  const n = Number(e.currentTarget.value);
+                  if (!Number.isInteger(n) || n < 0) { setError("The budget must be a whole number of tokens."); return; }
+                  save("tree_budget_tokens", n);
+                }} />
+              </Field>
+            </section>
           </Show>
           <Show when={showSec("security")}>
             <StrictSandboxSection busy={busy()} />

@@ -269,6 +269,9 @@ async fn app_call(app: &App, m: &str, args: Value) -> Result<Value, String> {
                 v => v.to_string(),
             };
             ctx.db.kv_set(&format!("setting.{k}"), &v)?;
+            if k == "tree_budget_tokens" {
+                agents::apply_tree_budgets(&ctx)?;
+            }
             ctx.notify("settings");
             Ok(Value::Null)
         }
