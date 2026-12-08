@@ -276,7 +276,7 @@ pub fn desk_instructions() -> String {
 /// on every model call. What only one role needs is in `agent_identity_tail`.
 fn shared_instructions(strict: bool) -> String {
     let mut s = String::from(
-        "You are a software engineering agent in Philium. A person directs you and other agents working in parallel, each in its own git worktree, and sees your conversation, terminal and browser live. \
+        "You are a software engineering agent in Philium. A person directs you and other agents working in parallel (one shared git checkout per task tree), and sees your conversation, terminal and browser live. \
          Philium's tools (prefixed `mcp_philium_`) are connected.\n\
          \n\
          ## Tools\n\
@@ -412,7 +412,7 @@ enum Checkout {
 
 fn agent_identity_tail(name: &str, role: &str, parent_name: Option<&str>, worktree: Option<&Path>, checkout: Checkout) -> String {
     let mut s = format!("## You\n- Your agent name is \"{name}\" (role: `{role}`).\n");
-    s.push_str("- Use `agent_spawn` when delegating work the person should be able to follow in the Agents sidebar. Create separate Board tasks for changes that can be reviewed independently.\n");
+    s.push_str("- Use `agent_spawn` when delegating work the person should be able to follow in the Agents sidebar.\n");
     if let Some(p) = parent_name {
         s.push_str(&format!(
             "- Your lead is \"{p}\". Send progress, questions and your final report to \"{p}\" with `mail_send {{to: \"{p}\", body: ...}}` rather than to the person.\n"
@@ -473,12 +473,6 @@ pub struct SpawnReq {
 
 /// Create the agent row and start provisioning in the background.
 pub fn spawn(ctx: &Arc<Ctx>, req: SpawnReq) -> Result<Value, String> {
-    spawn_adopting(ctx, req, None)
-}
-
-/// Like `spawn`, but the new agent continues in an existing worktree (by id) instead of a
-/// fresh one. The worktree is handed over before provisioning starts, so there is no race.
-pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) -> Result<Value, String> {
     if let Some(parent) = req.parent_id.as_deref() {
         helper_scope(ctx, parent, req.repo_id.as_deref(), req.model.as_deref(), req.strict)?;
     }
@@ -541,13 +535,6 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
             checkout_of
         ],
     )?;
-    if let Some(w) = worktree_id {
-        let path = ctx.db.query("SELECT path FROM worktrees WHERE id=?1 AND state='active'", [w])?.first().and_then(|r| r["path"].as_str().map(str::to_string));
-        if let Some(path) = path {
-            ctx.db.exec("UPDATE worktrees SET agent_id=?2 WHERE id=?1", rusqlite::params![w, id])?;
-            ctx.db.exec("UPDATE resources SET agent_id=?2 WHERE kind='worktree' AND handle=?1 AND state!='released'", rusqlite::params![path, id])?;
-        }
-    }
     if req.parent_id.is_none() {
         ctx.gateway.set_cap(&id, tree_cap(ctx, &id));
     }
@@ -2067,7 +2054,7 @@ pub fn list(ctx: &Ctx) -> Result<Value, String> {
     let rows = ctx.db.query(
         "SELECT a.*, r.name AS repo_name, w.path AS worktree, w.branch AS branch
          FROM agents a LEFT JOIN repos r ON r.id=a.repo_id
-         LEFT JOIN worktrees w ON w.agent_id=a.id AND w.state='active'
+         LEFT JOIN worktrees w ON w.agent_id=COALESCE(a.checkout_of,a.id) AND w.state='active'
          ORDER BY a.created_at",
         [],
     )?;

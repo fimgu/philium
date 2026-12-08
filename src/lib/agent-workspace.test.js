@@ -18,7 +18,7 @@ test('same-name checkouts remain identifiable without long paths for unrelated r
 
 const repos = [{ id: "pcb", name: "watch-pcb", path: "/fixture/watch-pcb" }, { id: "phi", name: "Philium", path: "/fixture/philium" }];
 const agents = [
-  { id: "lion", name: "lion", repo_id: "phi", repo_name: "Philium", live: true, state: "waiting", warnings: [{ kind: "clash", text: "Philium warning" }] },
+  { id: "lion", name: "lion", repo_id: "phi", repo_name: "Philium", live: true, state: "waiting", warnings: [{ kind: "guard", text: "Philium warning" }] },
   { id: "otter", name: "otter", repo_id: "pcb", repo_name: "watch-pcb", live: true, state: "waiting", warnings: [{ kind: "health", text: "PCB warning" }] },
 ];
 
@@ -79,7 +79,6 @@ test("actual Agents reactive setup isolates focus, warnings, counts and batch ap
   selectRepo("pcb");
   assert.equal(api.selected(), "otter");
   assert.equal(api.telemetry().warnings, 1);
-  assert.equal(api.telemetry().clashes, 0);
   assert.equal(api.telemetry().allAlerts[0].agent.id, "otter");
   assert.equal(api.telemetry().waiting, 1);
   await api.approveAllWaiting();

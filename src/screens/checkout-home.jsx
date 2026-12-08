@@ -61,10 +61,9 @@ export default function CheckoutHome(props) {
   const coordinators = () => allOf('coordinators').filter(a => a.role === 'orchestrator' || a.role === 'coordinator');
   const waitingAgents = () => allOf('attention').filter(a => a.state === 'waiting');
   const failedAgents = () => allOf('attention').filter(a => a.state === 'failed');
-  const repoClashes = () => allOf('attention').flatMap(a => (a.warnings || []).filter(w => w.kind === 'clash').map(w => ({ agent: a, text: w.text })));
   const needsYouPrReviews = () => (prReviews() || []).filter(r => r.verdict === 'needs_you');
   const blockedTitles = (r) => (r.items || []).filter(it => it.status === 'blocked').map(it => it.title).join(', ');
-  const needsYouCount = () => waitingAgents().length + failedAgents().length + repoClashes().length + needsYouPrReviews().length;
+  const needsYouCount = () => waitingAgents().length + failedAgents().length + needsYouPrReviews().length;
   const store = useStore();
   const labels = createMemo(() => repoLabels(store.repos() ?? []));
   const repoTitle = () => labels().get(props.id) || result()?.data?.name || result()?.data?.path?.split('/').filter(Boolean).pop() || 'Workspace';
@@ -112,12 +111,6 @@ export default function CheckoutHome(props) {
               {a => <div class="checkout-row" style={{ cursor: 'pointer' }} onClick={() => go('agents', { id: a.id })}>
                 <span class="row"><Dot state="bad" /><AgentChip name={a.name} /> <small>failed{a.error ? `: ${a.error}` : ''}</small></span>
                 <Button size="sm">Open</Button>
-              </div>}
-            </For>
-            <For each={repoClashes()}>
-              {c => <div class="checkout-row" style={{ cursor: 'pointer' }} onClick={() => go('code', { repo_id: props.id })}>
-                <span class="row"><Dot state="warn" /><AgentChip name={c.agent.name} /> <small>{c.text}</small></span>
-                <Button size="sm">See code</Button>
               </div>}
             </For>
             <For each={needsYouPrReviews()}>

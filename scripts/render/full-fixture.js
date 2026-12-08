@@ -69,7 +69,6 @@ const briefs = [
 ];
 const states = ["running", "running", "running", "waiting", "idle", "running", "failed", "stopped", "done", "running", "idle", "waiting"];
 const warnKinds = [
-  { kind: "clash", severity: "high", text: "Edits overlap with another agent in src/api/checkout/route.ts" },
   { kind: "kv_cache", severity: "low", text: "Prompt cache went cold after 7 minutes idle" },
   { kind: "rate_limit", severity: "med", text: "Provider returned 429. Retrying in 40s" },
   { kind: "guard", severity: "med", text: "An API key was redacted from a prompt" },

@@ -848,11 +848,11 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             let id = arg_str(&args, "repo_id")?;
             let r = repo(ctx, &id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
             // IDs only. No host scan, kubeconfig access, Git invocation, or legacy name inference.
-            // Attention (waiting, failed, clashes) and coordinators are judged over every agent with the
+            // Attention (waiting, failed) and coordinators are judged over every agent with the
             // same live projection as the Agents screen. Only the displayed preview list is capped.
             let all_agents = crate::agents::enrich_rows(ctx, ctx.db.query("SELECT * FROM agents WHERE repo_id=?1 ORDER BY CASE state WHEN 'waiting' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,last_active_at DESC,id", [&id])?);
             let slim = |a: &Value| json!({"id":a["id"],"name":a["name"],"state":a["state"],"role":a["role"],"error":a["error"],"warnings":a["warnings"]});
-            let needs: Vec<Value> = all_agents.iter().filter(|a| matches!(a["state"].as_str(), Some("waiting" | "failed")) || a["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w["kind"] == "clash"))).map(slim).collect();
+            let needs: Vec<Value> = all_agents.iter().filter(|a| matches!(a["state"].as_str(), Some("waiting" | "failed"))).map(slim).collect();
             let coordinators: Vec<Value> = all_agents.iter().filter(|a| matches!(a["role"].as_str(), Some("orchestrator" | "coordinator"))).map(slim).collect();
             let agents: Vec<Value> = all_agents.iter().take(21).map(slim).collect();
             let worktrees = ctx.db.query("SELECT id,branch,path,state FROM worktrees WHERE repo_id=?1 ORDER BY created_at DESC,id LIMIT 21", [&id])?;

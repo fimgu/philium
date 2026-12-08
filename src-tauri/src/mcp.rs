@@ -346,7 +346,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             } else {
                 repo()?.to_string()
             };
-            let all = json!(ctx.db.query("SELECT a.id,a.name,a.state,a.role,a.model_ref,w.branch FROM agents a LEFT JOIN worktrees w ON w.agent_id=a.id AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
+            let all = json!(ctx.db.query("SELECT a.id,a.name,a.state,a.role,a.model_ref,w.branch FROM agents a LEFT JOIN worktrees w ON w.agent_id=COALESCE(a.checkout_of,a.id) AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
             let pick = |r: &Value| {
                 let plan = crate::agents::plan_summary(&crate::agents::get_work_plan(ctx, r["id"].as_str().unwrap_or_default()));
                 json!({

@@ -1,5 +1,5 @@
 // Agents: live conversations, approvals, terminals, diffs, and fleet overview.
-// Supports Coordinator -> Agent / Reviewer hierarchies, KV cache telemetry, and clash warnings.
+// Supports Coordinator -> Agent / Reviewer hierarchies and KV cache telemetry.
 import { workspaceAgents, selectedAgentId, spawnRepoDefault } from "../lib/agent-workspace.js";
 import { repoLabels } from "../lib/repo-labels.js";
 import { For, Show, createSignal, createMemo, createEffect, on, onCleanup, Suspense, lazy } from "solid-js";
@@ -117,7 +117,6 @@ function AgentRow(props) {
           <span class="agent-row-name ellipsis">{a().name}</span>
           <Show when={(props.pendingAccess ?? 0) > 0}><span class="agent-row-flag">Access request</span></Show>
           <Show when={props.needsToolApproval}><span class="agent-row-flag">Needs you</span></Show>
-          <Show when={(a().warnings ?? []).some((w) => w.kind === "clash")}><span class="agent-row-flag">Code overlap</span></Show>
         </div>
         <div class="xs faint ellipsis">{a().task_title || a().repo_name || a().branch || (a().model_ref ?? "").split("/").pop()}</div>
         <Show when={a().route_reason}><div class="xs faint ellipsis" data-testid="route-reason" title={`${a().model_ref ?? ""}: ${a().route_reason}`}>{(a().task_title || a().repo_name || a().branch) ? `${(a().model_ref ?? "").split("/").pop()} · ` : ""}{a().route_reason}</div></Show>
@@ -1569,7 +1568,7 @@ export default function Agents() {
 
   const telemetry = createMemo(() => {
     const l = scoped();
-    let totalIn = 0, totalCached = 0, warnings = 0, clashes = 0;
+    let totalIn = 0, totalCached = 0, warnings = 0;
     const allAlerts = [];
     for (const a of l) {
       totalIn += a.kv?.input_tokens || 0;
@@ -1577,7 +1576,6 @@ export default function Agents() {
       for (const w of a.warnings ?? []) {
         if (w.severity === "info") continue;
         warnings++;
-        if (w.kind === "clash") clashes++;
         allAlerts.push({ agent: a, warning: w });
       }
     }
@@ -1592,7 +1590,6 @@ export default function Agents() {
       totalIn,
       totalCached,
       warnings,
-      clashes,
       allAlerts,
     };
   });

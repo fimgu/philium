@@ -34,7 +34,7 @@ Design goals, in priority order:
 | F4 | Agents have unique names (lion, otter, ...), a role, a model and an owner (user or parent agent). |
 | F5 | Removed (issue #5). |
 | F6 | Agents message each other (direct and broadcast) and hand off tasks. Messages are secret-scanned. |
-| F7 | Each agent working on a repo gets its own git worktree and branch. |
+| F7 | Each agent tree working on a repo shares one git worktree and branch: the root's. Helpers edit it under per-file locks. Strict helpers get their own. |
 | F8 | Repo view: repos, worktrees, branches, owning agent, dirty/ahead/behind state. |
 | F9 | Every shell command an agent runs is visible as a live terminal. Terminals persist and can be reopened. |
 | F10 | Built-in interactive browser panel that agents can drive and the user can watch and take over. |

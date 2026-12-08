@@ -54,8 +54,7 @@ export function WarningPills(props) {
         <For each={warnings().slice(0, props.max ?? 3)}>
           {(w) => (
             <span class={`warn-pill warn-${w.severity || "med"} warn-kind-${w.kind}`} title={w.text}>
-              {w.kind === "clash" ? "Code overlap" :
-               w.kind === "kv_cache" ? "❄ Cold KV" :
+              {w.kind === "kv_cache" ? "❄ Cold KV" :
                w.kind === "guard" ? "🛡 Guard" :
                w.kind === "rate_limit" ? "⏳ 429" :
                w.kind === "waiting" ? "✋ Approval" :
