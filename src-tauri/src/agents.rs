@@ -285,6 +285,7 @@ fn shared_instructions(strict: bool) -> String {
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
          - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `agent_status`.\n\
          - People: `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
+         - Repo memory: your Repo memory index (below, when the repo has notes) lists what the person and earlier agents kept. `memory_search` with what you are about to do and the files involved, `memory_get` for a note in full. When you verify something the next agent would otherwise rediscover (a convention, a gotcha, a working command), `memory_save` it in one sentence.\n\
          - Philium renders `mermaid`, `diff`, `svg`, `math` and `csv` blocks and GFM tables in your replies.\n\
          \n\
          ## Rules\n\
@@ -670,7 +671,6 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         .and_then(|pid| get_row(ctx, pid))
         .and_then(|pr| pr["name"].as_str().map(str::to_string));
     let mut extra = prompt_rules(ctx, strict);
-    // Personal/imported memories are not standing rules. Agents may query ID-bound memory only.
     // Load project docs and session memory context concurrently to cut startup latency.
     let docs_fut = {
         let doc_root = worktree.clone().or_else(|| {
@@ -695,6 +695,13 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         (true, false) => Checkout::Write,
     };
     extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref(), checkout));
+    // Repo memory goes after the cache break: it depends on the task, so it is per agent.
+    if let Some(repo) = row["repo_id"].as_str() {
+        let task = brief.as_deref().unwrap_or("");
+        if let Some(m) = ctx.or_log(crate::memory::index(&ctx.db, repo, worktree.as_deref(), task, crate::memory::INDEX_BUDGET)).flatten() {
+            extra.push_str(&m);
+        }
+    }
     if crate::playbooks::grill_me_enabled(ctx, id, row["repo_id"].as_str()) {
         extra.push_str("\n## Grill-me mode (enabled)\n");
         extra.push_str(crate::playbooks::GRILL_ME);

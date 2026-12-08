@@ -9,6 +9,7 @@ import { rpc } from '../lib/rpc.js';
 import { useStore } from '../lib/store.js';
 import { repoLabels } from '../lib/repo-labels.js';
 import { useVisibleEvent } from '../lib/visibility.js';
+import { MemoryPanel } from '../ui/memory-panel.jsx';
 
 const AGENT_STATE = { provisioning: ['busy', 'Starting'], running: ['busy', 'Working'], waiting: ['warn', 'Needs you'], idle: ['live', 'Idle'], stopped: ['', 'Stopped'], failed: ['bad', 'Failed'], done: ['', 'Done'] };
 
@@ -139,6 +140,7 @@ export default function CheckoutHome(props) {
           {w => <div class="checkout-row"><span class="mono small ellipsis" title={w.path}>{w.branch}</span><small>{w.state}</small></div>}
         </Records>
       </div>
+      <MemoryPanel repo={props.id} />
       <Show when={(d().resources ?? []).length > 0}>
         <Records title="Resources" rows={d().resources} empty="None active.">
           {r => <div class="checkout-row"><span><strong>{r.owner}</strong> · {r.kind} <code>{r.handle}</code></span>

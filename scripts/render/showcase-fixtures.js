@@ -221,6 +221,12 @@ export const SHOWCASE = {
   "routing.set": { ok: true },
   "pr_review.settings_get": { auto: true, rerun: "ask" },
   "pr_review.list": [],
+  "memory.list": [
+    { id: "m1", kind: "rule", title: "Never edit generated files under src/gen; change the schema and regenerate.", body: "", files: ["src/gen/"], source: "you", author: "you", updated_at: now - 6 * 86400000, uses: 14, stale: false },
+    { id: "m2", kind: "gotcha", title: "The e2e suite needs PORT unset, or Playwright reuses a stale dev server.", body: "Seen as random 404s in checkout.spec.ts.", files: ["e2e/playwright.config.ts"], source: "agent", author: "wren", updated_at: now - 2 * 3600000, uses: 3, stale: false },
+    { id: "m3", kind: "howto", title: "Run one test file with npm test -- path/to/file.test.ts.", body: "", files: [], source: "agent", author: "lion", updated_at: now - 26 * 3600000, uses: 0, stale: false },
+    { id: "m4", kind: "fact", title: "Feature flags are read from config/flags.yaml at boot.", body: "", files: ["config/flags.yaml"], source: "agent", author: "otter", updated_at: now - 40 * 86400000, uses: 1, stale: true },
+  ],
   "pr_review.done": { review: { id: "rv1", state: "done" }, cleanup: { removed: ["lion", "otter"], kept: [], unsaved: [], left: [] } },
   // Repo default branch has an invalid policy file: UI caps the mode at Observe.
   "pr_review.policy_get": { policy: { mode: "observe", level: "standard", philium: "approves", humans: 0, budget_tokens: null, matched: [], source: "invalid", ceiling: "observe", override: null, error: "version 2 is not supported" }, raw: "version: 2\nmode: enforce\n", override: null },

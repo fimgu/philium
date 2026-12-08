@@ -37,6 +37,7 @@ mod authors;
 mod inspect;
 mod hal;
 mod library;
+mod memory;
 mod mcp;
 mod mcp_servers;
 mod notify;
@@ -227,6 +228,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "reaper" => reaper::call(&ctx, m, args).await,
         "supervisor" => supervisor::call(m, args).await,
         "library" => library::call(&ctx, m, args).await,
+        "memory" => memory::call(&ctx, m, args).await,
         "skills" => skills::call(&ctx, m, args).await,
         "mcp" => mcp_servers::call(&ctx, m, args).await,
         "setup" => setup::call(m).await,

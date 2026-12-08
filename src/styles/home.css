@@ -75,3 +75,10 @@
 .running-jobs > .cleanup-list { margin-top: 6px; }
 .running-name { all: unset; cursor: pointer; font-weight: 600; }
 .running-name:hover, .running-name:focus-visible { text-decoration: underline; }
+.memory-panel { margin-top: 16px; }
+.memory-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.memory-row:last-child { border-bottom: 0; }
+.memory-row .memory-title { font-weight: 500; }
+.memory-row .small { color: var(--text-dim); overflow-wrap: anywhere; }
+.memory-editor { display: grid; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line); background: var(--tint-hover); }
+.memory-search { width: 200px; }

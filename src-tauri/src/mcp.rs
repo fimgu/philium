@@ -174,6 +174,11 @@ pub fn tool_list() -> Vec<Value> {
         t("shell_kill", "Stop one of your terminals.", json!({ "id": s }), &["id"]),
         t("playbook_get", "The standard steps and checks for a job: commit, open_pr, test_pr, review_pr, docs, release, teardown.",
           json!({ "job": s }), &["job"]),
+        t("memory_search", "Search this repo's memory: notes earlier agents and the person kept (conventions, gotchas, howtos, facts, the person's rules). Pass what you are about to do as `query`, and the repo-relative `files` you are touching. Returns nothing when no note is relevant: then do not answer from memory.",
+            json!({ "query": s, "files": { "type": "array", "items": s }, "limit": i }), &[]),
+        t("memory_get", "Read memory notes in full by id (ids come from your Repo memory index or memory_search).", json!({ "ids": { "type": "array", "items": s } }), &["ids"]),
+        t("memory_save", "Record something the next agent in this repo should know, once you have verified it: kind convention, gotcha, howto or fact (rules come only from the person). title is one self-contained sentence; body adds detail; files are the repo-relative paths it concerns; keys are other words someone would search for it by. Saving on the same topic replaces your earlier note. Never store secrets, task status or anything the code already says plainly.",
+            json!({ "kind": s, "title": s, "body": s, "files": { "type": "array", "items": s }, "keys": s, "topic": s, "replaces": s }), &["kind", "title"]),
         t("skill_list", "Your skills (reusable procedures like review-pr, make-plan, babysit): name and when to use each.", json!({}), &[]),
         t("skill_get", "Read a listed skill (built-in review-pr, or imported skills in Standard mode).", json!({ "name": s }), &["name"]),
         t("access_request", "Request human approval to access an external repository, folder, or file (read-only by default). `target` may be a repo name/id, a path, or a description for the person to pick. `scopes`: array of `read`, `code` (repo), `context` (repo, Standard only), `communicate` (repo, Standard only), or `write` (non-repo folder only, explicit opt-in). Waits inline for approval and returns `{status, grant}`.",
@@ -507,6 +512,10 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
         "playbook_get" => {
             let repo = crate::agents::runtime(agent).map(|r| r.cwd.clone());
             crate::playbooks::playbook(ctx, arg(&a, "job")?, repo.as_deref())
+        }
+        "memory_search" | "memory_get" | "memory_save" => {
+            let strict = row["strict"].as_i64() == Some(1);
+            crate::memory::tool(ctx, name, repo()?, &me, strict, &a)
         }
         "skill_list" | "skill_get" => {
             let repo = row["repo_id"].as_str().ok_or("Skills require a registered workspace")?;

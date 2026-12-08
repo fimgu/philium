@@ -1,0 +1,1369 @@
+{
+ "about": "Fixed eval corpus for Philium repo memory (src-tauri/src/memory.rs). Notes are written the way agents and the person write them; queries are how a later agent would ask. Query types: keyword (shares words), paraphrase (different words), file (asks by file path), update (the answer was replaced), unanswerable (no note covers it, must return nothing), cross_repo (the answer lives in another repo, must return nothing).",
+ "notes": [
+  {
+   "key": "tests-rust",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Run the Rust tests with cargo test --bin philium from src-tauri",
+   "body": "Set TMPDIR to the Darwin user temp dir first or sockets fail with path too long.",
+   "files": [
+    "src-tauri/Cargo.toml"
+   ],
+   "keys": "backend unit tests cargo test suite rust"
+  },
+  {
+   "key": "tests-js",
+   "kind": "howto",
+   "by": "agent",
+   "title": "JS unit tests run with node --test over every *.test.js file",
+   "body": "There is no jest or vitest. find src -name '*.test.js' and pass them to node --test.",
+   "files": [
+    "src/lib"
+   ],
+   "keys": "frontend test runner javascript unit tests"
+  },
+  {
+   "key": "fixture-preview",
+   "kind": "howto",
+   "by": "you",
+   "title": "Fixture preview: build with --mode fixture then serve scripts/render/render.mjs",
+   "body": "Open ?screen=home&set=full or set=failing to see sample data without an account.",
+   "files": [
+    "scripts/render/render.mjs"
+   ],
+   "keys": "mock data demo preview screenshots offline"
+  },
+  {
+   "key": "pins",
+   "kind": "rule",
+   "by": "you",
+   "title": "Never hardcode versions, user agents or model IDs outside pins.rs",
+   "body": "Resolve them at runtime. pins::tests::no_stale_pins fails the build otherwise.",
+   "files": [
+    "src-tauri/src/pins.rs"
+   ],
+   "keys": "pinned version literal user agent model id stale constant"
+  },
+  {
+   "key": "schema",
+   "kind": "rule",
+   "by": "you",
+   "title": "Tables and columns are created only in schema.rs",
+   "body": "Append a new step to STEPS, never edit an old one. A test scans for CREATE TABLE elsewhere.",
+   "files": [
+    "src-tauri/src/schema.rs"
+   ],
+   "keys": "database migration table column sqlite ddl"
+  },
+  {
+   "key": "kv-delete",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "There is no kv_delete helper on Db",
+   "body": "Use db.exec(\"DELETE FROM kv WHERE k=?1\") instead.",
+   "files": [
+    "src-tauri/src/db.rs"
+   ],
+   "keys": "remove key value setting"
+  },
+  {
+   "key": "now-ms",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "db::now() returns milliseconds, not seconds",
+   "body": "Compare against durations in ms; multiplying by 1000 again overflows timestamps.",
+   "files": [
+    "src-tauri/src/db.rs"
+   ],
+   "keys": "timestamp epoch time unit"
+  },
+  {
+   "key": "notify-ui",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "ctx.notify only reaches the UI for library and settings",
+   "body": "For anything else emit a <topic>:changed event with ctx.emit.",
+   "files": [
+    "src-tauri/src/ctx.rs"
+   ],
+   "keys": "event frontend refresh update listener"
+  },
+  {
+   "key": "or-log",
+   "kind": "convention",
+   "by": "you",
+   "title": "Do not drop results with let _ = ; use ctx.or_log",
+   "body": "A scan test flags let _ = on calls that return Result.",
+   "files": [
+    "src-tauri/src/ctx.rs"
+   ],
+   "keys": "ignore error result swallow best effort"
+  },
+  {
+   "key": "spawn-supervised",
+   "kind": "convention",
+   "by": "agent",
+   "title": "Background tasks must be supervised or marked // unsupervised: with a reason",
+   "body": "tokio::spawn without either fails the supervision scan test.",
+   "files": [
+    "src-tauri/src/supervisor.rs"
+   ],
+   "keys": "background task async thread supervision"
+  },
+  {
+   "key": "push-auth",
+   "kind": "howto",
+   "by": "you",
+   "title": "Push as fimgu using gh auth token in an extraheader",
+   "body": "The default credential helper signs in as the wrong account.",
+   "files": [],
+   "keys": "git credentials github account token login"
+  },
+  {
+   "key": "commit-refs",
+   "kind": "rule",
+   "by": "you",
+   "title": "Every commit message for the refactor ends with Refs #5",
+   "body": "One commit per plan item.",
+   "files": [],
+   "keys": "commit message issue reference"
+  },
+  {
+   "key": "no-coauthor",
+   "kind": "rule",
+   "by": "you",
+   "title": "No Co-authored-by trailers or agent signatures in commits or PRs",
+   "body": "",
+   "files": [],
+   "keys": "attribution signature commit trailer"
+  },
+  {
+   "key": "sed-mac",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "sed -i needs an empty string argument on macOS",
+   "body": "Write sed -i '' 's/a/b/' file; GNU syntax fails with 'invalid command code'.",
+   "files": [],
+   "keys": "macos bsd in place edit"
+  },
+  {
+   "key": "install-local",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Install the app locally with scripts/install-local.sh",
+   "body": "The signing key error at the end is harmless. Then pkill philium and open /Applications/Philium.app.",
+   "files": [
+    "scripts/install-local.sh"
+   ],
+   "keys": "build app bundle install deploy locally"
+  },
+  {
+   "key": "launch-check",
+   "kind": "howto",
+   "by": "agent",
+   "title": "After installing, check the log for panics and missing tables",
+   "body": "log show --last 1m and grep for panic or no such table or no such column.",
+   "files": [],
+   "keys": "crash startup log panic verify"
+  },
+  {
+   "key": "browser-eval",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "The Philium browser eval tool does not support await",
+   "body": "Use .then callbacks or poll a window variable.",
+   "files": [],
+   "keys": "javascript async promise evaluate"
+  },
+  {
+   "key": "shared-checkout",
+   "kind": "fact",
+   "by": "you",
+   "title": "Helpers work in their lead's checkout; only the tree root has a worktree",
+   "body": "Edits to a file another agent holds are refused by per-file locks until its turn ends.",
+   "files": [
+    "src-tauri/src/locks.rs",
+    "src-tauri/src/workspace.rs"
+   ],
+   "keys": "worktree branch helper same files concurrent edit"
+  },
+  {
+   "key": "locks",
+   "kind": "fact",
+   "by": "agent",
+   "title": "File locks are released when the holding agent's turn ends",
+   "body": "file_locks lists who holds what.",
+   "files": [
+    "src-tauri/src/locks.rs"
+   ],
+   "keys": "file lock concurrent editing conflict"
+  },
+  {
+   "key": "shell-shared",
+   "kind": "fact",
+   "by": "agent",
+   "title": "An agent tree shares one persistent bash shell; commands queue one at a time",
+   "body": "Do not cd away; others use the same shell.",
+   "files": [
+    "src-tauri/src/agentshell.rs"
+   ],
+   "keys": "terminal bash command queue"
+  },
+  {
+   "key": "stop-never-restart",
+   "kind": "rule",
+   "by": "you",
+   "title": "Agents stop immediately when stopped and never restart on their own",
+   "body": "No auto-resume after a crash or relaunch.",
+   "files": [
+    "src-tauri/src/agents.rs"
+   ],
+   "keys": "auto resume restart crash relaunch"
+  },
+  {
+   "key": "pr-review-readonly",
+   "kind": "fact",
+   "by": "you",
+   "title": "Hands-off PR review is read-only on GitHub; Philium posts the verdict itself",
+   "body": "Agents never comment, approve or push during a review.",
+   "files": [
+    "src-tauri/src/review/pr_review.rs"
+   ],
+   "keys": "pull request review github post comment approve"
+  },
+  {
+   "key": "review-verify",
+   "kind": "fact",
+   "by": "agent",
+   "title": "A failing review item needs a second agent to verify it before it blocks",
+   "body": "pr_item_verify; the recorder cannot verify its own item.",
+   "files": [
+    "src-tauri/src/review/pr_review.rs"
+   ],
+   "keys": "second opinion confirm refute finding"
+  },
+  {
+   "key": "review-levels",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Review levels are quick, standard and deep from the repo's review policy",
+   "body": "Quick works alone and read-only; deep allows 6 helpers and requires runtime evidence for passes.",
+   "files": [
+    "src-tauri/src/review/pr_review.rs"
+   ],
+   "keys": "review depth policy helpers"
+  },
+  {
+   "key": "watcher-problem",
+   "kind": "fact",
+   "by": "agent",
+   "title": "PR watcher failures are stored in kv pr_review.problem and shown on the review screen",
+   "body": "Cleared at the start of each check.",
+   "files": [
+    "src-tauri/src/review/pr_review.rs"
+   ],
+   "keys": "pr watcher error failure problem"
+  },
+  {
+   "key": "load-error",
+   "kind": "convention",
+   "by": "agent",
+   "title": "Show load failures with createLoadErrors and the LoadError component from ui/kit.jsx",
+   "body": "Give it a Retry. Never swallow a failed rpc into an empty list.",
+   "files": [
+    "src/ui/kit.jsx"
+   ],
+   "keys": "error message failed request retry ui"
+  },
+  {
+   "key": "solid-not-react",
+   "kind": "fact",
+   "by": "agent",
+   "title": "The UI is SolidJS, not React: signals, createResource, no hooks",
+   "body": "Components run once; read signals as functions.",
+   "files": [
+    "src/main.jsx"
+   ],
+   "keys": "framework frontend components signals"
+  },
+  {
+   "key": "vite-build",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Build the frontend with npx vite build",
+   "body": "",
+   "files": [
+    "vite.config.js"
+   ],
+   "keys": "frontend bundle compile build"
+  },
+  {
+   "key": "screenshots",
+   "kind": "howto",
+   "by": "agent",
+   "title": "README screenshots come from scripts/render/showcase.mjs into docs/assets/screenshots",
+   "body": "Run node showcase.mjs <outdir> then copy the pngs.",
+   "files": [
+    "scripts/render/showcase.mjs",
+    "docs/assets/screenshots"
+   ],
+   "keys": "readme images showcase"
+  },
+  {
+   "key": "showcase-repo",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "The showcase sets philium.activeRepo so Home renders the checkout home, not the global one",
+   "body": "Clear it to screenshot the Running panel.",
+   "files": [
+    "scripts/render/showcase.mjs"
+   ],
+   "keys": "running panel global home screenshot active repo"
+  },
+  {
+   "key": "gateway",
+   "kind": "fact",
+   "by": "agent",
+   "title": "All model traffic goes through Philium's local gateway with a per-agent token",
+   "body": "The token attributes spend to the agent tree.",
+   "files": [
+    "src-tauri/src/gateway.rs"
+   ],
+   "keys": "model requests proxy api traffic llm routing"
+  },
+  {
+   "key": "budget",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Token budgets and Stop apply to a whole agent tree, not a single agent",
+   "body": "",
+   "files": [
+    "src-tauri/src/supervisor.rs"
+   ],
+   "keys": "spend tokens limit cost stop"
+  },
+  {
+   "key": "strict",
+   "kind": "fact",
+   "by": "you",
+   "title": "Strict mode sandboxes the agent: no private data, network only to allowlisted hosts",
+   "body": "A 403 means the host is not on the Strict allowlist.",
+   "files": [
+    "src-tauri/src/sandbox.rs"
+   ],
+   "keys": "sandbox network allowlist blocked"
+  },
+  {
+   "key": "access-grants",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Reading another repo needs an access_request approved by the person",
+   "body": "Grants are read-only by default; write is only for non-repo folders.",
+   "files": [
+    "src-tauri/src/access.rs"
+   ],
+   "keys": "external repository folder permission read"
+  },
+  {
+   "key": "hal-source",
+   "kind": "fact",
+   "by": "you",
+   "title": "The HAL agent runtime source lives in ~/Developer/hal",
+   "body": "",
+   "files": [
+    "src-tauri/src/hal.rs"
+   ],
+   "keys": "runtime agent engine"
+  },
+  {
+   "key": "fresh-db",
+   "kind": "fact",
+   "by": "you",
+   "title": "A fresh database is fine: no migrations from the old philium.db",
+   "body": "The old file is renamed with a date and left alone.",
+   "files": [
+    "src-tauri/src/schema.rs"
+   ],
+   "keys": "migration database old store"
+  },
+  {
+   "key": "diff-view",
+   "kind": "rule",
+   "by": "you",
+   "title": "Keep the git delta diff view",
+   "body": "Do not replace it with a custom renderer.",
+   "files": [
+    "src/screens/diff.jsx"
+   ],
+   "keys": "diff renderer delta git changes view"
+  },
+  {
+   "key": "ports",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Each agent gets 20 ports starting at PHILIUM_PORT_BASE for dev servers",
+   "body": "",
+   "files": [],
+   "keys": "dev server port range"
+  },
+  {
+   "key": "tmpdir",
+   "kind": "convention",
+   "by": "agent",
+   "title": "Throwaway files go in $TMPDIR, not the repo",
+   "body": "",
+   "files": [],
+   "keys": "temporary scratch throwaway files"
+  },
+  {
+   "key": "mcp-tools",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Agent tools are served by the MCP server in mcp.rs and prefixed mcp_philium_",
+   "body": "Add a tool to tool_list and call_tool.",
+   "files": [
+    "src-tauri/src/mcp.rs"
+   ],
+   "keys": "agent tool add new tool"
+  },
+  {
+   "key": "skills",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Skills are SKILL.md files scanned from disk into the skills table",
+   "body": "Agents read them with skill_list and skill_get.",
+   "files": [
+    "src-tauri/src/skills.rs",
+    "src-tauri/src/library.rs"
+   ],
+   "keys": "skill procedures SKILL.md"
+  },
+  {
+   "key": "standing-rules",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Standing rules are editable in Settings and injected into every agent's prompt",
+   "body": "Stored in kv setting.agent_rules.",
+   "files": [
+    "src-tauri/src/library.rs",
+    "src/screens/settings.jsx"
+   ],
+   "keys": "agent rules prompt instructions settings default"
+  },
+  {
+   "key": "usage-limits",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Provider usage windows are sampled into usage_samples to show quota headroom",
+   "body": "",
+   "files": [
+    "src-tauri/src/account_usage.rs"
+   ],
+   "keys": "quota rate limit provider usage"
+  },
+  {
+   "key": "reaper",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Resources an agent creates are registered with the reaper and cleaned up when it is removed",
+   "body": "resource_register for containers and processes made outside Philium tools.",
+   "files": [
+    "src-tauri/src/reaper.rs"
+   ],
+   "keys": "cleanup containers processes resources teardown"
+  },
+  {
+   "key": "worktree-missing",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "Resume fails if the agent's worktree folder was deleted or moved",
+   "body": "Remove the agent or restore the folder.",
+   "files": [
+    "src-tauri/src/agents.rs"
+   ],
+   "keys": "resume error folder missing"
+  },
+  {
+   "key": "tauri-events",
+   "kind": "fact",
+   "by": "agent",
+   "title": "The UI listens to Tauri events named <topic>:changed and reloads",
+   "body": "",
+   "files": [
+    "src/lib/rpc.js"
+   ],
+   "keys": "event emit listen frontend backend changed"
+  },
+  {
+   "key": "css-flag",
+   "kind": "gotcha",
+   "by": "agent",
+   "title": "The .agent-row-flag CSS class is still used; do not delete it with the clash code",
+   "body": "",
+   "files": [
+    "src/styles/agents.css"
+   ],
+   "keys": "style class css"
+  },
+  {
+   "key": "prewarm",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Standby agents are prewarmed so root spawns start fast",
+   "body": "",
+   "files": [
+    "src-tauri/src/agents.rs"
+   ],
+   "keys": "startup fast spawn standby"
+  },
+  {
+   "key": "edit-assert",
+   "kind": "convention",
+   "by": "agent",
+   "title": "When editing files with python, assert on the number of matches",
+   "body": "Silent zero-match replacements broke a build before.",
+   "files": [],
+   "keys": "python edit replace match count"
+  },
+  {
+   "key": "release-flow",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Releases go through the release playbook: playbook_get release",
+   "body": "",
+   "files": [
+    "src-tauri/src/playbooks.rs"
+   ],
+   "keys": "release version publish playbook"
+  },
+  {
+   "key": "test-cmd-old",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Run the frontend tests with npm test",
+   "body": "",
+   "files": [
+    "package.json"
+   ],
+   "topic": "frontend test command",
+   "keys": "frontend test command"
+  },
+  {
+   "key": "deploy-old",
+   "kind": "fact",
+   "by": "agent",
+   "title": "The docs site deploys from the gh-pages branch",
+   "body": "",
+   "files": [
+    "docs"
+   ],
+   "topic": "docs deploy",
+   "keys": "docs deploy publish website"
+  },
+  {
+   "key": "rpc-timeout-old",
+   "kind": "fact",
+   "by": "agent",
+   "title": "RPC calls time out after 10 seconds in the UI",
+   "body": "",
+   "files": [
+    "src/lib/rpc.js"
+   ],
+   "topic": "rpc timeout",
+   "keys": "rpc timeout slow request"
+  }
+ ],
+ "updates": [
+  {
+   "key": "test-cmd-new",
+   "replaces": "test-cmd-old",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Frontend tests: node --test, npm test was removed",
+   "body": "",
+   "files": [
+    "package.json"
+   ],
+   "topic": "frontend test command",
+   "keys": "frontend test command"
+  },
+  {
+   "key": "deploy-new",
+   "replaces": "deploy-old",
+   "kind": "fact",
+   "by": "agent",
+   "title": "The docs site now deploys with a GitHub Actions workflow, not gh-pages",
+   "body": "",
+   "files": [
+    "docs",
+    ".github/workflows/docs.yml"
+   ],
+   "topic": "docs deploy",
+   "keys": "docs deploy publish website"
+  },
+  {
+   "key": "rpc-timeout-new",
+   "replaces": "rpc-timeout-old",
+   "kind": "fact",
+   "by": "agent",
+   "title": "RPC calls time out after 30 seconds in the UI",
+   "body": "Raised because PR review snapshots are slow.",
+   "files": [
+    "src/lib/rpc.js"
+   ],
+   "topic": "rpc timeout",
+   "keys": "rpc timeout slow request"
+  }
+ ],
+ "other_repo": [
+  {
+   "key": "x-staging",
+   "kind": "fact",
+   "by": "you",
+   "title": "Staging database password rotates every Monday",
+   "body": "Ask ops for the new one.",
+   "files": [
+    "ops/staging.md"
+   ],
+   "keys": "credentials secret staging"
+  },
+  {
+   "key": "x-tests",
+   "kind": "howto",
+   "by": "agent",
+   "title": "Run the Go tests with go test ./... -race",
+   "body": "",
+   "files": [
+    "go.mod"
+   ],
+   "keys": "go tests race"
+  },
+  {
+   "key": "x-deploy",
+   "kind": "fact",
+   "by": "agent",
+   "title": "Production deploys with fly deploy from main",
+   "body": "",
+   "files": [
+    "fly.toml"
+   ],
+   "keys": "production deploy fly"
+  }
+ ],
+ "queries": [
+  {
+   "type": "keyword",
+   "q": "how do I run the rust tests",
+   "expect": [
+    "tests-rust"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "run JS unit tests",
+   "expect": [
+    "tests-js",
+    "test-cmd-new"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "fixture preview with sample data",
+   "expect": [
+    "fixture-preview"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "can I hardcode a model ID",
+   "expect": [
+    "pins"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "where do I create a new table",
+   "expect": [
+    "schema"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "delete a kv key",
+   "expect": [
+    "kv-delete"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "is db now in seconds or milliseconds",
+   "expect": [
+    "now-ms"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "ctx.notify is not reaching the UI",
+   "expect": [
+    "notify-ui"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "let _ = flagged by scan test",
+   "expect": [
+    "or-log"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "tokio::spawn fails supervision test",
+   "expect": [
+    "spawn-supervised"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "git push authenticates as the wrong account",
+   "expect": [
+    "push-auth"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "what should the commit message end with",
+   "expect": [
+    "commit-refs"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "Co-authored-by trailer",
+   "expect": [
+    "no-coauthor"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "sed invalid command code on mac",
+   "expect": [
+    "sed-mac"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "install the app locally",
+   "expect": [
+    "install-local"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "check the log for panics after launch",
+   "expect": [
+    "launch-check"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "browser eval await not working",
+   "expect": [
+    "browser-eval"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "do helpers get their own worktree",
+   "expect": [
+    "shared-checkout"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "when are file locks released",
+   "expect": [
+    "locks",
+    "shared-checkout"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "is the shell shared between agents",
+   "expect": [
+    "shell-shared"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "should agents restart after a crash",
+   "expect": [
+    "stop-never-restart"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "can the review agent approve on GitHub",
+   "expect": [
+    "pr-review-readonly"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "who verifies a failing review item",
+   "expect": [
+    "review-verify"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "difference between quick and deep review",
+   "expect": [
+    "review-levels"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "where are PR watcher failures stored",
+   "expect": [
+    "watcher-problem"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "show a load error with retry",
+   "expect": [
+    "load-error"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "build the frontend",
+   "expect": [
+    "vite-build"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "update README screenshots",
+   "expect": [
+    "screenshots"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "token budget per agent tree",
+   "expect": [
+    "budget"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "strict mode 403 host",
+   "expect": [
+    "strict"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "read files from another repo",
+   "expect": [
+    "access-grants"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "where is the HAL source",
+   "expect": [
+    "hal-source"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "which ports can my dev server use",
+   "expect": [
+    "ports"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "add a new MCP tool for agents",
+   "expect": [
+    "mcp-tools"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "how are skills loaded",
+   "expect": [
+    "skills"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "resume fails worktree folder deleted",
+   "expect": [
+    "worktree-missing"
+   ]
+  },
+  {
+   "type": "keyword",
+   "q": "how to do a release",
+   "expect": [
+    "release-flow"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "which test runner does the frontend use",
+   "expect": [
+    "tests-js",
+    "test-cmd-new"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "is this UI written in React",
+   "expect": [
+    "solid-not-react"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "where should temporary scratch files go",
+   "expect": [
+    "tmpdir"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "cleanup of containers an agent started",
+   "expect": [
+    "reaper"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "the Running panel is missing from the showcase screenshot",
+   "expect": [
+    "showcase-repo"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "do we need a migration for the old database",
+   "expect": [
+    "fresh-db"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "can I swap the diff renderer for my own",
+   "expect": [
+    "diff-view"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "how does the frontend learn that backend state changed",
+   "expect": [
+    "tauri-events",
+    "notify-ui"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "is it safe to remove agent-row-flag styles",
+   "expect": [
+    "css-flag"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "why do root agents start quickly",
+   "expect": [
+    "prewarm"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "where are model requests routed",
+   "expect": [
+    "gateway"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "where do the default agent rules live and how to change them",
+   "expect": [
+    "standing-rules"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "how much quota headroom does each provider have",
+   "expect": [
+    "usage-limits"
+   ]
+  },
+  {
+   "type": "paraphrase",
+   "q": "two agents editing the same file at once",
+   "expect": [
+    "shared-checkout",
+    "locks"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src-tauri/src/pins.rs"
+   ],
+   "expect": [
+    "pins"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src-tauri/src/db.rs"
+   ],
+   "expect": [
+    "kv-delete",
+    "now-ms"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src-tauri/src/locks.rs"
+   ],
+   "expect": [
+    "locks",
+    "shared-checkout"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src/ui/kit.jsx"
+   ],
+   "expect": [
+    "load-error"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src-tauri/src/review/pr_review.rs"
+   ],
+   "expect": [
+    "pr-review-readonly",
+    "review-verify",
+    "review-levels",
+    "watcher-problem"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "scripts/render/showcase.mjs"
+   ],
+   "expect": [
+    "screenshots",
+    "showcase-repo"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "editing src-tauri/src/schema.rs to add a column",
+   "expect": [
+    "schema",
+    "fresh-db"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "touching src-tauri/src/ctx.rs",
+   "expect": [
+    "notify-ui",
+    "or-log"
+   ]
+  },
+  {
+   "type": "file",
+   "q": "",
+   "files": [
+    "src-tauri/src/review/store.rs"
+   ],
+   "expect": [
+    "pr-review-readonly",
+    "review-verify",
+    "review-levels",
+    "watcher-problem"
+   ]
+  },
+  {
+   "type": "update",
+   "q": "what command runs the frontend tests",
+   "expect": [
+    "test-cmd-new",
+    "tests-js"
+   ],
+   "forbid": [
+    "test-cmd-old"
+   ]
+  },
+  {
+   "type": "update",
+   "q": "how does the docs site deploy",
+   "expect": [
+    "deploy-new"
+   ],
+   "forbid": [
+    "deploy-old"
+   ]
+  },
+  {
+   "type": "update",
+   "q": "what is the RPC timeout",
+   "expect": [
+    "rpc-timeout-new"
+   ],
+   "forbid": [
+    "rpc-timeout-old"
+   ]
+  },
+  {
+   "type": "unanswerable",
+   "q": "what colour is the login button",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "which Kubernetes namespace does production use",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "who is the on-call engineer this week",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "how do I rotate the Stripe webhook secret",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "what is the Postgres connection pool size",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "does the iOS app support dark mode",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "how are invoices emailed to customers",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "what is the Redis eviction policy",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "translate the onboarding screen to German",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "run the Python linter",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "which GraphQL schema version are we on",
+   "expect": []
+  },
+  {
+   "type": "unanswerable",
+   "q": "how do I run the Android emulator",
+   "expect": []
+  },
+  {
+   "type": "cross_repo",
+   "q": "staging database password",
+   "expect": []
+  },
+  {
+   "type": "cross_repo",
+   "q": "run go test with race detector",
+   "expect": []
+  },
+  {
+   "type": "cross_repo",
+   "q": "fly deploy production",
+   "expect": []
+  }
+ ],
+ "held_out": [
+  {
+   "type": "heldout",
+   "q": "my bash script uses sed -i and fails",
+   "expect": [
+    "sed-mac"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "where do I put a new sqlite column",
+   "expect": [
+    "schema"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "helper agent edit got refused",
+   "expect": [
+    "locks",
+    "shared-checkout"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "is there a quota limit per provider",
+   "expect": [
+    "usage-limits"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "how do I add a tool agents can call",
+   "expect": [
+    "mcp-tools"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "the frontend does not refresh after a backend change",
+   "expect": [
+    "notify-ui",
+    "tauri-events"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "agent restarted by itself after relaunch",
+   "expect": [
+    "stop-never-restart"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "which account should git use",
+   "expect": [
+    "push-auth"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "are timestamps stored in seconds",
+   "expect": [
+    "now-ms"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "spend limit for agents",
+   "expect": [
+    "budget"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "reviewer posted a comment on the PR, is that allowed",
+   "expect": [
+    "pr-review-readonly"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "what JavaScript framework is the app built on",
+   "expect": [
+    "solid-not-react"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "where do the README images come from",
+   "expect": [
+    "screenshots"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "sandboxed agent cannot reach a website",
+   "expect": [
+    "strict"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "delete a container when the agent is removed",
+   "expect": [
+    "reaper"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "what do I do with a model version string",
+   "expect": [
+    "pins"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "publishing a new version",
+   "expect": [
+    "release-flow"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "mock data for the UI",
+   "expect": [
+    "fixture-preview"
+   ]
+  },
+  {
+   "type": "heldout",
+   "q": "which payment provider do we use",
+   "expect": []
+  },
+  {
+   "type": "heldout",
+   "q": "how is the mobile push notification sent",
+   "expect": []
+  },
+  {
+   "type": "heldout",
+   "q": "what is the CDN cache TTL",
+   "expect": []
+  },
+  {
+   "type": "heldout",
+   "q": "how do I reset a user's password in admin",
+   "expect": []
+  }
+ ]
+}

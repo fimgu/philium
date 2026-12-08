@@ -17,7 +17,7 @@ pub const FILE: &str = "store.db";
 pub const OLD_FILE: &str = "philium.db";
 
 /// Schema steps in order. Index + 1 is the `user_version` after the step runs.
-const STEPS: &[&str] = &[V1, V2];
+const STEPS: &[&str] = &[V1, V2, V3];
 
 /// Version this build expects.
 pub fn version() -> i64 {
@@ -172,6 +172,18 @@ const V2: &str = "ALTER TABLE pr_items ADD COLUMN escalation TEXT;
 ALTER TABLE agents ADD COLUMN checkout_of TEXT;
 ALTER TABLE pr_items ADD COLUMN carried TEXT;
 ALTER TABLE pr_reviews ADD COLUMN new_head TEXT;";
+
+/// Repo memory (issue #5, item 40, see `memory.rs`): notes agents and the person keep per repo,
+/// with who wrote each and what replaced it. `memories_fts` is the BM25 index over them.
+const V3: &str = "CREATE TABLE IF NOT EXISTS memories (
+  id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', keys TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]',
+  topic TEXT, source TEXT NOT NULL, author TEXT, status TEXT NOT NULL DEFAULT 'active',
+  replaced_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  uses INTEGER NOT NULL DEFAULT 0, used_at INTEGER);
+CREATE INDEX IF NOT EXISTS memories_repo_status ON memories(repo_id, status);
+CREATE INDEX IF NOT EXISTS memories_topic ON memories(repo_id, topic);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, title, body, files, keys, tokenize='porter unicode61');";
 
 /// Bring `c` up to [`version`]. Each step runs in its own transaction with its version bump,
 /// so a crash mid-step leaves the previous version intact. A file newer than this build is

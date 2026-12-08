@@ -487,6 +487,9 @@ At startup the Reaper compares the ledger with reality (running processes, `dock
 | `shell.run / write / kill` | Commands in persistent, visible PTYs |
 | `browser.open / act / snapshot` | Drive the shared browser under a lease |
 | `resource.register` | Declare resources created outside the shims |
+| `memory.search / get / save` | Repo memory: notes the person and earlier agents kept for this repo |
+
+**[DECIDED] Repo memory:** One store per repo (`memory.rs`): short notes of kind rule, convention, gotcha, howto or fact, each with the repo-relative files it concerns and search keys. Only the person writes rules; agent notes go live at once, are labelled with the agent that wrote them and are framed to other agents as observations to verify. Saving on the same topic replaces the earlier note and keeps it as a version. Search is BM25 (SQLite FTS5) fused with file overlap by reciprocal rank, with an abstention gate so an unrelated question returns nothing. At start each agent gets an index within 1,200 tokens: the person's rules, then notes relevant to its task, then the rest by use. Notes whose files are all gone are marked stale and left out. Secrets and, for agents, instruction-like text are refused at write time. PR reviews read the person's rules and remembered waivers. `scripts/memory-eval` holds the corpus and scorecard that guard retrieval quality.
 
 **[DECIDED]** HAL's built-in shell tool is disabled through its permission rules, so that all execution goes through Philium (visible, attributed, reapable).
 

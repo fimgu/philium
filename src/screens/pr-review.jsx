@@ -76,9 +76,9 @@ function ItemRow(props) {
   const it = props.item;
   const [tone, glyph, markTitle] = itemMark(it);
   const [waiving, setWaiving] = createSignal(false);
-  async function waive() {
+  async function waive(remember) {
     setWaiving(true);
-    try { await props.onWaive?.(it.id); } finally { setWaiving(false); }
+    try { await props.onWaive?.(it.id, remember); } finally { setWaiving(false); }
   }
   return (
     <tr data-item={it.id} data-status={it.status} data-kind={it.kind}>
@@ -98,7 +98,8 @@ function ItemRow(props) {
         <Show when={it.status === 'blocked'}>
           <p class="blocked"><small>Needs you: {it.detail || 'see evidence above'}</small></p>
           <Show when={props.onWaive}>
-            <Button size="sm" busy={waiving()} disabled={waiving()} onClick={waive} title="Skip this check for this review. The reason is kept with the review.">Not needed</Button>
+            <Button size="sm" busy={waiving()} disabled={waiving()} onClick={() => waive(false)} title="Skip this check for this review. The reason is kept with the review.">Not needed</Button>{' '}
+            <Button size="sm" variant="ghost" disabled={waiving()} onClick={() => waive(true)} title="Skip it here and remember it in repo memory, so later reviews of this repo do not raise it.">Never for this repo</Button>
           </Show>
         </Show>
         <Show when={it.url}><p><a href={it.url} target="_blank" rel="noreferrer">Source</a></p></Show>
@@ -356,11 +357,11 @@ export function PrReviewer(props) {
       await reloadPolicy();
     } catch (e) { toast(String(e), 'danger'); }
   }
-  async function waive(id) {
+  async function waive(id, remember) {
     try {
-      await rpc('pr_review.item_waive', { id }, { local: true });
+      await rpc('pr_review.item_waive', { id, remember: Boolean(remember) }, { local: true });
       await Promise.all([reloadData(), reloadList()]);
-      toast('Marked not needed.', 'secure');
+      toast(remember ? 'Marked not needed. Later reviews of this repo will skip it.' : 'Marked not needed.', 'secure');
     } catch (e) { toast(String(e), 'danger'); }
   }
   async function publish(id, as) {

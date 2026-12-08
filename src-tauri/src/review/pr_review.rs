@@ -501,7 +501,10 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
     let (repo, pr, base, head, origin) = (&r.repo, r.pr, &r.base, &r.head, &r.origin);
     crate::github::ensure_commits(&repo_path(ctx, repo)?, origin, pr, &[head, base]).await.map_err(|e| format!("The agents start on {origin}#{pr}'s head, which this checkout does not have and Philium could not fetch: {e}"))?;
     let size = pr_size(ctx, repo, base, head).await;
-    let text = brief(&r, base, head, origin, pr, &size);
+    let mut text = brief(&r, base, head, origin, pr, &size);
+    if let Some(notes) = ctx.or_log(crate::memory::review_notes(&ctx.db, repo)) {
+        text.push_str(&notes);
+    }
     let spawned = agents::spawn(ctx, agents::SpawnReq {
         name: None, role: Some("orchestrator".into()), model: crate::routing::lead_model(ctx), repo_id: Some(repo.clone()),
         brief: Some(text), parent_id: None, strict: false, base: Some(head.clone()), route_reason: None, share_checkout: false,
@@ -872,7 +875,7 @@ async fn mark_done(ctx: &Arc<Ctx>, id: &str) -> Result<Value, String> {
 
 /// The person marks a blocked item as not needed. It becomes `not_applicable` with their reason,
 /// needs no verifier, and an idle lead is told to finish the review.
-async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str) -> Result<Value, String> {
+async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str, remember: bool) -> Result<Value, String> {
     let item = store::item(&ctx.db, item_id)?.ok_or("No such item")?;
     if item.status != "blocked" {
         return Err("Only a blocked item can be marked not needed".into());
@@ -883,6 +886,10 @@ async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str) -> Result<Value
     }
     let reason: String = reason.chars().take(500).collect();
     store::waive(&ctx.db, item_id, &format!("you: Not needed: {reason}"))?;
+    if remember {
+        crate::memory::remember_waiver(&ctx.db, &r.repo, &item.title, &reason)?;
+        ctx.emit("memory:changed", json!({ "repo_id": r.repo }));
+    }
     let v = verdict(&items_of(ctx, &r.id)?);
     let mut nudged = false;
     if r.state == "needs_you" && v["verdict"].as_str() != Some("needs_you") {
@@ -1039,7 +1046,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         "item_waive" => {
             let id = crate::ctx::arg_str(&a, "id")?;
             let reason = a["reason"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("not needed for this review");
-            item_waive(ctx, &id, reason).await
+            item_waive(ctx, &id, reason, a["remember"].as_bool().unwrap_or(false)).await
         }
         "note_remove" => {
             let id = crate::ctx::arg_str(&a, "id")?;
@@ -1564,8 +1571,10 @@ mod tests {
         ctx.db.exec("UPDATE pr_items SET status='pass', basis='runtime' WHERE id='risk1'", []).unwrap();
         ctx.db.exec("INSERT INTO pr_items(id,review,key,kind,title,human,required,status,evidence,updated) VALUES('env','rv','claim:env','claim','Confirm on env01',1,1,'blocked','no env01 access',0)", []).unwrap();
         ctx.db.exec("UPDATE pr_reviews SET state='needs_you', verdict='needs_you' WHERE id='rv'", []).unwrap();
-        assert!(item_waive(&ctx, "risk1", "x").await.is_err(), "only blocked items can be waived");
-        let out = item_waive(&ctx, "env", "local jest coverage is enough").await.unwrap();
+        assert!(item_waive(&ctx, "risk1", "x", false).await.is_err(), "only blocked items can be waived");
+        let out = item_waive(&ctx, "env", "local jest coverage is enough", true).await.unwrap();
+        let notes = crate::memory::review_notes(&ctx.db, &row(&ctx, "rv").unwrap().repo).unwrap();
+        assert!(notes.contains("Confirm on env01") && notes.contains("local jest coverage is enough"), "a remembered waiver reaches later reviews: {notes}");
         assert_eq!(out["verdict"], "approve");
         let it = item_in_review(&ctx, "rv", "env").unwrap();
         assert_eq!(it.status, "not_applicable");
@@ -1575,7 +1584,7 @@ mod tests {
         // A finished review keeps its checklist.
         ctx.db.exec("UPDATE pr_items SET status='blocked' WHERE id='env'", []).unwrap();
         ctx.db.exec("UPDATE pr_reviews SET state='observed' WHERE id='rv'", []).unwrap();
-        assert!(item_waive(&ctx, "env", "x").await.is_err());
+        assert!(item_waive(&ctx, "env", "x", false).await.is_err());
     }
 
     #[tokio::test]
