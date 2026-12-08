@@ -70,3 +70,8 @@
 .setup-detail { display: block; font-size: 12px; }
 .setup-detail { color: var(--text-faint); }
 .setup-list li.done b { color: var(--text-dim); }
+.running-jobs { margin-top: 10px; }
+.running-jobs > summary { cursor: pointer; padding: 4px 0; }
+.running-jobs > .cleanup-list { margin-top: 6px; }
+.running-name { all: unset; cursor: pointer; font-weight: 600; }
+.running-name:hover, .running-name:focus-visible { text-decoration: underline; }

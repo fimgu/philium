@@ -5,6 +5,7 @@ import { Page, Button, Badge, Dot, Empty, Card, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { AgentChip } from "../ui/agent-chip.jsx";
 import { SpawnModal } from "../ui/spawn-modal.jsx";
+import { RunningPanel } from "../ui/running-panel.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { go } from "../lib/nav.js";
 import { useStore, activeRepoId } from "../lib/store.js";
@@ -239,6 +240,8 @@ function GlobalHome() {
           </div>
         </Show>
       </Section>
+
+      <RunningPanel />
 
       <div class="home-grid">
         <Section title="Recent activity" action={<Button size="sm" variant="ghost" onClick={() => go("activity")}>Model requests</Button>}>

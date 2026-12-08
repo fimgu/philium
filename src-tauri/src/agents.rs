@@ -16,6 +16,8 @@
 //!   send {id, text}                           -> HAL turn ids
 //!   cancel {id}                               -> stop current turn
 //!   stop {id}                                 -> stop HAL, keep agent + worktree
+//!   running {}                                -> live agent trees: [{root, name, agents, tokens, cap}]
+//!   stop_tree {root}                          -> stop every agent in a tree, children first
 //!   resume {id}                               -> restart a stopped agent's HAL, same session
 //!   remove {id, force?}                       -> teardown (may need confirmation) + delete
 //!   events {id, after?, limit?}               -> HAL event replay
@@ -1827,6 +1829,51 @@ pub fn enrich_rows(ctx: &Ctx, rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter().map(|r| with_live_snapshot(&snap, r)).collect()
 }
 
+/// Every agent in `root`'s tree, root first: (id, name, state).
+fn tree_members(ctx: &Ctx, root: &str) -> Result<Vec<(String, String, String)>, String> {
+    let rows = ctx.db.query("SELECT id,name,state,parent_id FROM agents", [])?;
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    let mut out: Vec<(String, String, String)> = rows.iter().filter(|r| r["id"].as_str() == Some(root)).map(|r| (s(r, "id"), s(r, "name"), s(r, "state"))).collect();
+    let mut i = 0;
+    while i < out.len() {
+        let parent = out[i].0.clone();
+        for r in rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())) {
+            if !out.iter().any(|(id, _, _)| r["id"].as_str() == Some(id.as_str())) {
+                out.push((s(r, "id"), s(r, "name"), s(r, "state")));
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// States with a HAL process (an idle agent still has one, waiting for its next message).
+const LIVE: [&str; 5] = ["provisioning", "running", "waiting", "idle", "tearing_down"];
+
+/// Agent trees with at least one live agent, with what each tree spent through the gateway.
+fn running(ctx: &Ctx) -> Result<Value, String> {
+    let roots = ctx.db.query("SELECT id,name FROM agents WHERE parent_id IS NULL OR parent_id='' ORDER BY created_at", [])?;
+    let spend = ctx.gateway.spend_snapshot();
+    let mut out = Vec::new();
+    for r in roots {
+        let root = r["id"].as_str().unwrap_or("");
+        let members = tree_members(ctx, root)?;
+        let live: Vec<Value> = members.iter().filter(|(_, _, st)| LIVE.contains(&st.as_str())).map(|(id, name, st)| json!({"id": id, "name": name, "state": st})).collect();
+        if live.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "root": root,
+            "name": r["name"],
+            "agents": live,
+            "size": members.len(),
+            "tokens": spend[root]["used"].as_u64().unwrap_or(0),
+            "cap": spend[root]["cap"],
+        }));
+    }
+    Ok(json!(out))
+}
+
 pub fn list(ctx: &Ctx) -> Result<Value, String> {
     let rows = ctx.db.query(
         "SELECT a.*, r.name AS repo_name, w.path AS worktree, w.branch AS branch
@@ -2093,6 +2140,26 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(Value::Null)
+        }
+        "running" => running(ctx),
+        "stop_tree" => {
+            let root = ctx::arg_str(&args, "root")?;
+            let members = tree_members(ctx, &root)?;
+            if members.is_empty() {
+                return Err(crate::ctx::not_found("Agent not found"));
+            }
+            let c = ctx.clone();
+            let stopped = tokio::task::spawn_blocking(move || {
+                // Children first, so no helper outlives its lead even for a moment.
+                let live: Vec<String> = members.into_iter().rev().filter(|(_, _, st)| LIVE.contains(&st.as_str())).map(|(id, _, _)| id).collect();
+                for id in &live {
+                    stop(&c, id, "stopped");
+                }
+                live.len()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "stopped": stopped }))
         }
         "resume" => {
             let id = id()?;
@@ -2419,6 +2486,28 @@ mod tests {
         ctx.db.kv_set("agent_error.f1", INTERRUPTED).unwrap();
         apply_event(&ctx, "f1", &json!({"type": "turn.started"}), &mut current, &mut dirty);
         assert_eq!(ctx.db.kv_get("agent_error.f1").as_deref(), Some(INTERRUPTED));
+    }
+
+    #[tokio::test]
+    async fn running_lists_live_trees_with_spend_and_stop_tree_stops_them() {
+        let ctx = Ctx::test();
+        for (id, state, parent) in [("lead", "running", None), ("h1", "idle", Some("lead")), ("h2", "stopped", Some("lead")), ("g", "failed", None)] {
+            ctx.db.exec("INSERT INTO agents(id,name,model_ref,state,parent_id,created_at,last_active_at) VALUES(?1,?1,'p/m',?2,?3,0,0)", rusqlite::params![id, state, parent]).unwrap();
+        }
+        ctx.gateway.set_cap("lead", Some(500));
+        let out = call(&ctx, "running", json!({})).await.unwrap();
+        let trees = out.as_array().unwrap();
+        assert_eq!(trees.len(), 1, "a tree with nothing live is left out: {out}");
+        assert_eq!((trees[0]["root"].as_str(), trees[0]["size"].as_u64(), trees[0]["cap"].as_u64()), (Some("lead"), Some(3), Some(500)));
+        let live: Vec<&str> = trees[0]["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(live, vec!["lead", "h1"]);
+        let r = call(&ctx, "stop_tree", json!({"root":"lead"})).await.unwrap();
+        assert_eq!(r["stopped"], 2);
+        for id in ["lead", "h1"] {
+            assert_eq!(get_row(&ctx, id).unwrap()["state"], "stopped");
+        }
+        assert!(call(&ctx, "running", json!({})).await.unwrap().as_array().unwrap().is_empty());
+        assert!(call(&ctx, "stop_tree", json!({"root":"nope"})).await.is_err());
     }
 
     #[test]

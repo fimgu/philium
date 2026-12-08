@@ -251,6 +251,15 @@ export const FULL = {
   "agents.get": agents[0],
   "agents.events": SHOWCASE_EVENTS,
   "agents.names": ["alpaca", "beaver", "civet", "dhole", "ermine", "fossa"],
+  "agents.running": [
+    { root: "a-lion", name: "lion", size: 3, tokens: 184200, cap: 400000, agents: [{ id: "a-lion", name: "lion", state: "running" }, { id: "a-heron", name: "heron", state: "idle" }] },
+    { root: "a-fox", name: "fox", size: 1, tokens: 51300, cap: null, agents: [{ id: "a-fox", name: "fox", state: "waiting" }] },
+  ],
+  "supervisor.list": [
+    { id: 1, name: "activity", owner: "app", reason: "records gateway activity and shows it live", started: now - 3600e3 },
+    { id: 2, name: "review-watcher", owner: "pr_review", reason: "checks watched pull requests every 2 minutes", started: now - 3600e3 },
+    { id: 3, name: "reaper", owner: "reaper", reason: "stops processes left by agents that are gone", started: now - 3600e3 },
+  ],
   "terminals.list": terms,
   "terminals.buffer": { data: termBuf },
   "workspace.repos_list": repos,
