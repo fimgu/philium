@@ -4,7 +4,7 @@ import { Button, Field, Input, confirm } from "../ui/kit.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
 import { useVisibleEvent } from "../lib/visibility.js";
 
-const CLEANABLE_KEYS = new Set(["check_runs", "agents", "check_caches", "agent_caches", "database"]);
+const CLEANABLE_KEYS = new Set(["agents", "database"]);
 
 // What Philium keeps on disk, what each part is for, and what cleaning up does.
 // Philium applies the same rules by itself every time it starts.
@@ -21,20 +21,18 @@ export function Storage(props = {}) {
   const [budget, setBudget] = createSignal("");
   const total = () => (st()?.parts || []).reduce((s, p) => s + (p.bytes || 0), 0);
   const anyPartial = () => (st()?.parts || []).some((p) => p.partial === true);
-  const low = () => st()?.disk && st().disk.free < st().disk.min_free_for_checks;
   async function clean() {
     const parts = (st()?.parts || []).filter((p) => CLEANABLE_KEYS.has(p.key));
     const lines = parts.length
       ? parts.map((p) => `• ${p.label} (${fmt.bytes(p.bytes)}${p.partial ? "+" : ""}): ${p.rule}`).join("\n")
       : [
-          "• Check runs: leftover folders from exited check runs",
           "• Agent folders: removed agents' folders and stopped agents' temp folders",
-          `• Check & build caches: Go build caches trimmed to the ${st()?.budget_gb ?? 10} GB budget`,
-          "• Records: compact unused database and code-index space",
+          `• Build caches: Go build caches trimmed to the ${st()?.budget_gb ?? 10} GB budget`,
+          "• Records: compact unused database space",
         ].join("\n");
     const ok = await confirm(
       "Clean up storage now?",
-      `Philium will clean the following categories:\n\n${lines}\n\nActive agent worktrees, repositories, and running checks are not touched.`,
+      `Philium will clean the following categories:\n\n${lines}\n\nActive agent worktrees and repositories are not touched.`,
       { ok: "Clean up now" },
     );
     if (!ok) return;
@@ -75,10 +73,7 @@ export function Storage(props = {}) {
           <p class="ws-alert" role="alert">{st().error}</p>
         </Show>
         <Show when={st().disk}>
-          <p class={low() ? "ws-alert" : ""} role={low() ? "alert" : undefined}>
-            {fmt.bytes(st().disk.free)} free of {fmt.bytes(st().disk.total)} on this Mac.
-            {low() ? ` Checks do not start below ${fmt.bytes(st().disk.min_free_for_checks)} free, so a full disk is never read as a failing check. Clean up here, or free space elsewhere.` : ""}
-          </p>
+          <p>{fmt.bytes(st().disk.free)} free of {fmt.bytes(st().disk.total)} on this Mac.</p>
         </Show>
         <table class="storage-table" aria-label="What Philium keeps">
           <tbody>

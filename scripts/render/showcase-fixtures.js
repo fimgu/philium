@@ -293,7 +293,6 @@ export const SHOWCASE = {
       { id: "i7", kind: "note", status: "pass", title: "Make sure 429 responses include Retry-After", detail: "Header present." },
     ],
   },
-  "checks.list": [], "checks.remembered": null,
   "hal GET /sessions": [],
 };
 export const SHOWCASE_EVENTS = baseEvents;

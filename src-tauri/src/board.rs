@@ -53,7 +53,6 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         }
     }
     ctx.db.with(|c| c.execute_batch("CREATE TABLE IF NOT EXISTS task_events(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,actor TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,created_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS mail_reads(message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,agent TEXT NOT NULL,read_at INTEGER NOT NULL,PRIMARY KEY(message_id,agent)); UPDATE tasks SET status='open' WHERE status='todo';"))?;
-    crate::release::review_run::tidy(ctx)?;
     // No agent process survives a restart. Their claims reopen now instead of looking owned
     // until a lease runs out; the assignment stays, so the board still shows whose work it was.
     for t in ctx.db.query("SELECT id,owner FROM tasks WHERE status='claimed' AND owner_agent_id IS NOT NULL", [])? {
@@ -99,12 +98,12 @@ async fn close_finished_prs(ctx: &Arc<Ctx>) {
     let Ok(rows) = ctx.db.query("SELECT t.id,t.pr_url,r.remote_url FROM tasks t JOIN repos r ON r.id=t.repo_id WHERE t.status='in_review' AND t.pr_url IS NOT NULL", []) else { return };
     for t in rows {
         let (Some(id), Some(url), Some(remote)) = (t["id"].as_str(), t["pr_url"].as_str(), t["remote_url"].as_str()) else { continue };
-        let Ok(origin) = crate::release::release_intake::origin_of(remote) else { continue };
+        let Ok(origin) = crate::github::origin_of(remote) else { continue };
         // Only the checkout's own pull requests, read with its own GitHub account.
         if !url.to_ascii_lowercase().starts_with(&format!("https://github.com/{}/pull/", origin.to_ascii_lowercase())) {
             continue;
         }
-        let Ok(out) = crate::release::release_intake::gh_as(&origin, &["pr", "view", url, "--json", "state"], None, 12).await else { continue };
+        let Ok(out) = crate::github::gh_as(&origin, &["pr", "view", url, "--json", "state"], None, 12).await else { continue };
         let state = serde_json::from_str::<Value>(&out).ok().and_then(|v| v["state"].as_str().map(str::to_string)).unwrap_or_default();
         let Some((status, kind)) = pr_outcome(&state) else { continue };
         let _lock = WRITE.lk();
@@ -711,16 +710,6 @@ fn submit_inner(
         }
     }
     Ok(out)
-}
-/// A release review item whose pass or fail is recorded is finished. The outcome is the work and
-/// the person reads it in Review, so it does not wait on the board for acceptance.
-pub fn close_checked(ctx: &Arc<Ctx>, actor: &str, id: &str, outcome: &str) -> Result<(), String> {
-    let _lock = WRITE.lk();
-    ctx.db.exec("UPDATE tasks SET status='done',lease_expires_at=NULL,updated_at=?2 WHERE id=?1 AND status!='cancelled'", rusqlite::params![id, now()])?;
-    ctx.db.exec("DELETE FROM leases WHERE kind='task' AND key=?1", [id])?;
-    event(ctx, id, actor, "checked", &json!({ "result": outcome }))?;
-    changed(ctx);
-    Ok(())
 }
 pub fn release_agent(ctx: &Arc<Ctx>, agent_id: &str) {
     let _lock = WRITE.lk();

@@ -333,12 +333,12 @@ const stub = (fx, setName, serveOnly = false) => {
         if (a.method === "providers.oauth_start" && a.args.kind === "chatgpt_oauth") {
           return { id: "chatgpt-test", user_code: "TEST-CODE", verify_url: "https://example.com/verify" };
         }
-        if (a.method === "release_intake.origin_connection" || a.method === "release_intake.origin_accounts" || a.method === "release_intake.origin_connect") {
+        if (a.method === "github.connection" || a.method === "github.accounts" || a.method === "github.connect") {
           const id = a.args.repo_id;
           const origin = id === "r2" ? "demo/hal" : "demo/philium";
           const selections = window.__test.github ??= {};
-          if (a.method === "release_intake.origin_accounts") return { accounts: ["work-account", "personal-account"] };
-          if (a.method === "release_intake.origin_connect") {
+          if (a.method === "github.accounts") return { accounts: ["work-account", "personal-account"] };
+          if (a.method === "github.connect") {
             if (!a.args.login) throw new Error("Expected an explicit login");
             selections[origin] = a.args.login;
           }
@@ -370,7 +370,6 @@ const stub = (fx, setName, serveOnly = false) => {
           { name: "direct egress to 1.1.1.1:443", ok: true, detail: "blocked" },
           { name: "allowed host via proxy", ok: true, detail: "200 ok" },
         ] };
-        if (a.method === "app.settings_get" && localStorage.getItem("route") === "review") return { ...(fx["app.settings_get"] ?? {}), release_engineering_tools: "true" };
         if (a.method === "agents.set_effort") {
           if (window.__test.holdEffort) await new Promise((resolve) => { window.__test.releaseEffort = resolve; });
           (window.__test.efforts ??= {})[a.args.id] = a.args.effort;

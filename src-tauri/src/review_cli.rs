@@ -106,7 +106,7 @@ fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), St
         .find(|r| {
             r["remote_url"]
                 .as_str()
-                .is_some_and(|u| crate::release::release_intake::origin_of(u).is_ok_and(|o| o == origin))
+                .is_some_and(|u| crate::github::origin_of(u).is_ok_and(|o| o == origin))
         })
         .and_then(|r| r["id"].as_str().map(str::to_string))
         .ok_or(format!("{origin} is not a repository in Philium"))?;
@@ -150,9 +150,9 @@ async fn restart(ctx: &Arc<Ctx>, url: &str) -> Result<Value, String> {
     let (repo, pr, review) = resolve(ctx, url)?;
     match review.and_then(|r| r["id"].as_str().map(str::to_string)) {
         // The review exists: restart that one, so its previous results are carried over.
-        Some(id) => crate::release::pr_review::call(ctx, "restart", json!({"id": id})).await,
+        Some(id) => crate::review::pr_review::call(ctx, "restart", json!({"id": id})).await,
         // No review yet: start one for this pull request.
-        None => crate::release::pr_review::call(ctx, "start", json!({"repo_id": repo, "url": format!("https://github.com/{repo}/pull/{pr}")})).await,
+        None => crate::review::pr_review::call(ctx, "start", json!({"repo_id": repo, "url": format!("https://github.com/{repo}/pull/{pr}")})).await,
     }
 }
 

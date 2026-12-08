@@ -129,7 +129,6 @@ export const POPULATED = {
   ...EMPTY,
   "app.settings_get": { theme: "dark", sweep_hours: "24" },
   // The backend returns null until contract checks are pinned.
-  "release_intake.sql_profile": null,
   "mcp.servers_list": [],
   "library.status": { memories: 3, proposed: 1 },
   "library.list": [

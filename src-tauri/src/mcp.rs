@@ -264,13 +264,6 @@ pub fn tool_list() -> Vec<Value> {
           json!({ "grant_id": s, "path": s, "start_line": i, "end_line": i, "max_bytes": i }), &["grant_id"]),
         t("fs_write", "Write a file inside an approved external non-repo folder when the human explicitly granted `write` scope.",
           json!({ "grant_id": s, "path": s, "content": s, "append": b }), &["grant_id", "path", "content"]),
-        t("review_plan", "Release review, orchestrator only: write the plan once, riskiest check first. Each item is {title, detail (what to verify and how)}. The checks appear on the board and in Review.",
-          json!({ "items": { "type": "array", "items": { "type": "object" } } }), &["items"]),
-        t("review_result", "Release review: record the outcome of one item you checked. result is pass, fail or blocked. evidence is the exact commands you ran and what they showed, on which commit; for blocked, what you need. For a fail, severity and origin are required. severity is 0 to 5: 0 and 1 block the release (0: data loss, security, the release does not install or upgrade; 1: a main behaviour is broken), 2 to 5 should be looked at, in decreasing importance. origin: run the same check on the target too; introduced (fails on the head, passes on the target), pre_existing (fails the same way on the target) or unverified (the target could not be checked, or fails differently).",
-          json!({ "task_id": s, "result": { "type": "string", "enum": ["pass", "fail", "blocked"] }, "severity": { "type": "integer", "minimum": 0, "maximum": 5 }, "origin": { "type": "string", "enum": ["introduced", "pre_existing", "unverified"] }, "evidence": s }), &["task_id", "result", "evidence"]),
-        t("review_report", "Release review, orchestrator: save the final report in Markdown, verdict first.", json!({ "markdown": s }), &["markdown"]),
-        t("checks_propose", "Propose release checks for your checkout: facts that must be true in every release. Send {contracts:{schema?,cases:[...]}} once, when asked to draft checks. A person reviews and confirms them in Review; nothing counts before that.",
-          json!({ "contracts": { "type": "object" } }), &["contracts"]),
         t("pr_checklist", "Hands-off PR review: the checklist for the review belonging to your lead tree, plus the current verdict.", json!({}), &[]),
         t("pr_checklist_add", "Hands-off PR review, orchestrator only: add risk items you found reading the diff. 1 to 40, riskiest first, each {title, detail, path?, line?}.",
           json!({ "items": { "type": "array", "items": { "type": "object" } } }), &["items"]),
@@ -701,18 +694,11 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             }
             crate::library::skill_get(ctx, requested)
         }
-        "review_plan" => crate::release::review_run::plan(ctx, &me, &row, &a["items"]),
-        "review_result" => crate::release::review_run::result(ctx, agent, &me, &row, arg(&a, "task_id")?, arg(&a, "result")?, a["severity"].as_i64().or_else(|| a["severity"].as_str().and_then(|s| s.trim().trim_start_matches(['P', 'p']).parse().ok())), a["origin"].as_str(), arg(&a, "evidence")?),
-        "review_report" => crate::release::review_run::report(ctx, &me, &row, arg(&a, "markdown")?),
-        "pr_checklist" => crate::release::pr_review::pr_checklist(ctx, &row),
-        "pr_checklist_add" => crate::release::pr_review::pr_checklist_add(ctx, &row, &a["items"]),
-        "pr_item_result" => crate::release::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
-        "pr_item_verify" => crate::release::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
-        "pr_review_submit" => crate::release::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
-        "checks_propose" => {
-            let repo = row["repo_id"].as_str().filter(|id| !id.is_empty()).ok_or("Release checks belong to a registered checkout")?;
-            crate::release::release_sql::propose(ctx, repo, &me, &a["contracts"])
-        }
+        "pr_checklist" => crate::review::pr_review::pr_checklist(ctx, &row),
+        "pr_checklist_add" => crate::review::pr_review::pr_checklist_add(ctx, &row, &a["items"]),
+        "pr_item_result" => crate::review::pr_review::pr_item_result(ctx, &row, arg(&a, "id")?, arg(&a, "status")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str(), a["path"].as_str(), a["line"].as_i64(), a["basis"].as_str()),
+        "pr_item_verify" => crate::review::pr_review::pr_item_verify(ctx, &row, arg(&a, "id")?, arg(&a, "verdict")?, arg(&a, "evidence")?, severity_arg(&a), a["origin"].as_str()),
+        "pr_review_submit" => crate::review::pr_review::pr_review_submit(ctx, &row, arg(&a, "summary")?).await,
         "memory_search" | "memory_get" | "memory_slate" | "memory_save" | "memory_as_of" | "memory_procedures" | "working_note_get" | "working_note_set" | "session_search" => {
             // Personal memory and past sessions never go to agents on untrusted (Strict) providers.
             if row["strict"].as_i64() == Some(1) {

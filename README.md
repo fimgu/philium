@@ -201,7 +201,7 @@ Once the required rows are done, the card goes away on its own.
   - Windows: `%APPDATA%\app.philium`
   - Linux: `~/.local/share/app.philium`
 - **HAL configuration**: `~/.hal/hal.yaml`, or the file named by `HAL_CONFIG`.
-- **Per repository**: an optional `.philium/` folder in the repo, for example `.philium/pipeline.yaml`. This belongs to the repo and is yours to commit or ignore.
+- **Per repository**: an optional `.philium/` folder in the repo, for example `.philium/review-policy.yml`. This belongs to the repo and is yours to commit or ignore.
 
 Agents are not allowed to read Philium's own app data folder.
 

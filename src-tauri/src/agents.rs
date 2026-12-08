@@ -849,13 +849,6 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         if worktree.as_ref().is_some_and(|w| w.join("Cargo.toml").exists() || w.join("src-tauri/Cargo.toml").exists()) && std::fs::create_dir_all(&t).is_ok() {
             env.push(("CARGO_TARGET_DIR".into(), t.to_string_lossy().into()));
         }
-        // Caches the repository declares for any tool (`.philium/pipeline.yaml` `caches:`).
-        if let Some(r) = crate::workspace::repo(ctx, rid) {
-            if let (Some(path), Some(branch)) = (r["path"].as_str(), r["default_branch"].as_str()) {
-                let strict_home = strict.then(|| scratch.join("home"));
-                env.extend(crate::storage::repo_cache_env(ctx, rid, Path::new(path), branch, strict_home.as_deref()));
-            }
-        }
     }
     if strict {
         env.extend(crate::sandbox::env(ctx, &name));
@@ -2733,8 +2726,8 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
 /// that sends credential requests through the shim. Empty when no account is chosen, so Git
 /// then behaves as the person configured it.
 pub(crate) fn account_git_env(ctx: &Ctx, remote_url: &str) -> Vec<(String, String)> {
-    let Ok(origin) = crate::release::release_intake::origin_of(remote_url) else { return vec![] };
-    let (Some(login), Some(host)) = (crate::release::release_intake::selected_login(&origin), remote_host(remote_url)) else { return vec![] };
+    let Ok(origin) = crate::github::origin_of(remote_url) else { return vec![] };
+    let (Some(login), Some(host)) = (crate::github::selected_login(&origin), remote_host(remote_url)) else { return vec![] };
     let mut env = vec![("PHILIUM_GH_USER".into(), login), ("PHILIUM_GH_HOST".into(), host.clone())];
     env.extend(git_credential_env(&crate::shims::shim_bin_dir(ctx).join("gh"), &host));
     env
@@ -3123,7 +3116,7 @@ mod tests {
     #[test]
     fn pause_persists_and_stops_running_reviews() {
         let ctx = Ctx::test();
-        crate::release::pr_review::init(&ctx).unwrap();
+        crate::review::pr_review::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,started) VALUES('rv','r','o',1,'b','h','running',0)", []).unwrap();
         record_pause(&ctx, true).unwrap();
         assert_eq!(ctx.db.kv_get("agents.paused").as_deref(), Some("1"), "survives a restart");

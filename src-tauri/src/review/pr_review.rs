@@ -2,7 +2,7 @@
 //! checklist, agents verify every item in isolation, findings are confirmed by an independent
 //! verifier, and Philium itself decides and posts Approve or Request changes to GitHub with
 //! fixed rules. The person only acts on "Needs you". See `docs/pr-reviewer.md`.
-use crate::{agents, ctx::Ctx, db::now, release::pr_github};
+use crate::{agents, ctx::Ctx, db::now, review::pr_github};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -245,10 +245,10 @@ async fn git(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
 /// itself is unreadable (never treated as "no file", so it cannot fail open).
 async fn policy_text(dir: &std::path::Path, sha: &str) -> Result<Option<String>, String> {
     git(dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).await.map_err(|e| format!("base commit {sha} is not in the checkout: {e}"))?;
-    if git(dir, &["cat-file", "-e", &format!("{sha}:{}", crate::release::pr_policy::PATH)]).await.is_err() {
+    if git(dir, &["cat-file", "-e", &format!("{sha}:{}", crate::review::pr_policy::PATH)]).await.is_err() {
         return Ok(None);
     }
-    git(dir, &["show", &format!("{sha}:{}", crate::release::pr_policy::PATH)]).await.map(Some)
+    git(dir, &["show", &format!("{sha}:{}", crate::review::pr_policy::PATH)]).await.map(Some)
 }
 
 /// Effective policy for a review, read from the base commit only, with the per-repo kv
@@ -265,9 +265,9 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
                 // Without the changed files the rules cannot be matched: never resolve on [].
                 Err(e) => (invalid(format!("could not list the PR's changed files: {e}")), false),
                 Ok(changed) => {
-                    let touches = changed.iter().any(|f| f == crate::release::pr_policy::PATH);
+                    let touches = changed.iter().any(|f| f == crate::review::pr_policy::PATH);
                     match policy_text(&dir, base).await {
-                        Ok(text) => (crate::release::pr_policy::resolve(text.as_deref(), &changed, &format!("base:{base}")), touches),
+                        Ok(text) => (crate::review::pr_policy::resolve(text.as_deref(), &changed, &format!("base:{base}")), touches),
                         Err(e) => (invalid(e), touches),
                     }
                 }
@@ -275,7 +275,7 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
         }
         Err(e) => (invalid(e), false),
     };
-    crate::release::pr_policy::apply_override(&mut eff, kv.as_deref());
+    crate::review::pr_policy::apply_override(&mut eff, kv.as_deref());
     (eff, touches)
 }
 
@@ -301,7 +301,7 @@ async fn changed_files(dir: &std::path::Path, base: &str, head: &str, env: &[(St
 fn policy_items(eff: &Value, touches_policy: bool) -> Vec<Value> {
     let mut out = Vec::new();
     if touches_policy {
-        out.push(json!({"key":"policy:changed","kind":"risk","title":"PR changes the review policy","detail":format!("This PR edits {}. The review uses the base commit's policy; a person should check the change.", crate::release::pr_policy::PATH),"url":"","author":"","human":false,"required":true,"status":"open"}));
+        out.push(json!({"key":"policy:changed","kind":"risk","title":"PR changes the review policy","detail":format!("This PR edits {}. The review uses the base commit's policy; a person should check the change.", crate::review::pr_policy::PATH),"url":"","author":"","human":false,"required":true,"status":"open"}));
     }
     if let Some(e) = eff["error"].as_str() {
         out.push(json!({"key":"policy:invalid","kind":"note","title":format!("Policy file invalid: {e}").chars().take(120).collect::<String>(),"detail":format!("Policy file invalid: {e}. The review runs in observe mode."),"url":"","author":"philium","human":true,"required":false,"status":"open"}));
@@ -406,7 +406,7 @@ fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
 
 fn origin_for(ctx: &Ctx, repo: &str) -> Result<String, String> {
     let r = ctx.db.query("SELECT remote_url FROM repos WHERE id=?1", [repo])?;
-    crate::release::release_intake::origin_of(r.first().and_then(|v| v["remote_url"].as_str()).unwrap_or(""))
+    crate::github::origin_of(r.first().and_then(|v| v["remote_url"].as_str()).unwrap_or(""))
 }
 
 fn repo_path(ctx: &Ctx, repo: &str) -> Result<std::path::PathBuf, String> {
@@ -428,7 +428,7 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
         return Err(agents::PAUSED_MSG.into());
     }
     let origin = origin_for(ctx, repo)?;
-    let login = crate::release::release_intake::require_login(&origin)?;
+    let login = crate::github::require_login(&origin)?;
     let snapshot = pr_github::snapshot(&origin, pr).await?;
     if !snapshot["viewer"].as_str().is_some_and(|viewer| viewer.eq_ignore_ascii_case(&login)) {
         return Err("Could not confirm the repository's selected GitHub account. Reload and try again.".into());
@@ -456,7 +456,7 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     // The policy comes from the base commit, so make sure the checkout has it first. A fetch
     // failure leaves the base unreadable, which load_policy treats as invalid (observe).
     if let Ok(dir) = repo_path(ctx, repo) {
-        let _ = crate::pipeline::app::ensure_commits(&dir, &origin, pr, &[&head, &base]).await;
+        let _ = crate::github::ensure_commits(&dir, &origin, pr, &[&head, &base]).await;
     }
     let (policy, touches_policy) = load_policy(ctx, repo, &base, &head).await;
     ctx.db.exec(
@@ -536,7 +536,7 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
     let pr = r["pr"].as_i64().ok_or("Review has no pull request")?;
     let (base, head) = (r["base"].as_str().unwrap_or("").to_string(), r["head"].as_str().unwrap_or("").to_string());
     let origin = r["origin"].as_str().unwrap_or("").to_string();
-    crate::pipeline::app::ensure_commits(&repo_path(ctx, &repo)?, &origin, pr, &[&head, &base]).await.map_err(|e| format!("The agents start on {origin}#{pr}'s head, which this checkout does not have and Philium could not fetch: {e}"))?;
+    crate::github::ensure_commits(&repo_path(ctx, &repo)?, &origin, pr, &[&head, &base]).await.map_err(|e| format!("The agents start on {origin}#{pr}'s head, which this checkout does not have and Philium could not fetch: {e}"))?;
     let size = pr_size(ctx, &r, &repo, &base, &head).await;
     let text = brief(&r, &base, &head, &origin, pr, &size);
     let spawned = agents::spawn(ctx, agents::SpawnReq {
@@ -999,7 +999,7 @@ fn publish_mode(policy: &Value, wanted: &str) -> Result<&'static str, String> {
         "comment" => Ok("comment"),
         "enforce" => {
             let ceiling = if policy["source"].as_str() == Some("invalid") { "observe" } else { policy["ceiling"].as_str().unwrap_or("observe") };
-            if crate::release::pr_policy::mode_rank(ceiling) >= 2 {
+            if crate::review::pr_policy::mode_rank(ceiling) >= 2 {
                 Ok("enforce")
             } else {
                 Err(format!("The review policy allows at most {ceiling}; publish as a comment instead."))
@@ -1049,11 +1049,11 @@ async fn policy_get(ctx: &Arc<Ctx>, repo: &str) -> Result<Value, String> {
     };
     let kv = ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty());
     let (mut eff, raw) = match policy_text(&dir, &rev).await {
-        Ok(text) => (crate::release::pr_policy::resolve(text.as_deref(), &[], &format!("base:{rev}")), text),
+        Ok(text) => (crate::review::pr_policy::resolve(text.as_deref(), &[], &format!("base:{rev}")), text),
         Err(e) => (json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":"invalid","error":e}), None),
     };
-    crate::release::pr_policy::apply_override(&mut eff, kv.as_deref());
-    Ok(json!({"policy": eff, "raw": raw, "override": kv, "sha": rev, "path": crate::release::pr_policy::PATH}))
+    crate::review::pr_policy::apply_override(&mut eff, kv.as_deref());
+    Ok(json!({"policy": eff, "raw": raw, "override": kv, "sha": rev, "path": crate::review::pr_policy::PATH}))
 }
 
 pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
@@ -1196,8 +1196,8 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
     let repos = ctx.db.query("SELECT id,remote_url FROM repos", [])?;
     for repo in &repos {
         let Some(id) = repo["id"].as_str() else { continue };
-        let Ok(origin) = crate::release::release_intake::origin_of(repo["remote_url"].as_str().unwrap_or("")) else { continue };
-        let Some(login) = crate::release::release_intake::selected_login(&origin) else { continue };
+        let Ok(origin) = crate::github::origin_of(repo["remote_url"].as_str().unwrap_or("")) else { continue };
+        let Some(login) = crate::github::selected_login(&origin) else { continue };
         if auto {
             if let Ok(prs) = pr_github::review_requested(&origin).await {
                 for pr in prs {
@@ -1645,29 +1645,29 @@ mod tests {
 
     #[test]
     fn publish_mode_is_bounded_by_the_file() {
-        let mut file_comment = crate::release::pr_policy::resolve(Some("version: 1\nmode: comment\n"), &[], "base:a");
-        crate::release::pr_policy::apply_override(&mut file_comment, None);
+        let mut file_comment = crate::review::pr_policy::resolve(Some("version: 1\nmode: comment\n"), &[], "base:a");
+        crate::review::pr_policy::apply_override(&mut file_comment, None);
         assert_eq!(publish_mode(&file_comment, "comment").unwrap(), "comment");
         assert!(publish_mode(&file_comment, "enforce").is_err());
-        let mut none = crate::release::pr_policy::resolve(None, &[], "default");
-        crate::release::pr_policy::apply_override(&mut none, Some("observe"));
+        let mut none = crate::review::pr_policy::resolve(None, &[], "default");
+        crate::review::pr_policy::apply_override(&mut none, Some("observe"));
         assert_eq!(publish_mode(&none, "enforce").unwrap(), "enforce");
-        let mut bad = crate::release::pr_policy::resolve(Some("version: 9"), &[], "base:a");
-        crate::release::pr_policy::apply_override(&mut bad, Some("enforce"));
+        let mut bad = crate::review::pr_policy::resolve(Some("version: 9"), &[], "base:a");
+        crate::review::pr_policy::apply_override(&mut bad, Some("enforce"));
         assert!(publish_mode(&bad, "enforce").is_err());
         assert!(publish_mode(&none, "approve").is_err());
     }
 
     #[test]
     fn policy_items_flag_policy_change_and_invalid_file() {
-        let bad = crate::release::pr_policy::resolve(Some("version: 2"), &[], "base:a");
+        let bad = crate::review::pr_policy::resolve(Some("version: 2"), &[], "base:a");
         let items = policy_items(&bad, true);
         assert_eq!(items[0]["kind"], "risk");
         assert_eq!(items[0]["required"], true);
         assert_eq!(items[0]["title"], "PR changes the review policy");
         assert_eq!(items[1]["kind"], "note");
         assert!(items[1]["title"].as_str().unwrap().starts_with("Policy file invalid: "));
-        assert!(policy_items(&crate::release::pr_policy::resolve(None, &[], "default"), false).is_empty());
+        assert!(policy_items(&crate::review::pr_policy::resolve(None, &[], "default"), false).is_empty());
     }
 
     #[tokio::test]
@@ -1715,7 +1715,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{name}-{}", gen_id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         sh(&dir, &["init", "-q", "-b", "main"]);
-        let pol = dir.join(crate::release::pr_policy::PATH);
+        let pol = dir.join(crate::review::pr_policy::PATH);
         std::fs::create_dir_all(pol.parent().unwrap()).unwrap();
         std::fs::write(&pol, ENFORCE_CAFE).unwrap();
         sh(&dir, &["add", "-A"]);

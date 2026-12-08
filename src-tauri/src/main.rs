@@ -18,9 +18,9 @@ mod agents;
 mod attention;
 mod agentshell;
 mod board;
-mod checks;
-mod release;
-use release::{pr_review, release_intake, release_sql, release_verify};
+mod github;
+mod review;
+use review::pr_review;
 mod environments;
 mod browser;
 #[cfg(test)]
@@ -45,7 +45,6 @@ mod mcp_servers;
 mod notify;
 mod oauth;
 mod skills;
-mod pipeline;
 mod review_cli;
 mod providers;
 mod reaper;
@@ -220,9 +219,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "workspace" => workspace::call(&ctx, m, args).await,
         "agents" => agents::call(&ctx, m, args).await,
         "board" => board::call(&ctx, m, args).await,
-        "checks" => checks::call(&ctx, m, args).await,
-        "release_intake" if m=="verify_url" => release_verify::run(&ctx,&ctx::arg_str(&args,"repo_id")?,&ctx::arg_str(&args,"url")?).await,
-        "release_intake" => release_intake::call(&ctx,m,args).await,
+        "github" => github::call(&ctx,m,args).await,
         "pr_review" => pr_review::call(&ctx, m, args).await,
         "environments" => environments::call(m, args).await,
         "browser" => browser::call(&ctx, m, args).await,
@@ -237,7 +234,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
         "mcp" => mcp::call(&ctx, m, args).await,
         "setup" => setup::call(m).await,
-        "pipeline" => pipeline::app::call(&ctx, m, args).await,
         _ => Err(format!("unknown module {module}")),
     }
 }
@@ -375,15 +371,10 @@ fn raise_fd_limit() {}
 
 fn main() {
     raise_fd_limit();
-    // `philium run|replay|simulate|land|enroll`: the pipeline, without the window.
-    if let Some(code) = pipeline::cli::dispatch() {
-        std::process::exit(code);
-    }
     // `philium review status|restart`: drive a PR review from a terminal.
     if let Some(code) = review_cli::dispatch() {
         std::process::exit(code);
     }
-    if std::env::args().nth(1).as_deref()==Some("--observe-sql-contract") {std::process::exit(if release_sql::worker().is_some(){0}else{2});}
     let config = tauri::generate_context!();
     // One-time move of data, caches and Keychain items from the previous identifier.
     if config.config().identifier == app_id::ID && std::env::var_os("PHILIUM_DATA_DIR").is_none() { app_id::migrate_legacy(); }
@@ -466,7 +457,7 @@ fn main() {
             });
 
             // Module init. Failures are logged, never fatal: the UI shows them.
-            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 17] = [
+            let inits: [(&str, fn(&Arc<Ctx>) -> Result<(), String>); 16] = [
                 ("access", access::init),
                 ("library", library::init),
                 ("providers", providers::init),
@@ -485,7 +476,6 @@ fn main() {
                 ("reaper", reaper::init),
                 ("pr_review", pr_review::init),
                 // Last: check runs Philium quit during continue, with every module ready.
-                ("pipeline", pipeline::app::init),
             ];
             for (name, f) in inits {
                 if let Err(e) = f(&ctx) {

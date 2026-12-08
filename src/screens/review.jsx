@@ -1,49 +1,10 @@
-import { createMemo, createSignal, For, Show, onCleanup } from 'solid-js';
-import { createResource } from '../lib/resource.js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { activeRepoId, useStore } from '../lib/store.js';
 import { go } from '../lib/nav.js';
 import { rpc } from '../lib/rpc.js';
-import { useVisibleEvent } from '../lib/visibility.js';
 import { Button, Empty, Page, toast } from '../ui/kit.jsx';
-import { githubIdentity, maxPacketBytes, reviewPreview } from '../lib/review-packet.js';
-import { LocalChecks } from './local-checks.jsx';
-import { ReleaseIntake } from './release-intake.jsx';
+import { githubIdentity } from '../lib/github.js';
 import { PrReviewer } from './pr-review.jsx';
-
-function Reader(props) {
-  const [data, setData] = createSignal(null), [error, setError] = createSignal('');
-  let generation = 0;
-  onCleanup(() => { generation++; });
-  async function open(e) {
-    const file = e.currentTarget.files?.[0];
-    e.currentTarget.value = '';
-    const seq = ++generation;
-    setData(null); setError('');
-    if (!file) return;
-    if (file.size > maxPacketBytes) return setError('Choose a packet smaller than 1 MiB.');
-    try {
-      const text = await file.text();
-      if (seq !== generation) return;
-      let packet;
-      try { packet = JSON.parse(text); } catch { throw new Error('This file is not valid JSON.'); }
-      setData(reviewPreview(packet, props.workspace()));
-    } catch (err) { if (seq === generation) setError(err.message); }
-  }
-  const numbers = values => values.map(n => `#${n}`).join(', ') || 'None listed';
-  return <section aria-label="Local review preview">
-    <p title="Read locally on this device; nothing is run or published.">Open a saved JSON review packet for <strong>{props.slug}</strong>.</p>
-    <label>Local review packet <input aria-label="Local review packet" type="file" accept=".json,application/json" onChange={open} /></label>
-    <Show when={error()}><p role="alert">{error()}</p></Show>
-    <Show when={data()}>{d => <article>
-      <h2>PR #{d().pr}</h2>
-      <p><strong>Imported evidence · Not run by Philium</strong></p>
-      <p>Revision: <code>{d().sha}</code></p>
-      <p>{d().first ? `Needs attention: ${d().first.title} (${d().first.status})` : d().cases.length ? 'No unresolved case reported.' : 'No test cases recorded.'}</p>
-      <details><summary>Bundle membership</summary><Show when={d().bundle} fallback={<p>Not recorded in this packet.</p>}>{b => <><p>Included: {numbers(b().included)}</p><p>Moved elsewhere: {numbers(b().moved)}</p></>}</Show></details>
-      <h3>Recorded checks</h3><For each={d().cases}>{c => <details><summary>{c.title} · {c.status}</summary><p>{c.note || 'No observation recorded.'}</p></details>}</For>
-    </article>}</Show>
-  </section>;
-}
 
 function BranchReviewBar(props) {
   const [selectedId, setSelectedId] = createSignal('');
@@ -110,13 +71,6 @@ export default function Review() {
   // Key by stable values, not the repo row object: background refresh is not a switch.
   const key = () => slug() && JSON.stringify([activeRepoId(), slug()]);
 
-  const [releaseTools, { refetch: reloadSettings }] = createResource(() =>
-    rpc('app.settings_get', {}, { local: true })
-      .then(s => s?.release_engineering_tools === 'true')
-      .catch(() => false),
-  );
-  useVisibleEvent('settings', () => reloadSettings());
-
   const branchAgents = createMemo(() => {
     const id = workspace()?.id;
     if (!id) return [];
@@ -139,19 +93,6 @@ export default function Review() {
               </Show>
               <Show when={branchAgents().length}>
                 <BranchReviewBar repoId={id} agents={branchAgents()} />
-              </Show>
-              <Show when={releaseTools()}>
-                <details aria-label="More review tools">
-                  <summary>Release engineering tools</summary>
-                  {/* The release gate review. Everyday PR review is the PR reviewer above. */}
-                  <Show when={key()} keyed>
-                    {k => <ReleaseIntake repo={JSON.parse(k)[0]} releaseTools />}
-                  </Show>
-                  <LocalChecks repo={id} />
-                  <Show when={key()} keyed>
-                    {_identity => <Reader workspace={workspace} slug={slug()} />}
-                  </Show>
-                </details>
               </Show>
             </>
           )}

@@ -770,14 +770,6 @@ export default function Settings() {
                   onChange={(v) => save("notifications", v ? "true" : "false")}
                 />
               </Field>
-              <Field inline label="Release engineering tools" hint="Adds SQL contract checks, Makefile checks and offline packet tools to Review.">
-                <Toggle
-                  on={value("release_engineering_tools", "false") === "true"}
-                  disabled={busy()}
-                  label="Enable release engineering tools"
-                  onChange={(v) => save("release_engineering_tools", v ? "true" : "false")}
-                />
-              </Field>
               <h3 class="ws-sub">Agent load</h3>
               <Field inline label="Agent priority" hint="Agents, and every build or test they start, run below your own apps so the Mac stays responsive. Applies to newly started agents and shells.">
                 <select aria-label="Agent priority" value={value("agents.nice", "10")} disabled={busy()} onChange={(e) => save("agents.nice", e.currentTarget.value)}>

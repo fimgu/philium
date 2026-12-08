@@ -5,7 +5,7 @@ const QUERY: &str = r#"query($owner:String!,$repo:String!,$pr:Int!,$comments:Str
 
 async fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> {
     let input = json!({"query":query,"variables":variables}).to_string();
-    let output = crate::release::release_intake::run_github(
+    let output = crate::github::run_github(
         &["api", "graphql", "--input", "-"],
         Some(&input),
         Some(token),
@@ -31,7 +31,7 @@ fn repository(origin: &str) -> Result<(&str, &str), String> {
 
 pub async fn snapshot(origin: &str, pr: i64) -> Result<Value, String> {
     let (owner, repo) = repository(origin)?;
-    let token = crate::release::release_intake::github_cli_read_token(origin).await?;
+    let token = crate::github::github_cli_read_token(origin).await?;
     let variables = json!({"owner":owner,"repo":repo,"pr":pr});
     let mut raw = graphql(&token, QUERY, variables.clone()).await?;
     if !raw["data"]["repository"]["pullRequest"].is_object() {
@@ -333,8 +333,8 @@ pub async fn post(
     let mut payload = json!({"commit_id":head,"event":event,"body":format!("{MARKER}\n{body}"),"comments":comments});
     let args = ["api", "--method", "POST", endpoint.as_str(), "--input", "-"];
     let input = payload.to_string();
-    let token = crate::release::release_intake::github_write_token(origin, login).await?;
-    let output = match crate::release::release_intake::run_github(&args, Some(&input), Some(&token), 45).await {
+    let token = crate::github::github_write_token(origin, login).await?;
+    let output = match crate::github::run_github(&args, Some(&input), Some(&token), 45).await {
         Ok(output) => output,
         Err(error)
             if !inline.is_empty()
@@ -351,7 +351,7 @@ pub async fn post(
             }
             payload["body"] = json!(expanded);
             payload.as_object_mut().unwrap().remove("comments");
-            crate::release::release_intake::run_github(&args, Some(&payload.to_string()), Some(&token), 45)
+            crate::github::run_github(&args, Some(&payload.to_string()), Some(&token), 45)
                 .await?
         }
         Err(error) => return Err(error),
@@ -362,7 +362,7 @@ pub async fn post(
 
 pub async fn review_requested(origin: &str) -> Result<Vec<i64>, String> {
     repository(origin)?;
-    let token = crate::release::release_intake::github_cli_read_token(origin).await?;
+    let token = crate::github::github_cli_read_token(origin).await?;
     let query = r#"query($search:String!,$after:String){search(query:$search,type:ISSUE,first:100,after:$after){nodes{... on PullRequest{number}} pageInfo{hasNextPage endCursor}}}"#;
     let mut variables =
         json!({"search":format!("is:pr is:open review-requested:@me repo:{origin}")});

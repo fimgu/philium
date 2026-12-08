@@ -6,7 +6,7 @@ import { Icon } from "../ui/icons.jsx";
 import { AccessGrantModal } from "../ui/access-requests.jsx";
 import { GitHubAccountPicker, useGitHubConnection } from "../ui/github-account.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
-import { githubIdentity } from "../lib/review-packet.js";
+import { githubIdentity } from "../lib/github.js";
 import { useStore, activeRepoId, setActiveRepoId } from "../lib/store.js";
 import { useVisibleEvent, useScreenVisible } from "../lib/visibility.js";
 import {
