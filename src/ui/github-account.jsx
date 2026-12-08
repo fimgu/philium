@@ -49,10 +49,9 @@ export function GitHubAccountPicker(props) {
   }
 
   const status = () => <span aria-label="GitHub connection">
-    {login() ? <>GitHub · <strong>{login()}</strong>{stale() ? ' (not found in GitHub CLI)' : ''}{connection().token_saved ? ' · read-only token saved' : ''}</>
+    {login() ? <>GitHub · <strong>{login()}</strong>{stale() ? ' (not found in GitHub CLI)' : ''}</>
       : connection()?.error ? 'GitHub · account status unavailable'
       : !connection() ? 'GitHub · checking account…'
-      : connection().token_saved ? 'GitHub · read-only token'
       : 'GitHub · no account selected'}
   </span>;
 

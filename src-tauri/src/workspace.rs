@@ -1,8 +1,7 @@
 //! Workspace RPC: repos_list, repo_add {path}, repo_clone {url,name?}, repo_remove {id},
 //! repo_set {id,integration_branch?,default_branch?}, branches {repo_id}, worktrees {repo_id?},
 //! worktree_status {id}, worktree_create {repo_id,name}, worktree_remove {id,force?},
-//! diff {worktree_id}, hunks {worktree_id,layer}, hunk_apply {worktree_id,layer,op,id}, log {repo_id|worktree_id,limit?}, open_in {path,app},
-//! relocate {repo_id,path} (moved/renamed repo; must share a root commit or origin).
+//! diff {worktree_id}, hunks {worktree_id,layer}, hunk_apply {worktree_id,layer,op,id}, open_in {path,app}.
 //! branches rows: {name, commit, upstream, current, date (ms), subject, remote}.
 //! repos_list rows add: branch, dirty, remote_url, worktree_count, missing?, error?.
 //! All Git mutations share one queue. Events: workspace:changed, plus the workspace change signal.
@@ -249,7 +248,7 @@ pub fn repo_dir(r: &Value) -> Result<PathBuf, String> {
     if p.is_dir() {
         Ok(p)
     } else {
-        Err(format!("Repo folder {} is missing. Remove it or pick its new location", p.display()))
+        Err(format!("Repo folder {} is missing. Remove it and add it again from its new folder", p.display()))
     }
 }
 /// Identity of a repository: its root commit(s) and origin URL.
@@ -258,36 +257,6 @@ fn repo_identity(path: &Path) -> (Vec<String>, Option<String>) {
         .map(|s| s.lines().map(str::to_owned).collect())
         .unwrap_or_default();
     (roots, git(path, &["remote", "get-url", "origin"]).ok())
-}
-/// Point a moved/renamed repo at its new folder. Only accepted when it is the
-/// same repository: a shared root commit, or the same origin remote.
-fn relocate(ctx: &Arc<Ctx>, id: &str, path: &str) -> Result<Value, String> {
-    let r = repo(ctx, id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
-    let wanted = expand_home(path);
-    let dir = std::fs::canonicalize(&wanted).map_err(|_| format!("No folder at {}", wanted.display()))?;
-    let top = git(&dir, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not inside a Git repository", dir.display()))?;
-    let dir = std::fs::canonicalize(top).map_err(|e| e.to_string())?;
-    let (roots, remote) = repo_identity(&dir);
-    let old_remote = r["remote_url"].as_str().filter(|s| !s.is_empty());
-    let same_remote = old_remote.is_some() && old_remote == remote.as_deref();
-    let old_roots: Vec<String> = r["root_commits"].as_str().unwrap_or("").split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
-    let old_path = PathBuf::from(text(&r, "path")?);
-    // If the old folder still exists, compare against it directly.
-    let old_roots = if old_roots.is_empty() && old_path.is_dir() { repo_identity(&old_path).0 } else { old_roots };
-    let same_root = roots.iter().any(|c| old_roots.contains(c));
-    if !same_remote && !same_root {
-        return Err(format!("{} is a different repository (no shared first commit or origin remote)", dir.display()));
-    }
-    let ds = dir.to_string_lossy().to_string();
-    if crate::repos::by_path(&ctx.db, &ds)?.is_some_and(|o| o.id != id) {
-        return Err("Another repo already uses that folder".into());
-    }
-    crate::repos::set_location(&ctx.db, id, &ds, remote.as_deref(), &roots.join(","))?;
-    ctx.log_event("repo_relocated", None, &json!({"id":id,"from":old_path,"to":ds}));
-    invalidate_status_cache();
-    ctx.emit("workspace:changed", json!({"repo_id":id}));
-    ctx.notify("workspace");
-    repo(ctx, id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))
 }
 fn worktree(ctx: &Arc<Ctx>, id: &str) -> Result<Value, String> {
     ctx.db.query("SELECT w.*,a.name AS agent_name FROM worktrees w LEFT JOIN agents a ON a.id=w.agent_id WHERE w.id=?1", [id])?.into_iter().next().ok_or_else(|| "Unknown worktree".into())
@@ -810,15 +779,9 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
     // Blocking Git never occupies an async runtime worker.
     let ctx = ctx.clone();
     let method = method.to_owned();
-    let include_prs = method == "landscape" && args["include_prs"].as_bool().unwrap_or(true);
-    let mut result = tokio::task::spawn_blocking(move || dispatch(&ctx, &method, args))
+    tokio::task::spawn_blocking(move || dispatch(&ctx, &method, args))
         .await
-        .map_err(|e| e.to_string())??;
-    if include_prs {
-        let prs = github_prs(result["remote_url"].as_str().unwrap_or("")).await;
-        result["prs"] = prs;
-    }
-    Ok(result)
+        .map_err(|e| e.to_string())?
 }
 /// Rows from `for-each-ref` (see `branches`). Skips symbolic `<remote>/HEAD`.
 fn parse_branches(out: &str) -> Vec<Value> {
@@ -1001,7 +964,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             changed(ctx);
             Ok(repo(ctx, &id).unwrap())
         }
-        "refresh_branches" | "branches_refresh" => {
+        "branches_refresh" => {
             let id = arg_str(&args, "repo_id")?;
             let r = repo(ctx, &id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
             let lock = repo_lock(&id);
@@ -1036,7 +999,6 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             )?;
             Ok(json!(parse_branches(&s)))
         }
-        "relocate" => relocate(ctx, &arg_str(&args, "repo_id")?, &arg_str(&args, "path")?),
         "worktrees" => list_worktrees(ctx, args["repo_id"].as_str()),
         "worktree_status" => worktree_status(ctx, &arg_str(&args, "id")?),
         "worktree_create" => Ok(json!(create_worktree(
@@ -1154,23 +1116,6 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             changed(ctx);
             Ok(r)
         }
-        "log" => {
-            let row = if let Some(id) = args["worktree_id"].as_str() {
-                worktree(ctx, id)?
-            } else {
-                repo(ctx, &arg_str(&args, "repo_id")?).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?
-            };
-            let limit = args["limit"]
-                .as_u64()
-                .unwrap_or(50)
-                .clamp(1, 200)
-                .to_string();
-            let s = git(
-                Path::new(text(&row, "path")?),
-                &["log", "-n", &limit, "--format=%H%x09%an%x09%ct%x09%s"],
-            )?;
-            Ok(json!(s.lines().map(|l|{let p=l.splitn(4,'\t').collect::<Vec<_>>();json!({"hash":p.first(),"author":p.get(1),"timestamp":p.get(2),"subject":p.get(3)})}).collect::<Vec<_>>()))
-        }
         "open_in" => {
             let path = std::fs::canonicalize(arg_str(&args, "path")?).map_err(|e| e.to_string())?;
             let app = arg_str(&args, "app")?;
@@ -1190,352 +1135,14 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
             }
             Ok(Value::Null)
         }
-        "landscape" => repo_landscape(ctx, &arg_str(&args, "repo_id")?),
         _ => Err(format!("workspace.{method}: unknown method")),
     }
 }
 
-/// Parse `git worktree list --porcelain` on `repo_path` into `(path, branch, head_sha)`.
-/// Discovers all existing worktrees on disk (main checkout, Philium-managed, and external checkouts).
-pub fn git_worktrees(repo_path: &Path) -> Vec<(PathBuf, String, String)> {
-    let Ok(out) = git(repo_path, &["worktree", "list", "--porcelain"]) else {
-        return vec![];
-    };
-    let mut res = vec![];
-    let mut cur_path: Option<PathBuf> = None;
-    let mut cur_head = String::new();
-    let mut cur_branch = String::new();
-    let flush = |res: &mut Vec<(PathBuf, String, String)>, p: Option<PathBuf>, b: &str, h: &str| {
-        if let Some(p) = p {
-            if p.is_dir() {
-                let branch = if b.is_empty() {
-                    format!("detached@{}", &h[..h.len().min(7)])
-                } else {
-                    b.to_string()
-                };
-                res.push((p, branch, h.to_string()));
-            }
-        }
-    };
-    for line in out.lines() {
-        if line.is_empty() {
-            flush(&mut res, cur_path.take(), &cur_branch, &cur_head);
-            cur_head.clear();
-            cur_branch.clear();
-        } else if let Some(w) = line.strip_prefix("worktree ") {
-            cur_path = Some(PathBuf::from(w));
-        } else if let Some(h) = line.strip_prefix("HEAD ") {
-            cur_head = h.trim().to_string();
-        } else if let Some(b) = line.strip_prefix("branch ") {
-            cur_branch = b.trim().trim_start_matches("refs/heads/").to_string();
-        }
-    }
-    flush(&mut res, cur_path.take(), &cur_branch, &cur_head);
-    res
-}
 
-fn path_status(path: &Path, target: &str) -> Value {
-    let st = git(path, &["status", "--porcelain=v2", "--branch", "--untracked-files=all"])
-        .map(|s| parse_porcelain_v2(&s))
-        .unwrap_or_default();
-    let counts = git(path, &["rev-list", "--left-right", "--count", &format!("{target}...HEAD")]).unwrap_or_default();
-    let mut n = counts.split_whitespace().filter_map(|v| v.parse::<u64>().ok());
-    let behind = n.next().unwrap_or(0);
-    let ahead = n.next().unwrap_or(0);
-    let last = git(path, &["log", "-1", "--format=%H%n%s%n%an%n%ct"]).unwrap_or_default();
-    let mut l = last.lines();
-    let dirty_count = st.dirty_files.len();
-    json!({
-        "dirty": dirty_count > 0,
-        "dirty_count": dirty_count,
-        "dirty_files": st.dirty_files.into_iter().take(40).collect::<Vec<_>>(),
-        "ahead": ahead,
-        "behind": behind,
-        "last_commit": {
-            "hash": l.next().unwrap_or(""),
-            "subject": l.next().unwrap_or(""),
-            "author": l.next().unwrap_or(""),
-            "timestamp": l.next().unwrap_or(""),
-        }
-    })
-}
-
-/// Discover all worktrees of `repo_id` (main checkout + Philium-managed + pre-existing external git worktrees).
-pub fn discover_worktrees(ctx: &Ctx, repo_id: &str) -> Result<Vec<Value>, String> {
-    let r = repo(ctx, repo_id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
-    let repo_path = repo_dir(&r)?;
-    let target = r["integration_branch"]
-        .as_str()
-        .or(r["default_branch"].as_str())
-        .unwrap_or("main");
-    let main_canon = std::fs::canonicalize(&repo_path).unwrap_or_else(|_| repo_path.clone());
-    let managed = ctx.db.query(
-        "SELECT w.*, a.name AS agent_name FROM worktrees w LEFT JOIN agents a ON a.id=w.agent_id WHERE w.repo_id=?1",
-        [repo_id],
-    )?;
-    let mut by_canon: std::collections::HashMap<PathBuf, Value> = std::collections::HashMap::new();
-    for m in managed {
-        if let Some(ps) = m["path"].as_str() {
-            let p = PathBuf::from(ps);
-            let canon = std::fs::canonicalize(&p).unwrap_or(p);
-            by_canon.insert(canon, m);
-        }
-    }
-    let mut out = vec![];
-    for (p, branch, head) in git_worktrees(&repo_path) {
-        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        let st = path_status(&p, target);
-        if let Some(m) = by_canon.remove(&canon) {
-            out.push(json!({
-                "id": m["id"],
-                "repo_id": repo_id,
-                "path": p.to_string_lossy(),
-                "branch": branch,
-                "head": head,
-                "kind": "philium",
-                "agent_id": m["agent_id"],
-                "agent_name": m["agent_name"],
-                "status": st,
-            }));
-        } else if canon == main_canon {
-            out.push(json!({
-                "id": format!("local:{repo_id}"),
-                "repo_id": repo_id,
-                "path": p.to_string_lossy(),
-                "branch": branch,
-                "head": head,
-                "kind": "main",
-                "agent_id": Value::Null,
-                "agent_name": "Main checkout",
-                "status": st,
-            }));
-        } else {
-            let dir_name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "external".into());
-            out.push(json!({
-                "id": format!("ext:{repo_id}:{dir_name}"),
-                "repo_id": repo_id,
-                "path": p.to_string_lossy(),
-                "branch": branch,
-                "head": head,
-                "kind": "external",
-                "agent_id": Value::Null,
-                "agent_name": format!("External ({dir_name})"),
-                "status": st,
-            }));
-        }
-    }
-    Ok(out)
-}
-
-fn empty_prs() -> Value {
-    json!({ "open": [], "recently_merged": [] })
-}
-
-// The executable override is only passed by the hermetic tests, never by an RPC or environment setting.
-async fn github_pr_json(origin: &str, token: &str, args: &[&str], secs: u64, fake: Option<&str>) -> Result<Value, String> {
-    let repo = format!("github.com/{origin}");
-    let args = [args, &["--repo", &repo]].concat();
-    let out = match fake {
-        Some(exe) => crate::github::run_github_at(exe, &args, None, Some(token), secs).await?,
-        None => crate::github::run_github(&args, None, Some(token), secs).await?,
-    };
-    serde_json::from_str(&out).map_err(|_| "Invalid GitHub pull request response".into())
-}
-
-pub(crate) async fn github_prs(remote: &str) -> Value {
-    let Ok(origin) = crate::github::origin_of(remote) else { return empty_prs() };
-    let Ok(token) = crate::github::github_cli_read_token(&origin).await else { return empty_prs() };
-    github_prs_as(&origin, &token, None).await
-}
-
-async fn github_prs_as(origin: &str, token: &str, fake: Option<&str>) -> Value {
-    use sha2::{Digest, Sha256};
-    use std::{collections::HashMap, sync::OnceLock, time::{Duration, Instant}};
-    type PrCache = HashMap<(String, [u8; 32]), (Instant, Value)>;
-    static CACHE: OnceLock<Mutex<PrCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // Scope the cache to the effective credential, not the checkout, active CLI login or a raw token.
-    let key = (origin.to_string(), Sha256::digest(token.as_bytes()).into());
-    if let Ok(mut g) = cache.lock() {
-        g.retain(|_, (checked, _)| checked.elapsed() < Duration::from_secs(60));
-        if let Some((_, prs)) = g.get(&key) {
-            return prs.clone();
-        }
-    }
-    let (open, merged) = tokio::join!(
-        github_pr_json(origin, token, &[
-            "pr", "list", "--state", "open", "--limit", "15", "--json",
-            "number,title,headRefName,baseRefName,author,isDraft,reviewDecision,updatedAt,url",
-        ], 4, fake),
-        github_pr_json(origin, token, &[
-            "pr", "list", "--state", "merged", "--limit", "5", "--json",
-            "number,title,headRefName,baseRefName,author,mergedAt,url",
-        ], 3, fake),
-    );
-    let open = open.ok().filter(Value::is_array);
-    let merged = merged.ok().filter(Value::is_array);
-    let complete = open.is_some() && merged.is_some();
-    let prs = json!({ "open": open.unwrap_or_else(|| json!([])), "recently_merged": merged.unwrap_or_else(|| json!([])) });
-    if complete {
-        if let Ok(mut g) = cache.lock() {
-            g.insert(key, (Instant::now(), prs.clone()));
-        }
-    }
-    prs
-}
-
-fn parse_branches_with_ab(out: &str, target: &str) -> Vec<Value> {
-    let origin_target = format!("origin/{target}");
-    out.lines()
-        .filter_map(|l| {
-            let p: Vec<&str> = l.splitn(8, '\t').collect();
-            let full = *p.first()?;
-            let remote = full.starts_with("refs/remotes/");
-            if remote && full.ends_with("/HEAD") {
-                return None;
-            }
-            let name = p.get(1).copied().unwrap_or("");
-            let (ahead, behind) = if name == target || name == origin_target {
-                (0u64, 0u64)
-            } else {
-                let mut it = p
-                    .get(6)
-                    .copied()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .filter_map(|x| x.parse::<u64>().ok());
-                let a = it.next().unwrap_or(0);
-                let b = it.next().unwrap_or(0);
-                (a, b)
-            };
-            Some(json!({
-                "name": p.get(1),
-                "commit": p.get(2),
-                "upstream": p.get(3).filter(|s| !s.is_empty()),
-                "current": p.get(4) == Some(&"*"),
-                "date": p.get(5).and_then(|s| s.parse::<i64>().ok()).map(|s| s * 1000),
-                "subject": p.get(7).copied().unwrap_or(""),
-                "remote": remote,
-                "ahead": ahead,
-                "behind": behind,
-            }))
-        })
-        .take(35)
-        .collect()
-}
-
-/// Local Git landscape. Network PR reads are added only by the callers that request them.
-pub fn repo_landscape(ctx: &Ctx, repo_id: &str) -> Result<Value, String> {
-    let r = repo(ctx, repo_id).ok_or_else(|| crate::ctx::not_found("Unknown repository"))?;
-    let p = repo_dir(&r)?;
-    let target = r["integration_branch"]
-        .as_str()
-        .or(r["default_branch"].as_str())
-        .unwrap_or("main");
-    let wts = discover_worktrees(ctx, repo_id).unwrap_or_default();
-    let base_ref = start_point(&p, target)
-        .map(|(_, name)| name)
-        .unwrap_or_else(|_| target.to_string());
-    let ab_format = format!(
-        "--format=%(refname)%09%(refname:short)%09%(objectname)%09%(upstream:short)%09%(HEAD)%09%(committerdate:unix)%09%(ahead-behind:{base_ref})%09%(contents:subject)"
-    );
-    let branches = if let Ok(out) = git(
-        &p,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            &ab_format,
-            "refs/heads",
-            "refs/remotes",
-        ],
-    ) {
-        parse_branches_with_ab(&out, target)
-    } else {
-        let raw_branches = git(
-            &p,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                "--format=%(refname)%09%(refname:short)%09%(objectname)%09%(upstream:short)%09%(HEAD)%09%(committerdate:unix)%09%(contents:subject)",
-                "refs/heads",
-                "refs/remotes",
-            ],
-        )
-        .map(|s| parse_branches(&s))
-        .unwrap_or_default();
-        let mut fallback = vec![];
-        for mut b in raw_branches.into_iter().take(35) {
-            if let Some(name) = b["name"].as_str() {
-                if name != target && name != format!("origin/{target}") {
-                    if let Ok(c) = git(&p, &["rev-list", "--left-right", "--count", &format!("{base_ref}...{name}")]) {
-                        let mut it = c.split_whitespace().filter_map(|x| x.parse::<u64>().ok());
-                        b["behind"] = json!(it.next().unwrap_or(0));
-                        b["ahead"] = json!(it.next().unwrap_or(0));
-                    }
-                } else {
-                    b["behind"] = json!(0);
-                    b["ahead"] = json!(0);
-                }
-            }
-            fallback.push(b);
-        }
-        fallback
-    };
-    Ok(json!({
-        "repo_id": repo_id,
-        "name": r["name"],
-        "path": p.to_string_lossy(),
-        "default_branch": target,
-        "remote_url": r["remote_url"],
-        "worktrees": wts,
-        "branches": branches,
-        "prs": empty_prs(),
-    }))
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn github_pr_reads_use_explicit_repo_and_credential_and_partition_cache() {
-        use std::os::unix::fs::PermissionsExt;
-        let ctx = Ctx::test();
-        std::fs::create_dir_all(&ctx.root).unwrap();
-        let fake = ctx.root.join("fake-gh");
-        std::fs::write(&fake, r#"#!/bin/sh
-set -eu
-[ "$PWD" = / ]
-[ "$GH_HOST" = github.com ]
-[ -z "${GH_REPO+x}${GITHUB_TOKEN+x}${GH_CONFIG_DIR+x}" ]
-[ "$1" = pr ]
-case "$GH_TOKEN" in
-  test-work-token) account=work ;;
-  test-personal-token) account=personal ;;
-  *) exit 1 ;;
-esac
-case "$2" in
-  list)
-    [ "$9" = --repo ] && [ "${10}" = github.com/test-org/test-project ] || exit 1
-    printf '[{"title":"%s-%s"}]' "$account" "$4"
-    ;;
-  view)
-    [ "$6" = --repo ] && [ "$7" = github.com/test-org/test-project ] || exit 1
-    printf '{"number":%s,"title":"%s"}' "$3" "$account"
-    ;;
-  *) exit 1 ;;
-esac
-"#).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let fake = fake.to_str();
-        let origin = "test-org/test-project";
-        let work = github_prs_as(origin, "test-work-token", fake).await;
-        assert_eq!(work["open"][0]["title"], "work-open");
-        assert_eq!(work["recently_merged"][0]["title"], "work-merged");
-        let personal = github_prs_as(origin, "test-personal-token", fake).await;
-        assert_eq!(personal["open"][0]["title"], "personal-open");
-        assert_eq!(personal["recently_merged"][0]["title"], "personal-merged");
-        assert_eq!(github_prs_as(origin, "test-work-token", fake).await, work);
-    }
-
     #[test]
     fn refresh_prunes_only_remote_branches() {
         let (ctx, id) = setup();
@@ -1553,7 +1160,7 @@ esac
         git(&path, &["config", "fetch.pruneTags", "true"]).unwrap();
         git(&remote, &["update-ref", "-d", "refs/heads/topic"]).unwrap();
         assert!(git(&path, &["rev-parse", "--verify", "refs/remotes/origin/topic"]).is_ok());
-        dispatch(&ctx, "refresh_branches", json!({"repo_id": id})).unwrap();
+        dispatch(&ctx, "branches_refresh", json!({"repo_id": id})).unwrap();
         assert!(git(&path, &["rev-parse", "--verify", "refs/remotes/origin/topic"]).is_err());
         assert!(git(&path, &["rev-parse", "--verify", "refs/heads/topic"]).is_ok());
         assert!(git(&path, &["rev-parse", "--verify", "refs/tags/keep"]).is_ok());
@@ -1567,9 +1174,9 @@ esac
         let (ctx, id) = setup();
         let path = ctx.root.join("fixture");
         let before = dispatch(&ctx, "branches", json!({"repo_id": id})).unwrap();
-        assert!(dispatch(&ctx, "refresh_branches", json!({"repo_id": id})).is_err());
+        assert!(dispatch(&ctx, "branches_refresh", json!({"repo_id": id})).is_err());
         git(&path, &["remote", "add", "origin", ctx.root.join("absent.git").to_str().unwrap()]).unwrap();
-        assert!(dispatch(&ctx, "refresh_branches", json!({"repo_id": id})).unwrap_err().contains("git fetch failed"));
+        assert!(dispatch(&ctx, "branches_refresh", json!({"repo_id": id})).unwrap_err().contains("git fetch failed"));
         assert_eq!(dispatch(&ctx, "branches", json!({"repo_id": id})).unwrap(), before);
     }
 
@@ -1674,7 +1281,7 @@ esac
         assert_eq!(repo(&ctx, &id).unwrap()["default_branch"], "main");
     }
     #[test]
-    fn moved_repo_errors_then_relocates_only_to_same_repo() {
+    fn a_moved_repo_is_reported_missing() {
         let (ctx, id) = setup();
         let rows = dispatch(&ctx, "repos_list", json!({})).unwrap();
         assert_eq!(rows[0]["dirty"], false);
@@ -1686,19 +1293,9 @@ esac
         let new = ctx.root.join("moved");
         std::fs::rename(&old, &new).unwrap();
         let e = create_worktree(&ctx, &id, None, "lion", None).unwrap_err();
-        assert!(e.contains("is missing. Remove it or pick its new location"), "{e}");
+        assert!(e.contains("is missing. Remove it and add it again from its new folder"), "{e}");
         assert!(dispatch(&ctx, "branches", json!({"repo_id":id})).unwrap_err().contains("missing"));
         assert_eq!(dispatch(&ctx, "repos_list", json!({})).unwrap()[0]["missing"], true);
-        // A different repo is refused.
-        let other = ctx.root.join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        git(&other, &["init", "-b", "main"]).unwrap();
-        git(&other, &["-c", "user.name=T", "-c", "user.email=t@e.t", "commit", "--allow-empty", "-m", "x"]).unwrap();
-        let e = dispatch(&ctx, "relocate", json!({"repo_id":id,"path":other})).unwrap_err();
-        assert!(e.contains("different repository"), "{e}");
-        let r = dispatch(&ctx, "relocate", json!({"repo_id":id,"path":new})).unwrap();
-        assert_eq!(r["path"], json!(std::fs::canonicalize(&new).unwrap()));
-        assert!(create_worktree(&ctx, &id, None, "lion", None).is_ok());
         std::fs::remove_dir_all(ctx.root.parent().unwrap()).unwrap();
     }
     #[test]
@@ -1819,14 +1416,6 @@ esac
                 .len()
                 >= 3
         );
-        assert_eq!(
-            dispatch(&ctx, "log", json!({"worktree_id":w.id,"limit":1}))
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
         remove_worktree(&ctx, &w.id, true).unwrap();
         std::fs::remove_dir_all(ctx.root.parent().unwrap()).unwrap();
     }
@@ -1917,7 +1506,7 @@ esac
         assert!(s.ends_with('🦁'));
     }
     #[test]
-    fn porcelain_v2_and_landscape_ahead_behind() {
+    fn porcelain_v2_parses_branch_and_ahead_behind() {
         let sample = "# branch.oid 0123456789abcdef\n\
                       # branch.head feat/perf\n\
                       # branch.upstream origin/feat/perf\n\
@@ -1934,17 +1523,6 @@ esac
         assert_eq!(detached.branch, "");
         assert!(detached.upstream.is_none());
 
-        let (ctx, id) = setup();
-        let w = create_worktree(&ctx, &id, None, "lion", None).unwrap();
-        std::fs::write(w.path.join("feat.txt"), "hello").unwrap();
-        git(&w.path, &["add", "."]).unwrap();
-        git(&w.path, &["commit", "-m", "feat commit"]).unwrap();
-        let land = repo_landscape(&ctx, &id).unwrap();
-        let brs = land["branches"].as_array().unwrap();
-        let feat = brs.iter().find(|b| b["name"] == w.branch).expect("worktree branch in landscape");
-        assert_eq!((feat["ahead"].as_u64(), feat["behind"].as_u64()), (Some(1), Some(0)));
-        remove_worktree(&ctx, &w.id, true).unwrap();
-        std::fs::remove_dir_all(ctx.root.parent().unwrap()).unwrap();
     }
 
     #[test]

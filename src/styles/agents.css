@@ -82,7 +82,6 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .tool-command, .tool-output-preview, .conv .conv-pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; }
 .tool-command { margin: 8px 0 4px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 144px; overflow: auto; user-select: text; }
 .tool-output-preview { margin: 4px 0; padding-left: 12px; border-left: 1px solid var(--line); color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 100px; overflow: auto; user-select: text; }
-.tool-preview-label { font-size: 10px; color: var(--text-faint); }
 .tool-raw { margin-top: 10px; color: var(--text-faint); font-size: var(--fs-xs); }
 .tool-raw summary { cursor: pointer; }
 .agent-main .conversation-view-hint { display: none; }
@@ -120,9 +119,6 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 .aside-grip:hover, .aside-grip:active { background: linear-gradient(90deg, transparent 2px, var(--accent-dim) 2px, var(--accent-dim) 4px, transparent 4px); }
 .aside-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .aside-body.hidden { display: none; }
-.aside-devurl { display: flex; align-items: center; gap: 6px; margin: 8px 10px 0; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: var(--fs-xs); cursor: pointer; text-align: left; min-width: 0; }
-.aside-devurl:hover { border-color: var(--accent-dim); }
-.aside-devurl .mono { flex: 1; min-width: 0; }
 .aside-terms { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .aside-terms .empty { margin: auto; }
 .aside-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
@@ -280,33 +276,16 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
   display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--text) 1.5%, transparent); flex-wrap: wrap;
 }
-.mission-dispatch-tag {
-  font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
-  color: var(--strict); background: color-mix(in srgb, var(--strict) 12%, transparent); border: 1px solid color-mix(in srgb, var(--strict) 30%, transparent);
-  padding: 3px 7px; border-radius: 4px; white-space: nowrap;
-}
 .mission-select { height: 30px; font-size: var(--fs-xs); max-width: 210px; }
 .mission-input { flex: 1; min-width: 240px; height: 30px; font-size: var(--fs-xs); }
 
 /* Fleet Triage & Broadcast Strip */
 .fleet-triage-strip { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; flex-wrap: wrap; }
-.fleet-triage-alerts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.triage-alert-chip {
-  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
-  border-radius: var(--radius-s); font-size: var(--fs-s); cursor: pointer;
-  background: var(--well); color: var(--text-dim); border: 0;
-  max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.triage-alert-chip b { color: var(--text); font-weight: 500; }
-.triage-alert-chip.sev-high { color: var(--danger); background: var(--danger-dim); }
-.triage-alert-chip:hover { background: var(--tint-active); }
-.fleet-broadcast-form { display: flex; align-items: center; gap: 6px; min-width: 280px; }
-.fleet-broadcast-input { height: 28px; font-size: var(--fs-xs); width: 240px; }
 .fleet-search { height: 28px; font-size: var(--fs-s); width: 220px; }
 .fleet-sub-telemetry { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* Cluster Hierarchy View */
-.clusters-stack { display: flex; flex-direction: column; gap: 16px; }
+
 .cluster-section {
   border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--text) 1%, transparent);
   overflow: hidden;
@@ -358,7 +337,6 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 }
 .fleet-mini-btn:hover { color: var(--text); border-color: var(--accent); }
 
-
 /* AffectUI-style Live KV Cache & Context Token Telemetry Bar */
 .kv-telemetry-bar {
   display: flex; flex-direction: column; gap: 5px;
@@ -407,8 +385,6 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
   padding: 6px 10px; border-bottom: 1px solid var(--line);
   background: rgba(120, 160, 255, 0.08); color: var(--text); flex-wrap: wrap;
 }
-
-
 
 /* Agents picked with ⌘-click, removed together. */
 .agent-row.picked { background: var(--accent-dim); box-shadow: inset 2px 0 0 var(--accent); }

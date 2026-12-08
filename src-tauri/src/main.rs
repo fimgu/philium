@@ -228,8 +228,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "supervisor" => supervisor::call(m, args).await,
         "library" => library::call(&ctx, m, args).await,
         "skills" => skills::call(&ctx, m, args).await,
-        "mcp" if m.starts_with("servers_") => mcp_servers::call(&ctx, m, args).await,
-        "mcp" => mcp::call(&ctx, m, args).await,
+        "mcp" => mcp_servers::call(&ctx, m, args).await,
         "setup" => setup::call(m).await,
         _ => Err(format!("unknown module {module}")),
     }

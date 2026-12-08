@@ -64,7 +64,6 @@
 .sheet .tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 3px; box-shadow: var(--shadow); }
 .sheet .tile .label { font-size: var(--fs-xs); color: var(--text-faint); }
 .sheet .tile .value { font-size: 22px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.sheet .tile .value.words { font-size: var(--fs); font-weight: 500; letter-spacing: 0; }
 
 /* The release decision: one verdict, then one row per question. */
 .sheet .verdict { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--radius-s); background: var(--surface-active); margin: 0 0 10px; }
@@ -97,9 +96,6 @@
 .sheet form:has(input[type="url"]) { align-items: flex-end; }
 .sheet p[data-fallback], .sheet p[data-generation] { max-width: none; }
 .sheet [aria-label="Checks confirmation"] { font-size: var(--fs-xs); color: var(--text-faint); margin: 2px 0 8px; }
-.sheet .why { font-size: var(--fs-xs); color: var(--text-faint); margin: 12px 0 2px; }
-
-.sheet .informs { margin-left: 8px; padding: 0 6px; border-radius: 8px; font-size: 10px; font-weight: 500; color: var(--text-faint); border: 1px solid var(--line-strong); vertical-align: 1px; }
 .sheet tr[data-informs="yes"] th { color: var(--text-dim); }
 
 .sheet fieldset { border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px 12px; margin: 8px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -108,15 +104,11 @@
 
 /* The review plan: items in tiers, each with its state. */
 .sheet .mark .doing { background: var(--accent-dim); color: var(--accent); }
-.sheet .mark .todo { background: var(--surface-active); color: var(--text-faint); }
 .sheet .tier { display: inline-block; min-width: 26px; margin-right: 8px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; text-align: center; color: var(--text-dim); background: var(--surface-active); vertical-align: 1px; }
 .sheet table.plan th { white-space: normal; width: 34%; }
 .sheet table.plan td { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sheet form button[type="button"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .sheet form button:not([type]):not(.btn) { background: var(--surface-hover); border-color: var(--line-strong); color: var(--text); font-weight: 400; }
-
-.sheet .report { background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 6px 14px; user-select: text; }
-.sheet .report p, .sheet .report li, .sheet .report td { max-width: none; }
 
 .sheet button.primary:not(.btn) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 /* Inline actions inside a sentence read as links, not boxed buttons. */
@@ -133,16 +125,6 @@
 .sheet .origin.pre_existing { color: var(--text-faint); }
 
 /* A finding's severity: P0 and P1 block the release. */
-.sheet .tier.sev0, .sheet .tier.sev1 { background: var(--danger-dim); color: var(--danger); }
-.sheet .tier.sev2 { background: var(--strict-dim); color: var(--strict); }
 
 /* How well the checks catch real bugs: one line, the catch rate over time. */
-.sheet .gq-chart { position: relative; margin: 6px 0 10px; }
-.sheet .gq-chart svg { width: 100%; height: auto; display: block; overflow: visible; }
-.sheet .gq-grid { stroke: var(--line); stroke-width: 1; }
-.sheet .gq-hair { stroke: var(--line-strong); stroke-width: 1; }
-.sheet .gq-axis { fill: var(--text-dim); font-size: 11px; }
-.sheet .gq-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.sheet .gq-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
-.sheet .gq-chart rect:focus { outline: none; }
-.sheet .gq-tip { position: absolute; top: -6px; transform: translate(-50%, -100%); background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: var(--radius-s); padding: 6px 9px; font-size: var(--fs-xs); color: var(--text); white-space: nowrap; pointer-events: none; box-shadow: var(--shadow); }
+

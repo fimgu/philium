@@ -90,14 +90,6 @@ pub fn insert(db: &Db, id: &str, name: &str, path: &str, default_branch: &str, r
     get(db, id)?.ok_or_else(|| "Repository registration failed".into())
 }
 
-/// Point a moved checkout at its new folder. A missing `remote_url` keeps the old one.
-pub fn set_location(db: &Db, id: &str, path: &str, remote_url: Option<&str>, root_commits: &str) -> Result<(), String> {
-    db.exec(
-        "UPDATE repos SET path=?2, remote_url=COALESCE(?3, remote_url), root_commits=?4 WHERE id=?1",
-        params![id, path, remote_url, root_commits],
-    )
-    .map(drop)
-}
 
 pub fn set_root_commits(db: &Db, id: &str, root_commits: &str) -> Result<(), String> {
     db.exec("UPDATE repos SET root_commits=?2 WHERE id=?1", params![id, root_commits]).map(drop)
@@ -131,13 +123,9 @@ mod tests {
 
         set_default_branch(&db, "r1", "trunk").unwrap();
         set_integration_branch(&db, "r1", Some("next")).unwrap();
-        set_location(&db, "r1", "/moved/shop", None, "abc,def").unwrap();
         let r = get(&db, "r1").unwrap().unwrap();
         assert_eq!(r.default_branch, "trunk");
         assert_eq!(r.integration_branch.as_deref(), Some("next"));
-        assert_eq!(r.path, "/moved/shop");
-        assert_eq!(r.remote(), "git@github.com:o/shop.git", "no new remote keeps the old one");
-        assert_eq!(r.root_commits.as_deref(), Some("abc,def"));
         assert_eq!(r.json()["integration_branch"], "next");
 
         set_integration_branch(&db, "r1", None).unwrap();

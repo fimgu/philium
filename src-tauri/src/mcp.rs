@@ -606,16 +606,6 @@ async fn shell_run(ctx: &Arc<Ctx>, agent: &str, me: &str, a: &Value) -> Result<V
     Ok(json!({ "terminal": id, "running": crate::terminals::alive(ctx, &id), "output": trim_output(&out, 4000) }))
 }
 
-pub async fn call(_ctx: &Arc<Ctx>, method: &str, _args: Value) -> Result<Value, String> {
-    match method {
-        "status" => Ok(json!({
-            "url": _ctx.mcp_url.get(),
-            "agents_connected": tokens().lk().len(),
-        })),
-        _ => Err(format!("unknown mcp.{method}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -204,7 +204,7 @@ these it needs:
 
 ### I4. Secrets in plaintext JSON
 - **Problem**: `src-tauri/src/secrets.rs` stores keys in a JSON file. The
-  `keyring` crate is already in `Cargo.toml` (line 20) but deliberately unused.
+  `keyring` crate was dropped as unused; adding Keychain storage means adding it back.
   Any process running as the user can read the keys.
 - **Grounding must find**: why keyring was rejected (prompt fatigue, sandbox
   access, headless use?) so the fix addresses that reason.

@@ -269,8 +269,3 @@ export function clearSentDraft(targetOrKey, text, images) {
   else target.setImages((current) => current.filter((image) => !images.includes(image)));
   target.flush?.();
 }
-
-export function appendAgentDraft(agentId, text) {
-  if (!agentId || !text) return;
-  draftFor(`agent:${agentId}`).setText((old) => (old ? `${old}\n\n${text}` : text));
-}

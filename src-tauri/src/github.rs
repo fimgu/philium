@@ -1,15 +1,14 @@
 //! GitHub access through the person's own GitHub CLI sign-ins.
 //!
-//! Philium keeps no GitHub token of its own unless the person saves a read-only one. It asks
-//! the CLI for the account chosen for each repository when it needs one.
+//! Philium keeps no GitHub token of its own. It asks the CLI for the account chosen for each
+//! repository when it needs one.
 //!
 //! rpc `github.*` (all take `repo_id`): `connection`, `accounts`, `connect {login}`,
-//! `disconnect`, `token_set {token}`, `token_clear`. Event: `github:connection {origin}`.
+//! `disconnect`. Event: `github:connection {origin}`.
 use crate::ctx::{arg_str, Ctx};
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, time::Duration};
 
-const ORIGIN_TOKEN: &str = "origin:github";
 fn slug(s: &str) -> Result<String, String> {
     let parts: Vec<_> = s.split('/').collect();
     if parts.len() != 2
@@ -59,12 +58,12 @@ async fn gh(args: &[&str]) -> Option<(bool, String, String)> {
     let out = tokio::time::timeout(Duration::from_secs(8), github_command(gh_exe()?, args).output()).await.ok()?.ok()?;
     Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
-/// A named account takes precedence over the optional legacy read-only token.
-/// Failure to load the named account must not become an anonymous or ambient read.
+/// The account chosen for this origin, or None. Failure to load the chosen account must not
+/// become an anonymous or ambient read.
 pub(crate) async fn github_read_token(origin: &str) -> Result<Option<String>, String> {
     match selected_login(origin) {
         Some(login) => account_token(&login).await.map(Some),
-        None => Ok(crate::secrets::get(ORIGIN_TOKEN)),
+        None => Ok(None),
     }
 }
 
@@ -231,25 +230,6 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String, Stri
 }
 
 pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
-    // The saved read-only token is not tied to a repository.
-    match method {
-        "token_set" => {
-            let token = arg_str(&a, "token")?;
-            let token = token.trim();
-            if token.is_empty() || token.len() > 255 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err("Enter one GitHub token without spaces".into());
-            }
-            crate::secrets::set(ORIGIN_TOKEN, token)?;
-            ctx.log_event("origin_token_saved", None, &json!({"origin":"github.com"}));
-            return Ok(json!({"token_saved":true}));
-        }
-        "token_clear" => {
-            crate::secrets::delete(ORIGIN_TOKEN);
-            ctx.log_event("origin_token_removed", None, &json!({"origin":"github.com"}));
-            return Ok(json!({"token_saved":false}));
-        }
-        _ => {}
-    }
     let repo = arg_str(&a, "repo_id")?;
     let remote = crate::repos::get(&ctx.db, &repo)?;
     let o = origin(remote.as_ref().map(|r| r.remote()).unwrap_or(""))?;
@@ -279,7 +259,7 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
     ctx.emit("github:connection", json!({"origin": o}));
     Ok(json!({"login":null}))
  }
- "connection" => Ok(json!({"login":selected_login(&o),"origin":o,"token_saved":crate::secrets::get(ORIGIN_TOKEN).is_some()})),
+ "connection" => Ok(json!({"login":selected_login(&o),"origin":o})),
         _ => Err("Unknown github action".into()),
     }
 }

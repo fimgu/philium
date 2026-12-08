@@ -2397,8 +2397,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 .await.map_err(|e| format!("fork task failed: {e}"))?
                 .map(|t| json!({"transcript": t}))
         }
-        "messages" => hal_get(&id()?, "/messages").await,
-        "permissions" => hal_get(&id()?, "/permissions").await,
         "pending_permissions" => {
             use futures_util::StreamExt;
             let ids: Vec<_> = runtimes().lk().keys().cloned().collect();

@@ -120,7 +120,7 @@ body {
   overflow: hidden;
   user-select: none;
 }
-input, textarea, [contenteditable], pre, code, .selectable, .table td, .table th, .shield, .ws-kv, .ws-path, .checkout-row, .card p { user-select: text; }
+input, textarea, [contenteditable], pre, code, .table td, .table th, .shield, .ws-kv, .ws-path, .checkout-row, .card p { user-select: text; }
 button, input, textarea, select { font: inherit; color: inherit; }
 ::selection { background: var(--accent-glow); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }

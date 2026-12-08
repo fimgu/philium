@@ -1,5 +1,5 @@
 //! Ledger and reaper RPC: ledger {agent_id?,state?}, proposals, approve {ids}, dismiss {ids},
-//! sweep_now, orphans. Events: reaper:proposals, reaper:changed. All destruction is audited.
+//! orphans. Events: reaper:proposals, reaper:changed. All destruction is audited.
 //! register/release are synchronous for resource creators. Register intent BEFORE creation.
 //! Process metadata must carry pid (and optionally pgid); process identity is captured at registration.
 use crate::{
@@ -819,7 +819,7 @@ fn dispatch(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> 
                 match remove(ctx,&r,true){Ok(v)=>{ctx.db.exec("UPDATE teardown_proposals SET state='approved' WHERE id=?1",[id])?;results.push(v)},Err(e)=>results.push(json!({"id":id,"error":e}))}
             }ctx.emit("reaper:proposals",json!({"changed":true}));Ok(json!(results))
         }
-        "sweep_now"=>{ let scan=reconcile(ctx)?; let mut result=sweep(ctx)?; result["reconciliation"]=scan; Ok(result) },"orphans"=>orphans(ctx),
+        "orphans"=>orphans(ctx),
         // The person checked a leaked resource by hand (it is gone, or they will deal with it):
         // stop tracking it. Only leaked records qualify; nothing is signalled or deleted.
         "forget"=>{

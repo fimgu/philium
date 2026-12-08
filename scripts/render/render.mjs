@@ -318,7 +318,7 @@ const stub = (fx, setName, serveOnly = false) => {
             if (!a.args.login) throw new Error("Expected an explicit login");
             selections[origin] = a.args.login;
           }
-          return { origin, login: selections[origin] ?? null, token_saved: false };
+          return { origin, login: selections[origin] ?? null };
         }
         if (a.method === "agents.get_effort") return window.__test.efforts?.[a.args.id] ?? "default";
         // Plan mode latch (agents.rs set_plan/bump_plan_revision): sends while locked bump the revision.

@@ -50,7 +50,7 @@ test('only the desktop webview starts the workspace UI and its IPC calls', async
   }
 });
 
-test('fixture mode renders Stats and exposes approvals even when saved history fails', async () => {
+test('fixture mode renders Home and exposes approvals even when saved history fails', async () => {
   const server = await startTestVite({ root, mode: 'fixture' });
   let browser;
   try {
@@ -85,9 +85,9 @@ test('fixture mode renders Stats and exposes approvals even when saved history f
         },
       };
     });
-    await page.goto(url + '?screen=stats');
+    await page.goto(url + '?screen=home');
     await page.waitForSelector('.fixture-notice');
-    await page.waitForFunction(() => document.body.innerText.includes('Available now'));
+    await page.waitForSelector('.running-panel');
     assert.equal(await page.$('.desktop-notice'), null);
     assert.equal(await page.evaluate(() => !!window.__TAURI_INTERNALS__), false);
     await page.goto(url + '?screen=agents');

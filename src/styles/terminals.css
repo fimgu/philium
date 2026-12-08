@@ -120,36 +120,6 @@
 .terminal-host .xterm {
   height: 100%;
 }
-.lane-section {
-  margin-top: 28px;
-}
-.lane-section h2 {
-  font-size: 16px;
-  margin-bottom: 12px;
-}
-.lane-section p {
-  color: var(--text-dim);
-  margin-bottom: 14px;
-}
-.lane-table-wrap {
-  overflow: auto;
-}
-.lane-table {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 12px;
-  text-align: left;
-  white-space: nowrap;
-}
-.lane-table td,
-.lane-table th {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.lane-table th {
-  color: var(--text-dim);
-  font-weight: 500;
-}
 .activity-screen {
   width: 100%;
   min-width: 0;

@@ -3,7 +3,7 @@
 //! `skills.rs` scans SKILL.md files on disk and mirrors them into the `skills` table here, so agents
 //! can call `skill_list` / `skill_get`.
 //!
-//! rpc (`library.*`): skills {}, rules_get {}, rules_set {rules}
+//! rpc (`library.*`): rules_get {}, rules_set {rules}
 use crate::ctx::Ctx;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -57,7 +57,6 @@ pub fn skill_get(ctx: &Ctx, name: &str) -> Result<Value, String> {
 
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {
     match method {
-        "skills" => skill_list(ctx),
         "rules_get" => Ok(json!({ "rules": rules(ctx), "is_default": ctx.db.kv_get("setting.agent_rules").is_none() })),
         "rules_set" => {
             set_rules(ctx, &crate::ctx::arg_str(&args, "rules")?)?;

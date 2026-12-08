@@ -13,13 +13,9 @@
 .ws-actions .input { width: 210px; }
 .ws-mono { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-tree-list { min-height: 104px; }
-.ws-tree, .ws-proposal, .ws-ledger { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-raised); min-width: 0; overflow: hidden; }
-.ws-tree { height: 180px; display: flex; flex-direction: column; gap: 10px; }
-.ws-tree p, .ws-proposal p { margin: 0; color: var(--text-dim); }
-.ws-tree .ws-actions { margin-top: auto; }
+.ws-ledger { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-raised); min-width: 0; overflow: hidden; }
 .ws-branch-list { height: 280px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg-raised); }
-.ws-branch { padding: 6px 10px; border-bottom: 1px solid var(--line); }
-.ws-branch span, .ws-muted, .ws-ledger small { color: var(--text-dim); }
+.ws-muted, .ws-ledger small { color: var(--text-dim); }
 .ws-alert { color: var(--strict); background: var(--strict-dim); border: 1px solid var(--strict); border-radius: var(--radius-s); padding: 12px; margin-bottom: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-diff { background: var(--bg-sunken); border: 1px solid var(--line); padding: 14px; max-height: 55vh; overflow: auto; font: 12px/1.6 var(--mono); white-space: pre; tab-size: 4; }
 .ws-settings-shell { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 24px; align-items: start; max-width: 1180px; }
@@ -28,13 +24,11 @@
 @media (max-width: 860px) { .ws-settings-shell { grid-template-columns: minmax(0, 1fr); gap: 14px; } .ws-settings-nav { position: static; flex-direction: row; flex-wrap: wrap; } .ws-settings-nav .nav-item { width: auto; } }
 .ws-section { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); padding: 22px; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .ws-section .field { margin: 0; }
-.ws-proposal-list { height: 310px; }
-.ws-proposal { height: 142px; display: flex; flex-direction: column; gap: 8px; }
 .ws-ledger-list { height: 270px; }
 .ws-ledger { display: flex; flex-direction: column; gap: 6px; height: calc(100% - 6px); }
 .ws-section code { overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .ws-layout { grid-template-columns: 220px minmax(0, 1fr); gap: 16px; } .ws-detail > .ws-row { flex-wrap: wrap; } }
-@media (max-width: 800px) { .ws-layout { grid-template-columns: minmax(0, 1fr); } .ws-repos { height: 230px; } .ws-row { flex-wrap: wrap; } .ws-tree { font-size: 12px; gap: 6px; } }
+@media (max-width: 800px) { .ws-layout { grid-template-columns: minmax(0, 1fr); } .ws-repos { height: 230px; } .ws-row { flex-wrap: wrap; } }
 .ws-grants { display: flex; flex-direction: column; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); }
 .ws-grants h3 { margin: 0 0 4px; }
 .ws-grants .ws-muted { margin: 0; max-width: 60ch; }
@@ -84,28 +78,12 @@
 .cleanup-main code.ws-path { font-size: var(--fs-xs); color: var(--text-dim); background: none; border: 0; padding: 0; }
 .cleanup-main small { font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cleanup-row .ws-actions { flex: none; }
-.cleanup-details summary { cursor: pointer; padding: 6px 0; font-size: var(--fs-s); }
-.cleanup-details .cleanup-list { margin-top: 6px; }
-.cleanup-logs { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; }
-.cleanup-logs h3 { font-size: var(--fs); }
 .ws-row .ws-actions .input { width: 180px; }
 
 /* Task sandboxes */
 .managed { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .managed h2 { font-size: var(--fs-m); }
-.managed-form { border: 1px solid var(--line); border-radius: var(--radius-s); padding: 14px; margin: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.managed-form legend { padding: 0 6px; font-size: var(--fs-s); color: var(--text-dim); }
-.managed-form .select, .managed-form .input, .managed-form .textarea { width: 100%; max-width: 420px; }
-.managed-form .textarea { max-width: none; min-height: 72px; }
-.managed-plan { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.managed-plan p { margin: 0; font-size: var(--fs-s); color: var(--text-dim); }
 .managed .cleanup-list { border: 1px solid var(--line); border-radius: var(--radius-s); }
-.managed-job { padding: 4px 12px; }
-.managed-job + .managed-job { border-top: 1px solid var(--line); }
-.managed-job summary { list-style-position: inside; }
-.managed-job .cleanup-main { gap: 8px; padding: 4px 0 10px; }
-.managed-job small { white-space: normal; }
-.managed-confirm { flex-wrap: wrap; }
 .managed .ws-diff { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 
 /* Settings key/value rows */
