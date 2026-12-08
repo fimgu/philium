@@ -679,6 +679,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agents_save_and_recall_repo_memory_over_mcp() {
+        let ctx = Ctx::test();
+        ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('mr','mem','/nonexistent/mem-a',0),('mo','other','/nonexistent/mem-b',0)", []).unwrap();
+        ctx.db.exec(
+            "INSERT INTO agents(id,name,repo_id,model_ref,strict,created_at,last_active_at) VALUES
+             ('w','wren','mr','p/m',0,0,0),('n','newt','mr','p/m',0,0,0),('s','stoat','mr','p/m',1,0,0),('o','orca','mo','p/m',0,0,0)",
+            [],
+        ).unwrap();
+        let tool = |agent: &'static str, name: &'static str, args: Value| {
+            let ctx = ctx.clone();
+            async move {
+                let r = dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap();
+                (r["result"]["isError"] == true, r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string())
+            }
+        };
+        let listed = dispatch(&ctx, "w", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await.unwrap().to_string();
+        assert!(listed.contains("memory_search") && listed.contains("memory_save") && listed.contains("memory_get"));
+        let (err, out) = tool("w", "memory_save", json!({"kind":"gotcha","title":"The e2e suite needs PORT unset or Playwright reuses a stale server","files":["e2e/playwright.config.ts"],"keys":"flaky 404 dev server"})).await;
+        assert!(!err, "save failed: {out}");
+        // Another agent in the same repo finds it by words and by the file it touches.
+        let (_, by_words) = tool("n", "memory_search", json!({"query":"why is the e2e suite flaky with 404s"})).await;
+        assert!(by_words.contains("PORT unset") && by_words.contains("wren"), "{by_words}");
+        let (_, by_file) = tool("n", "memory_search", json!({"query":"","files":["e2e/playwright.config.ts"]})).await;
+        assert!(by_file.contains("PORT unset"), "{by_file}");
+        let (_, nothing) = tool("n", "memory_search", json!({"query":"how do we price enterprise plans"})).await;
+        assert!(!nothing.contains("PORT unset") && nothing.contains("Do not answer from memory"), "{nothing}");
+        // Strict agents read but cannot write; another repo's agent never sees it.
+        assert!(tool("s", "memory_save", json!({"kind":"fact","title":"strict write"})).await.0);
+        assert!(tool("s", "memory_search", json!({"query":"e2e PORT"})).await.1.contains("PORT unset"));
+        assert!(!tool("o", "memory_search", json!({"query":"e2e suite PORT unset Playwright"})).await.1.contains("PORT unset"));
+        // And the next agent sees it at start.
+        let index = crate::memory::index(&ctx.db, "mr", None, "fix the flaky e2e tests", crate::memory::INDEX_BUDGET).unwrap().unwrap();
+        assert!(index.contains("PORT unset") && index.contains("wren"), "{index}");
+    }
+
+    #[tokio::test]
     async fn skills_and_tools_respect_strict() {
         let ctx = Ctx::test();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','same','/one/same',0),('rb','same','/two/same',0)", []).unwrap();
