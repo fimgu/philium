@@ -298,7 +298,6 @@ fn shared_instructions(strict: bool) -> String {
          - Code: search with `rg` and `git grep` through `shell_run`, then read a bounded range rather than a whole file. Use `git diff` to see what you changed.\n\
          - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
-         - Native desktop tests: `native_status`, then `native_lease` (acquire, ready), `native_checkout`, `native_exec`, `native_gui`, `native_fixture`, `native_case` run a real macOS or Windows test machine that a person registered. Only those count as native acceptance. If `native_status` lists missing setup, record the case as blocked with exactly what is missing.\n\
          - Memory: `memory_slate`, `memory_search`, `memory_save`, `working_note_get`, `working_note_set` manage repository facts and handoff notes (Standard mode only).\n\
          - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, code index, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `code_*`, `memory_*`, `working_note_get`, `board_list`, `agent_status`.\n\
          - Tasks and people: `board_*` for tasks (claim before working, keep the lease alive), `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
@@ -1100,7 +1099,6 @@ fn on_hal_exit(ctx: &Arc<Ctx>, id: &str, hal: &Arc<Hal>, reason: &str) {
     }
     crate::mcp::revoke(id);
     crate::access::cleanup_agent(ctx, id);
-    crate::native::on_agent_end(ctx, id);
     crate::library::clear_agent_reminder_state(id);
     crate::library::schedule_session_observe(ctx, id);
     crate::terminals::kill_agent(ctx, id);
@@ -1755,7 +1753,6 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
     }
     crate::mcp::revoke(id);
     crate::access::cleanup_agent(ctx, id);
-    crate::native::on_agent_end(ctx, id);
     crate::library::clear_agent_reminder_state(id);
     crate::library::schedule_session_observe(ctx, id);
     crate::terminals::kill_agent(ctx, id);

@@ -209,9 +209,6 @@ fn is_blocker(i: &Value) -> bool {
                 && matches!(i["origin"].as_str(), Some("introduced") | Some("unverified"))
         }
         Some("note") => flag(&i["required"]) && i["status"].as_str() == Some("fail"),
-        // A native desktop case that failed on a real runner, and a second agent repeated on
-        // a fresh lease, blocks: it is the product failing for a user.
-        Some("native") => i["status"].as_str() == Some("fail"),
         Some("comment") | Some("review") | Some("thread") => flag(&i["human"]) && i["status"].as_str() == Some("not_addressed"),
         _ => false,
     }
@@ -573,33 +570,6 @@ async fn pr_size(ctx: &Arc<Ctx>, r: &Value, repo: &str, base: &str, head: &str) 
     }
 }
 
-pub(crate) fn review_for_agent_pub(ctx: &Ctx, agent_row: &Value) -> Result<Value, String> {
-    review_for_agent(ctx, agent_row)
-}
-
-/// Create or update the `native` checklist item for one case (see `native_fixture::record_case`).
-/// A failure needs a second agent to repeat it on a fresh lease before it blocks; a quick
-/// review has no second agent, so it goes to the person.
-pub(crate) fn upsert_native_item(ctx: &Ctx, review: &Value, key: &str, title: &str, detail: &str, status: &str, evidence: &str, agent: &str) -> Result<String, String> {
-    let rid = review["id"].as_str().unwrap_or("");
-    insert_item(ctx, rid, &json!({"key": key, "kind": "native", "title": title, "detail": detail, "human": false, "required": true}))?;
-    let item = ctx.db.query("SELECT id FROM pr_items WHERE review=?1 AND key=?2", params![rid, key])?.pop().ok_or("native item vanished")?;
-    let id = item["id"].as_str().unwrap_or("").to_string();
-    let quick = review["level"].as_str() == Some("quick");
-    let (status, evidence, verify) = match status {
-        "fail" if quick => ("blocked", format!("Quick review, needs a person to verify this native failure: {evidence}"), "none"),
-        "fail" => ("fail", evidence.to_string(), "needed"),
-        s => (s, evidence.to_string(), "none"),
-    };
-    let (severity, origin) = if status == "fail" { (Some(1i64), Some("unverified")) } else { (None, None) };
-    ctx.db.exec(
-        "UPDATE pr_items SET status=?1, evidence=?2, detail=?3, severity=?4, origin=?5, agent=?6, verify=?7, verifier=NULL, verify_evidence=NULL, basis=?8, updated=?9 WHERE id=?10",
-        params![status, evidence, detail, severity, origin, agent, verify, if status == "pass" || status == "fail" { Some("runtime") } else { None }, now(), id],
-    )?;
-    ctx.emit("pr_review:changed", json!({ "repo_id": review["repo"], "pr": review["pr"] }));
-    Ok(id)
-}
-
 /// Needed before `pr_review_submit` posts: the review belongs to the calling agent's lead tree
 /// and is the latest running review for its PR.
 fn review_for_agent(ctx: &Ctx, agent_row: &Value) -> Result<Value, String> {
@@ -670,9 +640,6 @@ pub fn pr_item_result(ctx: &Arc<Ctx>, agent_row: &Value, id: &str, status: &str,
     // Statuses follow the item kind, not who wrote it: a bot comment is still answered as
     // addressed/not_addressed, and a claim, CI check or note is pass/fail.
     let kind = item["kind"].as_str().unwrap_or("");
-    if kind == "native" && status.trim().eq_ignore_ascii_case("pass") {
-        return Err("A native item only passes through native_case on a proven-ready lease at the reviewed head.".into());
-    }
     let comment = is_comment_kind(kind);
     let allowed: &[&str] = if comment { &RESULTS_COMMENT } else { &RESULTS_CHECK };
     let status = status.trim().to_ascii_lowercase();

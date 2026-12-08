@@ -307,13 +307,6 @@ export const FULL = {
   },
   "reaper.proposals": POPULATED["reaper.proposals"],
   "reaper.ledger": POPULATED["reaper.ledger"],
-  "native.status": {
-    ready: false,
-    missing: ["Register a Windows runner: start `node runner.mjs serve` on it, then add it in Settings → Native testing (docs/NATIVE-E2E.md steps 1-2)", "Approve the test workspace in Settings → Native testing"],
-    runners: [{ name: "mac-1", os: "darwin", arch: "arm64", live: { reachable: true, busy: true, gui: { session: true } }, lease: { id: "l1", agent: "lion", ready: 1 } }],
-    workspaces: [{ id: "w1", name: "adaptive-test", url: "https://test.example.com", approved: 0 }],
-    leases: [], fixtures: [],
-  },
   "activity.list": rows,
   "activity.quotas": SHOWCASE["activity.quotas"],
   "stats.summary": {

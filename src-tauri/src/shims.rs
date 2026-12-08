@@ -188,7 +188,7 @@ exec /usr/bin/lockf -s -k "$dir/compile-$(( start + 1 ))" "$@"
 /// one Go compile of a large package can take over 3 GB, so one per core swaps a 16 GB laptop.
 pub fn compile_slots() -> usize {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    compile_slots_for(cores, crate::native_vm::host_mem_mb())
+    compile_slots_for(cores, host_mem_mb())
 }
 
 /// Memory budgeted per heavy compiler process. All compiles together may use half of RAM.
@@ -261,6 +261,17 @@ pub fn ensure_shims(ctx: &Ctx) -> Result<PathBuf, String> {
         }
     }
     Ok(dir.join("open"))
+}
+
+/// Physical memory in MiB, used to size compile slots.
+pub(crate) fn host_mem_mb() -> u64 {
+    std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .map(|b| b / (1024 * 1024))
+        .unwrap_or(8192)
 }
 
 #[cfg(test)]
@@ -458,3 +469,4 @@ mod tests {
         assert!(String::from_utf8_lossy(&app_out.stderr).contains("headlessly"));
     }
 }
+
