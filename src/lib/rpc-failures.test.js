@@ -7,7 +7,7 @@ const fail = (kind) => Promise.reject({ kind, message: "x" });
 test("not-found and non-core failures never reach the banner", async () => {
   clearFailures();
   for (let i = 0; i < 3; i++) await track("agents.list", fail("not_found")).catch(() => {});
-  for (let i = 0; i < 3; i++) await track("board.get", fail("failed")).catch(() => {});
+  for (let i = 0; i < 3; i++) await track("playbooks.get", fail("failed")).catch(() => {});
   assert.deepEqual(failures(), {});
 });
 

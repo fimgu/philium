@@ -50,7 +50,6 @@ function GlobalHome() {
   const agents = store.agents;
   const providers = store.providers;
   const repos = store.repos;
-  const [tasks, tk] = createResource(() => rpc("board.list", { visible_only: true }).catch(() => []));
   const [proposals, pr] = createResource(() => rpc("reaper.proposals").catch(() => []));
   const [leaked, lk] = createResource(() => rpc("reaper.ledger", { state: "leaked" }).catch(() => []));
   const [stats, st] = createResource(() => rpc("stats.summary", { range: "24h" }).catch(() => null));
@@ -81,7 +80,6 @@ function GlobalHome() {
   const setHideSetup = (v) => { setHideSetupRaw(v); localStorage.setItem("philium.hideSetup", v ? "1" : "0"); };
 
   useVisibleEvent("agents:changed", () => ev.refetch(), { debounceMs: 300 });
-  useVisibleEvent("board:changed", () => tk.refetch(), { debounceMs: 200 });
   useVisibleEvent("event", () => { ev.refetch(); st.refetch(); }, { debounceMs: 300 });
   useVisibleEvent("reaper:proposals", () => pr.refetch(), { debounceMs: 200 });
   useVisibleEvent("reaper:changed", () => { pr.refetch(); lk.refetch(); }, { debounceMs: 200 });
@@ -90,11 +88,7 @@ function GlobalHome() {
   const live = createMemo(() => (agents() ?? []).filter((a) => a.live));
   const waiting = createMemo(() => (agents() ?? []).filter((a) => a.state === "waiting"));
   const failed = createMemo(() => (agents() ?? []).filter((a) => a.state === "failed"));
-  const byStatus = createMemo(() => {
-    const m = {};
-    for (const x of tasks() ?? []) m[x.status] = (m[x.status] ?? 0) + 1;
-    return m;
-  });
+
   const guardHits = createMemo(() => (events() ?? []).filter((e) => /guard|blocked|denied/.test(e.kind)));
   const totals = () => stats()?.totals ?? {};
   const diskTotal = () => Object.values(disk() ?? {}).reduce((s, v) => s + (v.bytes ?? 0), 0);
@@ -275,25 +269,6 @@ function GlobalHome() {
       </div>
 
       <div class="home-grid">
-        <Section title="Board" action={<Button size="sm" variant="ghost" onClick={() => go("board")}>Open board</Button>}>
-          <Card>
-            <div class="home-board">
-              <For each={[["open", "Open"], ["claimed", "In progress"], ["in_review", "In review"], ["done", "Done"]]}>
-                {([k, l]) => <div><div class="xs faint">{l}</div><div class="home-num">{byStatus()[k] ?? 0}</div></div>}
-              </For>
-            </div>
-            <For each={(tasks() ?? []).filter((x) => x.blocked || ["claimed", "in_review"].includes(x.status)).slice(0, 5)}>
-              {(x) => (
-                <div class="row small" style={{ padding: "6px 0", "border-top": "1px solid var(--line)", cursor: "pointer" }} onClick={() => go("board", { id: x.id })}>
-                  <Badge tone={x.blocked ? "danger" : x.status === "in_review" ? "accent" : ""}>{x.blocked ? "blocked" : x.status.replace("_", " ")}</Badge>
-                  <span class="grow ellipsis">{x.title}</span>
-                  <Show when={x.owner}><AgentChip name={x.owner} /></Show>
-                </div>
-              )}
-            </For>
-          </Card>
-        </Section>
-
         <Section title="Recent activity" action={<Button size="sm" variant="ghost" onClick={() => go("activity")}>Model requests</Button>}>
           <Card style={{ padding: 0 }}>
             <Show when={(events() ?? []).length} fallback={<div class="small faint" style={{ padding: "14px" }}>Nothing yet.</div>}>

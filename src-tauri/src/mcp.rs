@@ -3,7 +3,6 @@
 //! every call is attributed to exactly one agent (SPEC 8).
 //!
 //! Tools (model-visible as `mcp_philium_<name>`):
-//!   board_list, board_get, board_create, board_claim, board_update, board_submit,
 //!   mail_send, mail_read, agent_spawn, agent_status, agent_stop,
 //!   shell_run, shell_read, shell_write, shell_kill,
 //!   browser_open, browser_snapshot, playbook_get, resource_register
@@ -151,23 +150,11 @@ pub fn tool_list() -> Vec<Value> {
     let i = json!({ "type": "integer" });
     let b = json!({ "type": "boolean" });
     vec![
-        t("board_list", "List tasks in your registered workspace, or in a granted external repo (`repo`, requires `context` scope). Filter by status, owner name or q (text).",
-          json!({ "status": s, "owner": s, "q": s, "repo": s }), &[]),
-        t("board_get", "Read one workspace task's description, owner, status and playbook step.", json!({ "id": s }), &["id"]),
-        t("board_create", "Add a task to the master board.",
-          json!({ "title": s, "detail": s, "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
-                  "depends_on": { "type": "array", "items": s }, "playbook": s }), &["title"]),
-        t("board_claim", "Claim a task with an exclusive lease, or renew your lease (heartbeat). Only open tasks whose dependencies are done can be claimed.",
-          json!({ "id": s, "lease_secs": i }), &["id"]),
-        t("board_update", "Update a task you own: note progress, change status, set the current playbook step or PR URL.",
-          json!({ "id": s, "status": s, "note": s, "step": s, "pr_url": s, "detail": s }), &["id"]),
-        t("board_submit", "Submit a claimed task for review with a summary, the PR URL and `verified`: what you actually ran or checked and the result. Without a PR URL or `verified` the task is flagged as needing attention. Playbook checks run.",
-          json!({ "id": s, "summary": s, "pr_url": s, "verified": s }), &["id", "summary"]),
         t("mail_send", "Message a named agent in your workspace (same model and trust level, or your own Standard helper family: lead, helpers and their siblings), a Standard agent in another repo you hold a `communicate` grant for, or \"you\" for the human. No broadcasts.",
           json!({ "to": s, "body": s }), &["to", "body"]),
         t("mail_read", "Read your inbox (marks messages read). To wait for helpers, pass `wait_s` (max 300): it returns as soon as unread mail arrives or the time passes. Use it instead of sleeping with other tools.", json!({ "unread_only": b, "wait_s": i }), &[]),
         t("agent_spawn", "Start a helper agent. It gets its own worktree of the same repo and its own session.",
-          json!({ "name": s, "brief": s, "model": s, "role": s, "task_id": s,
+          json!({ "name": s, "brief": s, "model": s, "role": s,
                   "job": { "type": "string", "enum": ["explore", "code", "verify"], "description": "explore: search, read, run tests. code: write code (default). verify: confirm another agent's finding (default for reviewer/verifier roles). Philium may pick the helper's model from it." } }), &["brief"]),
         t("helper_models", "Models you may give a helper in agent_spawn, with each provider's current usage and whether it is busy, plus who picks in this workspace (you, the workspace rules, or nobody). Disabled and untrusted providers never appear.", json!({}), &[]),
         t("plan_update", "Publish your plan so the person (and your lead) can see where you are. Send the whole plan each time: `intent` is one line with the end goal; `phases` are ordered, each with `name` and `items` of `{text, status}` where status is pending, active, done or blocked. Returns the summary shown on your card.",
@@ -267,66 +254,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
     let row = agent_row(ctx, agent)?;
     let me = row["name"].as_str().unwrap_or("agent").to_string();
     let repo = || row["repo_id"].as_str().filter(|id| crate::workspace::repo(ctx,id).is_some()).ok_or("Registered workspace required");
-    let task_here = |id: &str| -> Result<(),String> {
-        if ctx.db.query("SELECT id FROM tasks WHERE repo_id=?1 AND id=?2", [repo()?,id])?.is_empty() {return Err("Task unavailable in this workspace".into());}
-        Ok(())
-    };
-    if matches!(name,"board_get"|"board_claim"|"board_update"|"board_submit") { task_here(arg(&a,"id")?)?; }
     match name {
-        "board_list" => {
-            if let Some(ext) = a["repo"].as_str().or_else(|| a["grant_id"].as_str()).filter(|s| !s.trim().is_empty()) {
-                let g = crate::access::resolve_grant(ctx, agent, ext, "context", false)?;
-                let rid = g.target_repo_id.as_deref().ok_or("External grant is not a registered repository")?;
-                ctx.log_event("access_context_read", Some(agent), &json!({ "grant_id": g.id, "tool": "board_list", "target": g.label }));
-                let rows = ctx.db.query("SELECT id,title,detail,status,priority,owner FROM tasks WHERE repo_id=?1 AND board_cleared=0 AND (?2 IS NULL OR status=?2) AND (?3 IS NULL OR owner=?3) AND instr(lower(title||' '||detail),lower(?4))>0 ORDER BY created_at DESC LIMIT 100", rusqlite::params![rid,a["status"].as_str(),a["owner"].as_str(),a["q"].as_str().unwrap_or("")])?;
-                return Ok(json!({ "external_repo": g.label, "read_only": true, "tasks": rows }));
-            }
-            Ok(json!(ctx.db.query("SELECT id,title,detail,status,priority,owner FROM tasks WHERE repo_id=?1 AND board_cleared=0 AND (?2 IS NULL OR status=?2) AND (?3 IS NULL OR owner=?3) AND instr(lower(title||' '||detail),lower(?4))>0 ORDER BY created_at DESC LIMIT 100", rusqlite::params![repo()?,a["status"].as_str(),a["owner"].as_str(),a["q"].as_str().unwrap_or("")])?))
-        }
-        "board_get" => Ok(ctx.db.query("SELECT id,title,detail,status,priority,owner,playbook,step FROM tasks WHERE repo_id=?1 AND id=?2",[repo()?,arg(&a,"id")?])?.into_iter().next().ok_or("Task unavailable")?),
-        "board_create" => {
-            let deps: Vec<String> = a["depends_on"]
-                .as_array()
-                .map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            for dep in &deps { task_here(dep)?; }
-            crate::board::create(
-                ctx,
-                &me,
-                arg(&a, "title")?,
-                a["detail"].as_str().unwrap_or(""),
-                a["priority"].as_str(),
-                Some(repo()?),
-                &deps,
-                a["playbook"].as_str(),
-            ).map(|r| json!({"id":r["id"],"status":r["status"]}))
-        }
-        "board_claim" => {
-            let r = crate::board::claim(ctx, agent, arg(&a, "id")?, a["lease_secs"].as_i64().unwrap_or(900).clamp(60, 7200))?;
-            let _ = ctx.db.exec("UPDATE agents SET task_id=?2 WHERE id=?1", rusqlite::params![agent, arg(&a, "id")?]);
-            ctx.emit("agents:changed", json!({ "id": agent }));
-            Ok(json!({"id":r["id"],"status":r["status"]}))
-        }
-        "board_update" => {
-            let mut patch = a.clone();
-            if let Some(o) = patch.as_object_mut() {
-                o.remove("id");
-            }
-            crate::board::update(ctx, agent, arg(&a, "id")?, &patch).map(|r| json!({"id":r["id"],"status":r["status"]}))
-        }
-        "board_submit" => {
-            let r = crate::board::submit_verified(ctx, agent, arg(&a, "id")?, arg(&a, "summary")?, a["pr_url"].as_str(), a["verified"].as_str())?;
-            let mut out = json!({"id": r["id"], "status": r["status"]});
-            if !r["needs_attention"].is_null() {
-                out["needs_attention"] = r["needs_attention"].clone();
-            }
-            if row["strict"].as_i64() != Some(1) {
-                if let Some(rems) = r.get("reminders").filter(|v| v.as_array().is_some_and(|arr| !arr.is_empty())) {
-                    out["reminders"] = rems.clone();
-                }
-            }
-            Ok(out)
-        }
         "mail_send" => {
             let to = arg(&a, "to")?;
             if to != "you" {
@@ -336,7 +264,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                 let same_scope = !ctx.db.query(
                     "SELECT id FROM agents WHERE name=?1 AND repo_id=?2 AND model_ref=?3 AND strict=?4",
                     rusqlite::params![to, repo()?, row["model_ref"].as_str(), row["strict"].as_i64()],
-                )?.is_empty() || crate::board::same_helper_family(ctx, &me, to);
+                )?.is_empty() || crate::mail::same_helper_family(ctx, &me, to);
                 if !same_scope {
                     let cross_ok = if row["strict"].as_i64() != Some(1) {
                         ctx.db
@@ -355,14 +283,14 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                     ctx.log_event("access_communicate", Some(agent), &json!({ "to": to }));
                 }
             }
-            crate::board::send(ctx, &me, to, arg(&a, "body")?)
+            crate::mail::send(ctx, &me, to, arg(&a, "body")?)
         }
         "mail_read" => {
             let unread = a["unread_only"].as_bool().unwrap_or(true);
             let wait = a["wait_s"].as_u64().unwrap_or(0).min(300);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
             loop {
-                let rows = crate::board::agent_inbox(ctx, agent, &me, unread)?;
+                let rows = crate::mail::agent_inbox(ctx, agent, &me, unread)?;
                 let empty = rows.as_array().is_none_or(|r| r.is_empty());
                 if !empty || std::time::Instant::now() >= deadline {
                     break Ok(rows);
@@ -397,7 +325,6 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                     role,
                     model,
                     repo_id: row["repo_id"].as_str().map(str::to_string),
-                    task_id: a["task_id"].as_str().map(str::to_string),
                     brief: Some(format!("{}\n\n(Spawned by {me}. Report back with mail_send to {me}.)", arg(&a, "brief")?)),
                     parent_id: Some(agent.to_string()),
                     strict,
@@ -417,7 +344,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             } else {
                 repo()?.to_string()
             };
-            let all = json!(ctx.db.query("SELECT a.id,a.name,a.state,a.role,a.model_ref,t.title AS task_title,w.branch FROM agents a LEFT JOIN tasks t ON t.id=a.task_id AND t.repo_id=a.repo_id LEFT JOIN worktrees w ON w.agent_id=a.id AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
+            let all = json!(ctx.db.query("SELECT a.id,a.name,a.state,a.role,a.model_ref,w.branch FROM agents a LEFT JOIN worktrees w ON w.agent_id=a.id AND w.repo_id=a.repo_id AND w.state='active' WHERE a.repo_id=?1 ORDER BY a.name",[&target_repo])?);
             let pick = |r: &Value| {
                 let plan = crate::agents::plan_summary(&crate::agents::get_work_plan(ctx, r["id"].as_str().unwrap_or_default()));
                 json!({
@@ -429,7 +356,6 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                     "plan_total": plan["total"],
                     "role": r["role"],
                     "model": r["model_ref"],
-                    "task": r["task_title"],
                     "branch": r["branch"],
                 })
             };
@@ -578,7 +504,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
         // --- end generalized external access tools ---
         "playbook_get" => {
             let repo = crate::agents::runtime(agent).map(|r| r.cwd.clone());
-            crate::board::playbook(ctx, arg(&a, "job")?, repo.as_deref())
+            crate::playbooks::playbook(ctx, arg(&a, "job")?, repo.as_deref())
         }
         "skill_list" | "skill_get" => {
             let repo = row["repo_id"].as_str().ok_or("Skills require a registered workspace")?;
@@ -589,7 +515,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                 "name": "review-pr",
                 "description": "Check a PR against its real workflow",
                 "source": "Philium built-in",
-                "policy_sha256": crate::board::review_policy_digest(),
+                "policy_sha256": crate::playbooks::review_policy_digest(),
             });
             let builtin_grill = json!({
                 "name": "grill-me",
@@ -612,13 +538,13 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             let requested = arg(&a, "name")?;
             if requested == "review-pr" {
                 let mut result = builtin_review;
-                result["body"] = json!(crate::board::REVIEW_POLICY);
+                result["body"] = json!(crate::playbooks::REVIEW_POLICY);
                 result["files"] = json!({});
                 return Ok(result);
             }
             if requested == "grill-me" {
                 let mut result = builtin_grill;
-                result["body"] = json!(crate::board::GRILL_ME);
+                result["body"] = json!(crate::playbooks::GRILL_ME);
                 result["files"] = json!({});
                 return Ok(result);
             }
@@ -707,7 +633,7 @@ mod tests {
         assert!(dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await.is_none());
         let list = dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await.unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"shell_run") && names.contains(&"board_claim") && names.contains(&"mail_send"));
+        assert!(names.contains(&"shell_run") && names.contains(&"mail_send"));
         let bad = dispatch(&ctx, "a1", json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}})).await.unwrap();
         assert_eq!(bad["result"]["isError"], true);
 
@@ -722,7 +648,7 @@ mod tests {
     #[tokio::test]
     async fn routed_helper_family_mails_across_models() {
         let ctx = Ctx::test();
-        crate::board::init(&ctx).unwrap();
+        crate::mail::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','ra','/x/ra',0)", []).unwrap();
         ctx.db.exec(
             "INSERT INTO agents(id,name,repo_id,model_ref,parent_id,strict,created_at,last_active_at) VALUES
@@ -760,34 +686,27 @@ mod tests {
         crate::library::init(&ctx).unwrap();
         ctx.db.exec("INSERT INTO repos(id,name,path,added_at) VALUES('ra','same','/one/same',0),('rb','same','/two/same',0)", []).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,model_ref,strict,created_at,last_active_at) VALUES('t1','owl','p/m',0,0,0),('s1','fox','p/m',1,0,0)", []).unwrap();
-        ctx.db.exec("INSERT INTO tasks(id,title,repo_id,created_at,updated_at) VALUES('a','scoped-marker-A','ra',0,0),('b','scoped-marker-B','rb',0,0)", []).unwrap();
-        ctx.db.exec("UPDATE agents SET repo_id='ra',task_id='a' WHERE id='t1'", []).unwrap();
-        ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,task_id,created_at,last_active_at) VALUES('peer','ibis','rb','p/m','b',0,0),('none','duck',NULL,'p/m',NULL,0,0)", []).unwrap();
+        ctx.db.exec("UPDATE agents SET repo_id='ra' WHERE id='t1'", []).unwrap();
+        ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,created_at,last_active_at) VALUES('peer','ibis','rb','p/m',0,0),('none','duck',NULL,'p/m',0,0)", []).unwrap();
         ctx.db.exec("INSERT INTO skills(name,description,body,source,updated_at) VALUES('review-pr','Review','do it','jcode',0)", []).unwrap();
         let call = |agent: &'static str, name: &'static str, args: Value| {
             let ctx = ctx.clone();
             async move { dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap() }
         };
         let text = |r: &Value| r["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
-        crate::board::init(&ctx).unwrap();
-        let tasks = text(&call("t1","board_list",json!({"repo_id":"rb"})).await);
-        assert!(tasks.contains("scoped-marker-A") && !tasks.contains("scoped-marker-B"));
-        assert!(text(&call("t1","board_get",json!({"id":"a"})).await).contains("scoped-marker-A"));
-        for tool in ["board_get","board_claim","board_update","board_submit"] {
-            assert_eq!(call("t1",tool,json!({"id":"b"})).await["result"]["isError"],true);
-        }
+        crate::mail::init(&ctx).unwrap();
         let roster = text(&call("t1","agent_status",json!({})).await);
         assert!(roster.contains("owl") && !roster.contains("ibis"));
         for to in ["all","ibis"] { assert_eq!(call("t1","mail_send",json!({"to":to,"body":"denied"})).await["result"]["isError"],true); }
-        crate::board::send(&ctx,"you","all","legacy-broadcast").unwrap();
-        crate::board::send(&ctx,"you","owl","direct-marker").unwrap();
+        crate::mail::send(&ctx,"you","all","legacy-broadcast").unwrap();
+        crate::mail::send(&ctx,"you","owl","direct-marker").unwrap();
         let mail = text(&call("t1","mail_read",json!({})).await);
         assert!(mail.contains("direct-marker") && !mail.contains("legacy-broadcast"));
         // wait_s long-polls: with nothing unread it waits, then returns as soon as mail lands.
         let started = std::time::Instant::now();
         let waiter = tokio::spawn(call("t1","mail_read",json!({"wait_s":30})));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        crate::board::send(&ctx,"you","owl","late-marker").unwrap();
+        crate::mail::send(&ctx,"you","owl","late-marker").unwrap();
         let late = text(&waiter.await.unwrap());
         assert!(late.contains("late-marker"));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
@@ -798,10 +717,10 @@ mod tests {
         let selected = text(&call("t1", "skill_get", json!({"name":"review-pr"})).await);
         assert!(selected.contains("Philium built-in") && !selected.contains("do it"));
         let delivered:Value=serde_json::from_str(&selected).unwrap();
-        assert_eq!(delivered["policy_sha256"],crate::board::review_policy_digest());
-        assert_eq!(delivered["body"],crate::board::REVIEW_POLICY);
+        assert_eq!(delivered["policy_sha256"],crate::playbooks::review_policy_digest());
+        assert_eq!(delivered["body"],crate::playbooks::REVIEW_POLICY);
         assert!(crate::library::skill_get(&ctx,"review-pr").unwrap()["body"] == "do it");
-        for args in [json!({"task_id":"b"}), json!({"model":"other/m"}), json!({"model":"p/other"})] {
+        for args in [json!({"model":"other/m"}), json!({"model":"p/other"})] {
             let mut attempt = args; attempt["brief"] = json!("test");
             let denied = call("t1", "agent_spawn", attempt).await;
             assert_eq!(denied["result"]["isError"], true);
@@ -826,14 +745,14 @@ mod tests {
         let strict_names: Vec<&str> = strict_list.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
         assert_eq!(strict_names, vec!["review-pr", "grill-me"]);
         let strict_grill: Value = serde_json::from_str(&text(&call("s2", "skill_get", json!({"name":"grill-me"})).await)).unwrap();
-        assert_eq!(strict_grill["body"], crate::board::GRILL_ME);
-        assert!(!crate::board::grill_me_enabled(&ctx, "s2", Some("ra")));
+        assert_eq!(strict_grill["body"], crate::playbooks::GRILL_ME);
+        assert!(!crate::playbooks::grill_me_enabled(&ctx, "s2", Some("ra")));
         ctx.db.kv_set("setting.grill_me.repo.ra", "on").unwrap();
-        assert!(crate::board::grill_me_enabled(&ctx, "s2", Some("ra")));
+        assert!(crate::playbooks::grill_me_enabled(&ctx, "s2", Some("ra")));
         ctx.db.kv_set("setting.grill_me.agent.s2", "0").unwrap();
-        assert!(!crate::board::grill_me_enabled(&ctx, "s2", Some("ra")));
+        assert!(!crate::playbooks::grill_me_enabled(&ctx, "s2", Some("ra")));
         let strict_builtin: Value = serde_json::from_str(&text(&call("s2", "skill_get", json!({"name":"review-pr"})).await)).unwrap();
-        assert_eq!(strict_builtin["body"], crate::board::REVIEW_POLICY);
+        assert_eq!(strict_builtin["body"], crate::playbooks::REVIEW_POLICY);
         assert_eq!(call("s2", "skill_get", json!({"name":"make-plan"})).await["result"]["isError"], true);
 
     }
@@ -929,7 +848,7 @@ mod tests {
         let ctx = Ctx::test();
         crate::access::init(&ctx).unwrap();
         crate::library::init(&ctx).unwrap();
-        crate::board::init(&ctx).unwrap();
+        crate::mail::init(&ctx).unwrap();
 
         // Two real git repos + one non-repo external folder containing docs, an image, and a secret.
         let init_git = |dir: &std::path::Path, file: &str, body: &str| {
@@ -965,14 +884,13 @@ mod tests {
 
         ctx.db.exec("INSERT INTO repos(id,name,path,default_branch,added_at) VALUES('r-fe','frontend',?1,'main',0),('r-be','backend',?2,'main',0)", rusqlite::params![repo_a.to_str().unwrap(), repo_b.to_str().unwrap()]).unwrap();
         ctx.db.exec("INSERT INTO agents(id,name,repo_id,model_ref,strict,created_at,last_active_at) VALUES('fe1','otter','r-fe','p/m',0,0,0),('be1','heron','r-be','p/m',0,0,0),('st1','lynx','r-fe','u/m',1,0,0)", []).unwrap();
-        ctx.db.exec("INSERT INTO tasks(id,title,repo_id,status,created_at,updated_at) VALUES('tb1','Rotate JWKS keys','r-be','open',0,0)", []).unwrap();
 
         let call = |agent: &'static str, name: &'static str, args: Value| {
             let ctx = ctx.clone();
             async move { dispatch(&ctx, agent, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap() }
         };
 
-        // Without grant: cross-repo board_list, agent_status, mail_send all fail.
+        // Without grant: cross-repo agent_status and mail_send fail.
         assert_eq!(call("fe1", "mail_send", json!({"to":"heron","body":"please update jwt"})).await["result"]["isError"], true);
 
         // Blocking access_request for backend repo approved concurrently by user.
@@ -1017,11 +935,7 @@ mod tests {
         assert_eq!(req_resp["result"]["isError"], false, "{req_resp}");
         assert!(req_resp["result"]["content"][0]["text"].as_str().unwrap().contains("approved"));
 
-        // Now cross-repo board_list, agent_status, and mail_send all work!
-
-        let bl = call("fe1", "board_list", json!({"repo":"backend"})).await;
-        assert_eq!(bl["result"]["isError"], false, "{bl}");
-        assert!(bl["result"]["content"][0]["text"].as_str().unwrap().contains("Rotate JWKS keys"));
+        // Now cross-repo agent_status and mail_send work.
 
         let st = call("fe1", "agent_status", json!({"repo":"backend"})).await;
         assert_eq!(st["result"]["isError"], false, "{st}");

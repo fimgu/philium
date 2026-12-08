@@ -1,6 +1,6 @@
 // Headless render harness: serves ../../dist with a stubbed Tauri bridge and
 // screenshots every screen and modal in EMPTY and POPULATED fixture states.
-// usage: node render.mjs [outDir] [--only=agents,board] [--sets=empty,populated]
+// usage: node render.mjs [outDir] [--only=agents,review] [--sets=empty,populated]
 // visible preview: node render.mjs --serve --port=PORT
 import http from "node:http";
 import fs from "node:fs";
@@ -25,7 +25,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "board", "review", "chat", "terminals", "browser", "skills", "repos", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "review", "chat", "terminals", "browser", "skills", "repos", "activity", "stats", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -240,28 +240,6 @@ const stub = (fx, setName, serveOnly = false) => {
       for (const id of ids) window.__emit("agents:changed", { id, removed: true });
       return { removed: [...ids] };
     }
-    // Board
-    if (m === "board.create") {
-      const t = { id: uid("t"), title: x.title, status: "open", priority: Number(x.priority) || 2, owner: null, depends_on: [], repo_id: x.repo_id, detail: "", created_at: Date.now() };
-      get("board.list", []).unshift(t);
-      window.__emit("board:changed", {});
-      return t;
-    }
-    if (m === "board.update") {
-      const t = get("board.list", []).find((r) => r.id === x.task_id);
-      if (t) Object.assign(t, x.patch ?? {});
-      window.__emit("board:changed", {});
-      return t ?? {};
-    }
-    if (m === "board.get") {
-      const t = get("board.list", []).find((r) => r.id === x.task_id);
-      return t ? { check_results: [], playbook_progress: null, ...t } : undefined;
-    }
-    if (m === "board.reset") { fixtures["board.list"] = []; window.__emit("board:changed", {}); return {}; }
-    if (m === "board.mail_send") {
-      get("board.mail_inbox", []).unshift({ id: Date.now(), from_agent: "you", to_target: x.to, body: x.body, created_at: Date.now() });
-      return {};
-    }
     // MCP, skills, settings
     if (m === "mcp.servers_save") {
       const list = get("mcp.servers_list", []);
@@ -425,7 +403,7 @@ const stub = (fx, setName, serveOnly = false) => {
           const id=a.args.repo_id;
           if (window.__failOverview) throw 'Fixture database unavailable';
           if (window.__holdOverview && id==='r1') await new Promise(r=>window.__resumeOverview=r);
-          return {repo_id:id,path:`/fixture/${id}/same`,tasks:[{title:`task-${id}`,status:'open'}],agents:[],worktrees:[],resources:[{owner:`agent-${id}`,kind:'kind_cluster',handle:`cluster-${id}`,state:'live'}],pilot:true};
+          return {repo_id:id,path:`/fixture/${id}/same`,tasks:[],agents:[],worktrees:[],resources:[{owner:`agent-${id}`,kind:'kind_cluster',handle:`cluster-${id}`,state:'live'}],pilot:true};
         }
         const v = fixtures[a.method];
         if (v !== undefined) return JSON.parse(JSON.stringify(v));
@@ -482,7 +460,7 @@ async function open(fx, setName, w, h, route) {
   const page = await browser.newPage();
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
   await page.evaluateOnNewDocument(`(${stub.toString()})(${JSON.stringify(fx)}, ${JSON.stringify(setName)})`);
-  await page.evaluateOnNewDocument((r) => {localStorage.setItem("route", r);if(r==='board')localStorage.setItem('agents.viewMode','grid');else localStorage.removeItem('agents.viewMode');if(r==='environments')localStorage.setItem('philium.activeRepo','r1');else localStorage.removeItem('philium.activeRepo');}, route);
+  await page.evaluateOnNewDocument((r) => {localStorage.setItem("route", r);localStorage.removeItem('agents.viewMode');if(r==='environments')localStorage.setItem('philium.activeRepo','r1');else localStorage.removeItem('philium.activeRepo');}, route);
   page.on("pageerror", (e) => { problems.push(`${setName} ${route} pageerror: ${e.message}`); });
   page.on("console", (m) => { if (m.type() === "error") problems.push(`${setName} ${route} console.error: ${m.text().slice(0, 200)}`); });
   await page.goto(`http://127.0.0.1:${port}/`);
@@ -527,7 +505,7 @@ for (const setName of sets) {
               if (cs.visibility === "hidden" || cs.opacity === "0" || cs.position === "fixed") return false;
               // A label that wraps its control is a container, not a leaf.
               if (e.tagName === "LABEL" && e.querySelector("input, select, textarea, button, details")) return false;
-              return !e.closest("[aria-hidden='true'], .toast, .modal, dialog, .tooltip, canvas, svg, .xterm, .board-drawer, .ws-diff, pre");
+              return !e.closest("[aria-hidden='true'], .toast, .modal, dialog, .tooltip, canvas, svg, .xterm, .ws-diff, pre");
             });
           const label = (e) => `${e.tagName.toLowerCase()}${e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/)[0] : ""} "${(e.innerText || e.value || e.getAttribute("aria-label") || "").trim().slice(0, 24)}"`;
           const out = [];
@@ -676,9 +654,6 @@ for (const setName of sets) {
           for (const error of await checkChatMessaging(page)) problems.push(`${w} chat messaging: ${error}`);
         }
       }
-      if (s === "board" && setName === "populated") {
-        try {await clickText(page,'.board-task-title','Refactor worktree');await page.waitForSelector('.board-drawer details summary');await page.click('.board-drawer summary');await clickText(page,'.board-drawer button','Sandbox logs');await page.waitForFunction(()=>document.querySelector('.board-drawer pre')?.textContent==='board task fixture output');await shot(page,'board-detail');await clickText(page,'.board-drawer button','Open agent');await page.waitForFunction(()=>!document.querySelector('.board-drawer')&&document.querySelector('.agent-head .agent-chip')?.textContent==='lion'&&localStorage.getItem('agents.viewMode')==='grid',{timeout:4000});}catch(e){problems.push(`${w} board inspection: ${e.message} ${await page.evaluate(()=>[localStorage.getItem('route'),document.querySelector('.main')?.innerText.slice(0,420),document.querySelector('.toast')?.textContent].join(' '))}`);}
-      }
       if (s === "agents" || s === "chat") {
         await page.evaluate((s) => window.__philiumGo(s, s === "agents" ? { id: "deleted-id" } : { session: "deleted-id" }), s);
         await sleep(600); await shot(page, `${s}-stale-id`);
@@ -693,7 +668,7 @@ for (const setName of sets) {
           await page.select(picker,'r3'); await page.waitForFunction(()=>document.querySelector('.checkout-home')?.innerText.includes('cluster-r3'));
           await page.evaluate(()=>window.__resumeOverview()); await sleep(80);
           const info=await page.$eval('.checkout-home',el=>el.innerText);
-          if (info.includes('cluster-r1') || !info.includes('task-r3') || !info.includes('agent-r3')) problems.push(`home ${w}: checkout scope or resource attribution`);
+          if (info.includes('cluster-r1') || !info.includes('agent-r3')) problems.push(`home ${w}: checkout scope or resource attribution`);
           await page.evaluate(()=>window.__failOverview=true); await clickText(page,'button','Refresh');
           await page.waitForSelector('[role="alert"]');
           if (await page.$('.checkout-home')) problems.push(`home ${w}: stale records after error`);

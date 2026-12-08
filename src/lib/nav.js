@@ -4,7 +4,7 @@ import { createMemo, createRoot, createSignal } from "solid-js";
 const [route, setRoute] = createSignal(localStorage.getItem("route") || "home");
 const [params, setParams] = createSignal({});
 // Screens stay mounted while hidden, so each one reads only the params it was opened with.
-// Otherwise an agent id passed to Agents would be read as a task id by Board, a terminal id by Terminals, and so on.
+// Otherwise an agent id passed to Agents would be read as a terminal id by Terminals, and so on.
 const [byRoute, setByRoute] = createSignal({});
 const scoped = new Map();
 export { route, params };

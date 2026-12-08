@@ -32,14 +32,7 @@ const agents = [
   agent("a5", "moth", "stopped", { strict: true, model: "local/qwen3-coder" }),
   agent("a6", "crane", "done"),
 ];
-const task = (id, title, status, extra = {}) => ({ id, title, status, priority: 2, owner: null, depends_on: [], detail: "Details for " + title, ...extra });
-const tasks = [
-  task("t1", "Add retry to gateway streaming", "open", { priority: 1 }),
-  task("t2", "Refactor worktree cleanup", "claimed", { owner: "lion", owner_agent_id:"a1", repo_id:"r1" }),
-  task("t3", "Fix sidebar overflow", "review", { owner: "otter" }),
-  task("t4", "Write onboarding copy", "done", { owner: "crane" }),
-  task("t5", "Index ignore rules", "open", { blocked: true, depends_on: ["t2"] }),
-];
+
 const rows = [];
 for (let i = 0; i < 24; i++) rows.push({
   id: 100 - i, ts: now - i * 40000, agent: ["lion", "otter", "", "fox"][i % 4], provider: ["claude", "chatgpt", "local"][i % 3],
@@ -162,11 +155,6 @@ export const POPULATED = {
     stat: " src/lib/rate-limit.ts | 6 ++++--\n 1 file changed, 4 insertions(+), 2 deletions(-)",
     patch: "diff --git a/src/lib/rate-limit.ts b/src/lib/rate-limit.ts\n--- a/src/lib/rate-limit.ts\n+++ b/src/lib/rate-limit.ts\n@@ -1,6 +1,8 @@\n export function limit(key, max) {\n-  const n = hits.get(key) ?? 0;\n-  return n < max;\n+  const now = Date.now();\n+  const n = (hits.get(key) ?? []).filter((t) => now - t < WINDOW).length;\n+  hits.set(key, [...(hits.get(key) ?? []), now]);\n+  return n < max;\n }\n",
   },
-  "board.list": tasks,
-  "board.get": { ...tasks[1], check_results: [], playbook_progress: null },
-  "board.playbooks": [],
-  "board.mail_threads": [],
-  "board.mail_inbox": [],
   "agents.shell": "term0",
   "terminals.list": terms,
   "terminals.buffer": { data: Buffer.from("\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m cargo test -q\r\nrunning 112 tests\r\n........................................\r\ntest result: \x1b[32mok\x1b[0m. 112 passed; 0 failed\r\n\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m git status -s\r\n M src/screens/agents.jsx\r\n?? src/ui/termview.jsx\r\n\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m ").toString("base64") },
@@ -255,10 +243,6 @@ const uni = "日本語のタイトル 🚀 Ünïcödé مرحبا עברית ";
 const hugeAgents = Array.from({ length: 1000 }, (_, i) => ({
   ...agents[i % agents.length], id: "h" + i, name: i % 7 === 0 ? long(12) + i : `agent-${i}`,
 }));
-const hugeTasks = Array.from({ length: 1000 }, (_, i) => ({
-  ...tasks[i % tasks.length], id: "ht" + i, title: i % 3 === 0 ? uni.repeat(6) + i : long(20, "title") + i,
-  owner: i % 5 ? "lion" : long(10), depends_on: Array.from({ length: i % 4 }, (_, k) => "x" + k),
-}));
 const hugeRows = Array.from({ length: 1000 }, (_, i) => ({ ...rows[i % rows.length], id: 5000 - i, model: long(12, "model") }));
 const hugeRepos = Array.from({ length: 200 }, (_, i) => ({
   ...repos[i % 2], id: "hr" + i, name: long(10, "repo") + i, path: "/Users/demo/" + long(30, "deep/directory"),
@@ -275,7 +259,6 @@ const hugeEvents = [
 export const HUGE = {
   ...POPULATED,
   "agents.list": hugeAgents,
-  "board.list": hugeTasks,
   "activity.list": hugeRows,
   "workspace.repos_list": hugeRepos,
   "terminals.list": hugeTerms,

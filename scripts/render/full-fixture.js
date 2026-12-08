@@ -156,23 +156,7 @@ for (const a of agents) {
   perAgent[`agents.events:${a.id}`] = a.id === "a1" ? SHOWCASE_EVENTS : transcript(a);
 }
 
-// ---- board ----
-const taskStatus = (a) => (a.state === "done" ? "done" : a.state === "failed" ? "open" : a.role === "reviewer" ? "in_review" : "claimed");
-const tasks = agents.map((a, i) => ({
-  id: `t${i + 1}`, title: a.title + (i >= briefs.length ? ` (${a.repo_name})` : ""), status: taskStatus(a), priority: 1 + (i % 3), owner: a.name, owner_agent_id: a.id,
-  repo_id: a.repo_id, depends_on: i % 7 === 3 ? [`t${i}`] : [], blocked: i % 7 === 3 && agents[i - 1]?.state !== "done", detail: `${a.title}.\n\nAcceptance: tests pass, no new lint warnings, docs updated.`,
-  created_at: a.created_at,
-}));
-for (let i = 0; i < 24; i++) tasks.push({
-  id: `tb${i}`, title: pick(["Investigate", "Fix", "Document", "Benchmark", "Remove", "Add tests for"]) + " " + pick(["webhook retries", "session expiry", "image CDN", "search ranking", "CSV export", "audit log", "feature flags", "rate limiter"]) + ` #${i + 1}`,
-  status: i % 6 === 5 ? "cancelled" : i % 4 === 3 ? "done" : "open", priority: 1 + (i % 3), owner: null, depends_on: [], repo_id: repos[i % repos.length].id, detail: "Backlog item.", created_at: now - i * hr,
-});
-const mail = agents.slice(0, 30).map((a, i) => ({
-  id: i + 1, from_agent: a.name, to_target: i % 3 === 0 ? "all" : "you", body: pick([
-    `Task ${a.task_id}: ready for review, 2 files changed.`, `Task ${a.task_id}: blocked on credentials for staging.`, `Heads up: I touched src/lib/auth.ts, rebase before editing.`,
-    `Task ${a.task_id}: tests green, pushing branch.`, "Can someone own the flaky cart drawer test?",
-  ]), created_at: now - i * 7 * min, guard_findings: i % 9 === 4 ? 1 : 0,
-}));
+
 
 // ---- terminals ----
 const terms = agents.filter((a) => a.live).slice(0, 18).flatMap((a, i) => [
@@ -284,10 +268,6 @@ export const FULL = {
   "agents.get": agents[0],
   "agents.events": SHOWCASE_EVENTS,
   "agents.names": ["alpaca", "beaver", "civet", "dhole", "ermine", "fossa"],
-  "board.list": tasks,
-  "board.get": { ...tasks[0], check_results: [{ name: "pnpm test", passed: true }, { name: "pnpm lint", passed: false, detail: "2 warnings treated as errors" }], playbook_progress: null },
-  "board.mail_inbox": mail,
-  "board.mail_threads": mail.slice(0, 12),
   "terminals.list": terms,
   "terminals.buffer": { data: termBuf },
   "workspace.repos_list": repos,
@@ -295,7 +275,6 @@ export const FULL = {
   "workspace.worktree_status": worktrees[0].status,
   "workspace.overview": {
     repo_id: "r1", path: repos[0].path, pilot: true,
-    tasks: tasks.filter((t) => t.repo_id === "r1" && t.status !== "done"),
     agents: agents.filter((a) => a.repo_id === "r1"),
     worktrees: worktrees.filter((w) => w.repo_id === "r1").map((w) => ({ ...w, handle: w.branch })),
     resources: [{ owner: "lion", kind: "dev_server", handle: "localhost:3001", state: "live" }, { owner: "heron", kind: "container", handle: "k6-runner", state: "live" }, { owner: "fox", kind: "process", handle: "vite on :42103", state: "leaked" }],

@@ -8,7 +8,7 @@ Philium is a native, secure agent workstation. It replaces:
 
 | Replaces | With |
 |---|---|
-| jcode / pi (harness) | HAL runtime driven by Philium, with named agents, a shared todo board and messaging |
+| jcode / pi (harness) | HAL runtime driven by Philium, with named agents and messaging |
 | Herdr (terminals) | Persistent, live terminals owned by Philium |
 | Orca (browser) | One built-in, interactive browser panel |
 | Keys in env vars | A gateway that holds every credential and filters every request |
@@ -32,7 +32,7 @@ Design goals, in priority order:
 | F2 | Model lists are fetched from each provider and refreshed. New models appear without a rebuild or restart. |
 | F3 | All model traffic goes through the gateway: credential injection, secret redaction/blocking, logging. |
 | F4 | Agents have unique names (lion, otter, ...), a role, a model and an owner (user or parent agent). |
-| F5 | One master todo board shared by all agents. A task has one owner at a time. |
+| F5 | Removed (issue #5). |
 | F6 | Agents message each other (direct and broadcast) and hand off tasks. Messages are secret-scanned. |
 | F7 | Each agent working on a repo gets its own git worktree and branch. |
 | F8 | Repo view: repos, worktrees, branches, owning agent, dirty/ahead/behind state. |
@@ -62,7 +62,7 @@ Design goals, in priority order:
 ```mermaid
 flowchart LR
   subgraph UI["UI (SolidJS, webview)"]
-    V1[Agents and Board]
+    V1[Agents]
     V2[Repos]
     V3[Terminals]
     V4[Browser]
@@ -72,7 +72,7 @@ flowchart LR
 
   subgraph CORE["Philium core (Rust, Tauri)"]
     SUP[Agent Supervisor]
-    COORD[Coordination Service<br/>board, mail, leases]
+    COORD[Coordination Service<br/>mail]
     WS[Workspace Manager<br/>worktrees, branches, PRs]
     LED[Resource Ledger and Reaper]
     PTY[Terminal Manager]
@@ -113,7 +113,7 @@ Key choice: **Philium offers its services to agents as MCP tools**, served by th
 | Component | Responsibility |
 |---|---|
 | Agent Supervisor | Starts one HAL process per agent (sandboxed for Strict agents), assigns names, tracks state, restarts crashed agents. No concurrency cap. |
-| Coordination Service | Todo board, mailboxes, leases. Offered to agents as MCP tools. |
+| Coordination Service | Mailboxes. Offered to agents as MCP tools. |
 | Workspace Manager | Repo registry, worktree and branch lifecycle, PR creation, serialized git operations. |
 | Resource Ledger | Records every resource an agent creates. The Reaper tears them down. |
 | Terminal Manager | Owns all agent shell processes in PTYs. Keeps a ring buffer per terminal. |
@@ -482,7 +482,6 @@ At startup the Reaper compares the ledger with reality (running processes, `dock
 
 | Tool | Purpose |
 |---|---|
-| `board.list / create / claim / update / submit` | Master todo board with leases |
 | `mail.send / read / broadcast` | Messages between agents, guard-scanned |
 | `agent.spawn / status / stop` | Start helpers |
 | `shell.run / write / kill` | Commands in persistent, visible PTYs |
@@ -644,9 +643,8 @@ In Philium, scratch is **owned by an agent and dies with it**:
 
 | Screen | Content |
 |---|---|
-| Home | Running agents, board summary, alerts (approvals, guard hits, leaked resources) |
+| Home | Running agents, alerts (approvals, guard hits, leaked resources) |
 | Agents | Agent tree with name, model, state, task, resources. Conversation and terminals per agent |
-| Board | Master todo board, grouped by status, with dependencies |
 | Repos | Repos, worktrees, branches, owners, open PRs and their playbook progress |
 | Terminals | Grid or tabs of live terminals |
 | Browser | Shared browser and the current lease holder |
@@ -670,7 +668,7 @@ Removed (issue #5).
 | 1 | SolidJS and design system, provider setup with live models (F1, F2), SQLite store |
 | 2 | Terminal Manager and MCP shell (F9), stats page (F13) |
 | 3 | Workspace Manager, repo view, ledger and reaper (F7, F8, F11, F12) |
-| 4 | Named agents, board, mail, leases, PR landing and playbooks (F4 to F6, 6.3) |
+| 4 | Named agents, mail, PR landing and playbooks (F4 to F6, 6.3) |
 | 5 | Browser (F10), code graph (F14), strict mode |
 | 6 | Improve Philium from inside Philium (12.1) |
 
@@ -694,7 +692,7 @@ Removed (issue #5).
 
 ### Subscriptions (decided 2026-11-16)
 
-Both subscriptions run **through HAL**, as normal Philium agents with full tools, board, mail, terminals and playbooks. You trust both providers, so they run in **Standard** mode. The user accepts the terms risk (see below).
+Both subscriptions run **through HAL**, as normal Philium agents with full tools, mail, terminals and playbooks. You trust both providers, so they run in **Standard** mode. The user accepts the terms risk (see below).
 
 | Subscription | How it works | Observation |
 |---|---|---|

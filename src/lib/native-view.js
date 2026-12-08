@@ -6,7 +6,7 @@ import { createEffect, createRoot, getOwner, onCleanup } from "solid-js";
 import { rpc } from "./rpc.js";
 
 const OVERLAYS =
-  ".overlay, .palette, .board-drawer-backdrop, [role=dialog], [role=menu], [role=listbox], .menu, .popover, .toast";
+  ".overlay, .palette, [role=dialog], [role=menu], [role=listbox], .menu, .popover, .toast";
 
 /**
  * @param {() => HTMLElement|undefined} box  element the webview should cover

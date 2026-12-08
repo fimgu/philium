@@ -73,11 +73,6 @@ pub(crate) async fn github_cli_read_token(origin: &str) -> Result<String, String
         format!("Choose a GitHub account for {origin} in Repositories to use the GitHub CLI."))
 }
 
-pub(crate) async fn gh_as(origin: &str, args: &[&str], input: Option<&str>, secs: u64) -> Result<String, String> {
-    let token = github_cli_read_token(origin).await?;
-    run_github(args, input, Some(&token), secs).await
-}
-
 pub(crate) async fn github_write_token(origin: &str, expected: &str) -> Result<String, String> {
     let login = require_login(origin)?;
     if !login.eq_ignore_ascii_case(expected) {

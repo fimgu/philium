@@ -22,7 +22,6 @@ import "./styles/sheet.css";
 const SCREENS = [
   { id: "home", label: "Home", icon: "home", group: "work", load: () => import("./screens/home.jsx") },
   { id: "agents", label: "Agents", icon: "agents", group: "work", load: () => import("./screens/agents.jsx") },
-  { id: "board", label: "Board", icon: "board", group: "work", load: () => import("./screens/board.jsx") },
   { id: "review", label: "Review", icon: "pr", group: "work", load: () => import("./screens/review.jsx") },
   { id: "settings", label: "Settings", icon: "settings", group: "work", load: () => import("./screens/settings.jsx") },
   { id: "terminals", label: "Terminals", icon: "terminal", group: "workbench", load: () => import("./screens/terminals.jsx") },
@@ -407,7 +406,7 @@ function App() {
           <div class="workspace-switch">
             <select
               aria-label="Active workspace repository"
-              title="Scope Agents, Board, and Terminals to a repository/folder"
+              title="Scope Agents and Terminals to a repository/folder"
               onChange={(e) => setActiveRepoId(e.currentTarget.value)}
             >
               <option value="" selected={!activeRepoId()}>All workspaces</option>

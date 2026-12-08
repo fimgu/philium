@@ -1,4 +1,4 @@
-import { Show, createSignal, createMemo, createEffect, on } from "solid-js";
+import { Show, createSignal, createMemo } from "solid-js";
 import { createResource } from "../lib/resource.js";
 import { Modal, Button, Field, Input, TextArea, Select, Toggle, ModelPicker, toast } from "./kit.jsx";
 import { Icon } from "./icons.jsx";
@@ -7,7 +7,6 @@ import { go } from "../lib/nav.js";
 import { useStore, activeRepoId } from "../lib/store.js";
 import { spawnRepoDefault } from "../lib/agent-workspace.js";
 import { repoLabels } from "../lib/repo-labels.js";
-import { useVisibleEvent } from "../lib/visibility.js";
 
 /** Spawn dialog: name, role, model (live list), repo, task, brief, Strict. */
 export function SpawnModal(props) {
@@ -17,18 +16,15 @@ export function SpawnModal(props) {
   const providers = store.providers;
   const repos = store.repos;
   const labels = createMemo(() => repoLabels(repos() ?? []));
-  const [tasks, { refetch: refetchTasks }] = createResource(() => rpc("board.list", { status: "open", visible_only: true }).catch(() => []));
-  useVisibleEvent("board:changed", () => refetchTasks(), { debounceMs: 200 });
   const def = store.defaultModel;
   const [name, setName] = createSignal(props.preset?.name ?? "");
   const [role, setRole] = createSignal(props.preset?.role ?? "worker");
   const [model, setModel] = createSignal("");
   const [repo, setRepo] = createSignal(spawnRepoDefault(props.preset, activeRepoId()));
-  const [task, setTask] = createSignal(props.preset?.task_id ?? "");
   const [brief, setBrief] = createSignal(props.preset?.brief ?? "");
   const [strict, setStrict] = createSignal(false);
   const [showOptions, setShowOptions] = createSignal(
-    Boolean(props.preset?.name || (props.preset?.role && props.preset.role !== "worker") || props.preset?.task_id),
+    Boolean(props.preset?.name || (props.preset?.role && props.preset.role !== "worker")),
   );
   const [busy, setBusy] = createSignal(false);
   const [err, setErr] = createSignal("");
@@ -39,18 +35,12 @@ export function SpawnModal(props) {
   const forcedStrict = () => chosenProvider() && !chosenProvider().trusted;
   const isSub = () => ["chatgpt_oauth", "claude_oauth", "antigravity_oauth"].includes(chosenProvider()?.kind);
 
-  createEffect(on(task, (t) => {
-    const tk = (tasks() ?? []).find((x) => x.id === t);
-    if (tk && !brief()) setBrief(`Work on board task "${tk.title}" (id ${tk.id}). Claim it first, follow the playbook, open a PR when done.\n\n${tk.detail ?? ""}`.trim());
-    if (tk?.repo_id && !repo()) setRepo(tk.repo_id);
-  }));
-
   const roleLabel = (r) => (r === "orchestrator" ? "Coordinator" : r === "reviewer" ? "Reviewer" : "Agent");
 
   const submit = async (e) => {
     e?.preventDefault?.();
     if (busy()) return;
-    if (role() === "orchestrator" && !repo()) { setErr("Choose a workspace so the coordinator can create tasks and helpers."); return; }
+    if (role() === "orchestrator" && !repo()) { setErr("Choose a workspace so the coordinator can start helpers."); return; }
     setBusy(true); setErr("");
     try {
       const a = await rpc("agents.spawn", {
@@ -59,7 +49,6 @@ export function SpawnModal(props) {
         parent_id: props.preset?.parent_id || null,
         model: chosen() || null,
         repo_id: repo() || null,
-        task_id: task() || null,
         brief: brief(),
         strict: strict() || forcedStrict(),
       });
@@ -144,9 +133,6 @@ export function SpawnModal(props) {
                   <Input value={name()} placeholder={names()?.[0] ?? "lion"} onValue={(v) => setName(v.toLowerCase().replace(/[^a-z0-9-]/g, ""))} />
                 </Field>
               </div>
-              <Field label="Board task" hint="Optional open task to attach">
-                <Select value={task()} onValue={setTask} options={[{ value: "", label: "None" }, ...(tasks() ?? []).filter(t => (t.repo_id ?? "") === repo()).map((t) => ({ value: t.id, label: t.title }))]} />
-              </Field>
               <div class="row">
                 <Toggle tone="strict" on={strict() || forcedStrict()} disabled={forcedStrict() || isSub()} onChange={setStrict} label="Strict mode" />
                 <span class="small dim" title="Strict mode confines the agent to its worktree and allows outbound network access only to approved hosts.">

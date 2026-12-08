@@ -17,19 +17,6 @@ const agents = [
   agent("a5", "ibis", "running", { repo_id: "r3", model: "local/qwen3-coder", title: "Generate OpenAPI client" }),
   agent("a6", "crane", "done", { title: "Dark mode tokens" }),
 ];
-const task = (id, title, status, extra = {}) => ({ id, title, status, priority: 2, owner: null, depends_on: [], repo_id: "r1", detail: title, ...extra });
-const tasks = [
-  task("t1", "Add idempotency keys to order webhooks", "open", { priority: 1 }),
-  task("t2", "Add rate limiting to checkout API", "claimed", { owner: "lion", owner_agent_id: "a1", priority: 1 }),
-  task("t3", "Migrate pricing page to server components", "claimed", { owner: "otter", owner_agent_id: "a2" }),
-  task("t6", "Write load tests for /api/checkout", "claimed", { owner: "heron", owner_agent_id: "a3", depends_on: ["t2"] }),
-  task("t4", "Fix cart badge overflow on mobile", "in_review", { owner: "crane" }),
-  task("t7", "Cache product images at the edge", "in_review", { owner: "wren" }),
-  task("t5", "Dark mode design tokens", "done", { owner: "crane" }),
-  task("t8", "Upgrade to Node 24 in CI", "done", { owner: "ibis" }),
-  task("t9", "Search: typo tolerant matching", "open", { blocked: true, depends_on: ["t1"] }),
-  task("t10", "Audit third-party scripts", "open", { priority: 3 }),
-];
 
 const tev = (seq, type, o) => ({ seq, type, ...o });
 const diffText = `diff --git a/src/api/checkout/route.ts b/src/api/checkout/route.ts
@@ -184,9 +171,6 @@ export const SHOWCASE = {
   "agents.diff": { patch: diffText, stat: " src/api/checkout/route.ts | 14 +++++++++++++-\n src/lib/rate-limit.ts      | 14 ++++++++++++++\n 2 files changed, 27 insertions(+), 1 deletion(-)" },
   "agents.shell": "term0",
   "agents.get_effort": "high",
-  "board.list": tasks,
-  "board.get": { ...tasks[1], check_results: [], playbook_progress: null },
-  "board.playbooks": [], "board.mail_threads": [], "board.mail_inbox": [],
   "terminals.list": terms,
   "terminals.buffer": { data: termBuf },
   "workspace.repos_list": repos,
@@ -196,7 +180,6 @@ export const SHOWCASE = {
   "reaper.proposals": [], "reaper.ledger": [],
   "workspace.overview": {
     repo_id: "r1", path: `${HOME}/repos/acme/web`, pilot: true,
-    tasks: tasks.filter((t) => t.status !== "done"),
     agents: agents.filter((a) => a.repo_id === "r1").map((a) => ({ ...a, role: a.name === "lion" ? "coordinator" : a.role })),
     worktrees: worktrees.map((w) => ({ ...w, handle: w.branch })),
     resources: [

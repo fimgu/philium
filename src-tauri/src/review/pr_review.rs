@@ -540,7 +540,7 @@ async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> 
     let size = pr_size(ctx, &r, &repo, &base, &head).await;
     let text = brief(&r, &base, &head, &origin, pr, &size);
     let spawned = agents::spawn(ctx, agents::SpawnReq {
-        name: None, role: Some("orchestrator".into()), model: None, repo_id: Some(repo.clone()), task_id: None,
+        name: None, role: Some("orchestrator".into()), model: None, repo_id: Some(repo.clone()),
         brief: Some(text), parent_id: None, strict: false, base: Some(head.clone()), route_reason: None,
     })?;
     let lead = spawned["id"].as_str().ok_or("Orchestrator did not start")?;

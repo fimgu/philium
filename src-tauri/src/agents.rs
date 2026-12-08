@@ -12,7 +12,7 @@
 //! rpc:
 //!   list {}                                   -> [agent]
 //!   get {id}                                  -> agent + live info
-//!   spawn {name?, role?, model?, repo_id?, task_id?, brief?, parent_id?, strict?, base?} -> agent
+//!   spawn {name?, role?, model?, repo_id?, brief?, parent_id?, strict?, base?} -> agent
 //!   send {id, text}                           -> HAL turn ids
 //!   cancel {id}                               -> stop current turn
 //!   stop {id}                                 -> stop HAL, keep agent + worktree
@@ -142,25 +142,6 @@ impl Drop for ProvisionAdmission {
 
 pub fn runtime(id: &str) -> Option<Arc<Runtime>> {
     runtimes().lk().get(id).cloned()
-}
-
-/// Tests in other modules: mark an agent as running without a real HAL. Needs a Tokio runtime.
-#[cfg(test)]
-pub(crate) fn test_set_running(id: &str, running: bool) {
-    test_set_running_in(id, running, PathBuf::from("/tmp"));
-}
-
-#[cfg(test)]
-pub(crate) fn test_set_running_in(id: &str, running: bool, cwd: PathBuf) {
-    if !running {
-        runtimes().lk().remove(id);
-        return;
-    }
-    let rt = Runtime {
-        hal: Arc::new(Hal::remote("http://127.0.0.1:9".into())), session: "s".into(), name: id.into(), cwd,
-        strict: false, env: vec![], policy: None, turns: Default::default(), pump: tokio::spawn(async {}),
-    };
-    runtimes().lk().insert(id.to_string(), Arc::new(rt));
 }
 
 const NAMES: &[&str] = &[
@@ -297,8 +278,8 @@ fn shared_instructions(strict: bool) -> String {
          - Code: search with `rg` and `git grep` through `shell_run`, then read a bounded range rather than a whole file. Use `git diff` to see what you changed.\n\
          - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
-         - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, code index, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `board_list`, `agent_status`.\n\
-         - Tasks and people: `board_*` for tasks (claim before working, keep the lease alive), `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
+         - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `agent_status`.\n\
+         - People: `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
          - Philium renders `mermaid`, `diff`, `svg`, `math` and `csv` blocks and GFM tables in your replies.\n\
          \n\
          ## Rules\n\
@@ -449,7 +430,6 @@ pub struct SpawnReq {
     pub role: Option<String>,
     pub model: Option<String>,
     pub repo_id: Option<String>,
-    pub task_id: Option<String>,
     pub brief: Option<String>,
     pub parent_id: Option<String>,
     pub strict: bool,
@@ -469,9 +449,8 @@ pub fn spawn(ctx: &Arc<Ctx>, req: SpawnReq) -> Result<Value, String> {
 /// fresh one. The worktree is handed over before provisioning starts, so there is no race.
 pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) -> Result<Value, String> {
     if let Some(parent) = req.parent_id.as_deref() {
-        helper_scope(ctx, parent, req.repo_id.as_deref(), req.model.as_deref(), req.task_id.as_deref(), req.strict)?;
+        helper_scope(ctx, parent, req.repo_id.as_deref(), req.model.as_deref(), req.strict)?;
     }
-    task_scope(ctx, req.repo_id.as_deref(), req.task_id.as_deref())?;
     let (provider, model) = providers::resolve(ctx, req.model.as_deref())?;
     let model_ref = format!("{}/{}", provider.id, model);
     let strict = req.strict || !provider.trusted;
@@ -507,8 +486,8 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     let id = new_id();
     let t = now();
     ctx.db.exec(
-        "INSERT INTO agents(id,name,role,model_ref,state,parent_id,repo_id,task_id,strict,port_base,created_at,last_active_at,base_ref,route_reason)
-         VALUES(?1,?2,?3,?4,'provisioning',?5,?6,?7,?8,?9,?10,?10,?11,?12)",
+        "INSERT INTO agents(id,name,role,model_ref,state,parent_id,repo_id,strict,port_base,created_at,last_active_at,base_ref,route_reason)
+         VALUES(?1,?2,?3,?4,'provisioning',?5,?6,?7,?8,?9,?9,?10,?11)",
         rusqlite::params![
             id,
             name,
@@ -516,7 +495,6 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
             model_ref,
             req.parent_id,
             req.repo_id,
-            req.task_id,
             strict as i64,
             port_base(ctx),
             t,
@@ -524,15 +502,6 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
             req.route_reason
         ],
     )?;
-    // Handing over a task is recorded by Philium at once. It does not depend on the model
-    // remembering to claim it, and it survives a stop, a quit and a crash.
-    if let Some(task) = req.task_id.as_deref() {
-        let by = req.parent_id.as_deref().and_then(|p| get_row(ctx, p)).and_then(|r| r["name"].as_str().map(str::to_string)).unwrap_or_else(|| "you".into());
-        if let Err(e) = crate::board::assign(ctx, &by, task, &id) {
-            let _ = ctx.db.exec("DELETE FROM agents WHERE id=?1", [&id]);
-            return Err(e);
-        }
-    }
     if let Some(w) = worktree_id {
         let path = ctx.db.query("SELECT path FROM worktrees WHERE id=?1 AND state='active'", [w])?.first().and_then(|r| r["path"].as_str().map(str::to_string));
         if let Some(path) = path {
@@ -557,17 +526,7 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     Ok(get_row(ctx, &id).unwrap_or(Value::Null))
 }
 
-// NULL denotes the scratch workspace, not permission to link any repo's task.
-fn task_scope(ctx: &Ctx, repo: Option<&str>, task: Option<&str>) -> Result<(), String> {
-    if let Some(id) = task {
-        if ctx.db.query("SELECT id FROM tasks WHERE id=?1 AND repo_id IS ?2", rusqlite::params![id,repo])?.is_empty() {
-            return Err("Choose a task from the agent's workspace".into());
-        }
-    }
-    Ok(())
-}
-
-fn helper_scope(ctx: &Ctx, parent: &str, repo: Option<&str>, model: Option<&str>, task: Option<&str>, strict: bool) -> Result<(), String> {
+fn helper_scope(ctx: &Ctx, parent: &str, repo: Option<&str>, model: Option<&str>, strict: bool) -> Result<(), String> {
     let p = ctx.db.query("SELECT a.model_ref,a.strict,r.id AS repo FROM agents a JOIN repos r ON r.id=a.repo_id WHERE a.id=?1", [parent])?
         .into_iter().next().ok_or("Helper needs a parent with a registered workspace")?;
     let parent_model = p["model_ref"].as_str().unwrap_or_default();
@@ -585,11 +544,6 @@ fn helper_scope(ctx: &Ctx, parent: &str, repo: Option<&str>, model: Option<&str>
     if !model_ok {
         return Err("Helpers must keep the parent's workspace, model recipient and restrictions".into());
     }
-    if let Some(task) = task {
-        if ctx.db.query("SELECT id FROM tasks WHERE id=?1 AND repo_id=?2", rusqlite::params![task,repo])?.is_empty() {
-            return Err("Helper task is outside the parent's workspace".into());
-        }
-    }
     Ok(())
 }
 
@@ -598,9 +552,8 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     let name = row["name"].as_str().unwrap_or_default().to_string();
     let model_ref = row["model_ref"].as_str().unwrap_or_default().to_string();
     let strict = row["strict"].as_i64() == Some(1);
-    task_scope(ctx, row["repo_id"].as_str(), row["task_id"].as_str())?;
     if let Some(parent) = row["parent_id"].as_str() {
-        helper_scope(ctx, parent, row["repo_id"].as_str(), Some(&model_ref), row["task_id"].as_str(), strict)?;
+        helper_scope(ctx, parent, row["repo_id"].as_str(), Some(&model_ref), strict)?;
     }
     let port = row["port_base"].as_i64().unwrap_or(42000);
     let (provider, _) = providers::resolve(ctx, Some(&model_ref))?;
@@ -689,9 +642,9 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     }
     extra.push_str("\n<!-- PHILIUM_CACHE_BREAK -->\n");
     extra.push_str(&agent_identity_tail(&name, &role, parent_name.as_deref(), worktree.as_deref()));
-    if crate::board::grill_me_enabled(ctx, id, row["repo_id"].as_str()) {
+    if crate::playbooks::grill_me_enabled(ctx, id, row["repo_id"].as_str()) {
         extra.push_str("\n## Grill-me mode (enabled)\n");
-        extra.push_str(crate::board::GRILL_ME);
+        extra.push_str(crate::playbooks::GRILL_ME);
     }
     if let Some(grants_block) = crate::access::active_grants_prompt(ctx, id) {
         extra.push_str(&grants_block);
@@ -854,8 +807,6 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     }
     let _ = ctx.db.kv_set(&format!("agent_error.{id}"), "");
     set_state(ctx, id, "idle");
-    // Now that it runs, the agent holds the open work that was handed to it (first start and Resume).
-    crate::board::reclaim_assigned(ctx, id);
     // Pre-warm the agent's persistent bash shell in the background so its first command runs immediately.
     {
         let (c_sh, id_sh) = (ctx.clone(), id.to_string());
@@ -1585,17 +1536,9 @@ pub fn deliver_mail(ctx: &Arc<Ctx>, id: &str) {
             return;
         }
         let name = row["name"].as_str().unwrap_or_default().to_owned();
-        let mail = match crate::board::take_deliverable(&ctx, &id, &name) {
+        let mail = match crate::mail::take_deliverable(&ctx, &id, &name) {
             Ok(m) if !m.is_empty() => m,
-            _ => {
-                // Nothing else to hand over: a turn that ended with claimed work gets one nudge.
-                if let Some(text) = crate::board::unsubmitted_reminder(&ctx, &id) {
-                    if let Err(e) = send(&ctx, &id, &text).await {
-                        ctx.log_event("agent_reminder_undelivered", Some(&id), &json!({ "error": e }));
-                    }
-                }
-                return;
-            }
+            _ => return,
         };
         let _ = ctx.db.kv_set(&key, &format!("{start}:{}", count + 1));
         let lines: Vec<String> = mail.iter().map(|m| format!("From {}: {}", m["from_agent"].as_str().unwrap_or("?"), m["body"].as_str().unwrap_or(""))).collect();
@@ -1622,7 +1565,6 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
     crate::mcp::revoke(id);
     crate::access::cleanup_agent(ctx, id);
     crate::terminals::kill_agent(ctx, id);
-    crate::board::release_agent(ctx, id);
     set_state(ctx, id, state);
 }
 
@@ -1874,8 +1816,8 @@ pub fn enrich_rows(ctx: &Ctx, rows: Vec<Value>) -> Vec<Value> {
 
 pub fn list(ctx: &Ctx) -> Result<Value, String> {
     let rows = ctx.db.query(
-        "SELECT a.*, t.title AS task_title, r.name AS repo_name, w.path AS worktree, w.branch AS branch
-         FROM agents a LEFT JOIN tasks t ON t.id=a.task_id LEFT JOIN repos r ON r.id=a.repo_id
+        "SELECT a.*, r.name AS repo_name, w.path AS worktree, w.branch AS branch
+         FROM agents a LEFT JOIN repos r ON r.id=a.repo_id
          LEFT JOIN worktrees w ON w.agent_id=a.id AND w.state='active'
          ORDER BY a.created_at",
         [],
@@ -2223,7 +2165,6 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 role: ctx::arg_opt_str(&args, "role"),
                 model: ctx::arg_opt_str(&args, "model"),
                 repo_id: ctx::arg_opt_str(&args, "repo_id").filter(|s| !s.is_empty()),
-                task_id: ctx::arg_opt_str(&args, "task_id").filter(|s| !s.is_empty()),
                 brief: ctx::arg_opt_str(&args, "brief"),
                 parent_id: ctx::arg_opt_str(&args, "parent_id"),
                 strict: args["strict"].as_bool().unwrap_or(false),
@@ -2495,8 +2436,6 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     }
     crate::browser::forget_agent(ctx, &id);
     crate::terminals::forget_agent(ctx, &id);
-    // Its tasks must not stay handed to an agent that no longer exists.
-    crate::board::unassign_removed_agent(ctx, &id);
     ctx.db.exec("DELETE FROM agents WHERE id=?1", [&id])?;
     let _ = ctx.db.exec("DELETE FROM agent_queue WHERE agent_id=?1", [&id]);
     for k in ["agent_error", "agent_seq", "agent.retry", "agent_workplan"] {
@@ -3039,7 +2978,7 @@ mod tests {
         // No providers configured: resolve fails, nothing is created.
         assert!(spawn(&ctx, SpawnReq {
             name: Some("lion".into()), role: None, model: Some("nope/x".into()), repo_id: None,
-            task_id: None, brief: None, parent_id: None, strict: false, base: None, route_reason: None
+            brief: None, parent_id: None, strict: false, base: None, route_reason: None
         })
         .is_err());
         assert!(ctx.db.query("SELECT * FROM agents", []).unwrap().is_empty());
@@ -3103,15 +3042,15 @@ mod tests {
     fn helper_scope_follows_routing() {
         let ctx = routing_fixture();
         // Off: only the parent's model.
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("a/m1"), None, false).is_ok());
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("b/m1"), None, false).is_err());
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("a/m1"), false).is_ok());
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("b/m1"), false).is_err());
         set_routing(&ctx, &["b", "u"]);
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("b/m1"), None, false).is_ok());
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("c/m1"), None, false).is_err());
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("u/m1"), None, false).is_err(), "untrusted never allowed");
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("b/m1"), false).is_ok());
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("c/m1"), false).is_err());
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("u/m1"), false).is_err(), "untrusted never allowed");
         // Strict parents never route.
-        assert!(helper_scope(&ctx, "slead", Some("r"), Some("b/m1"), None, true).is_err());
-        assert!(helper_scope(&ctx, "slead", Some("r"), Some("u/m1"), None, true).is_ok());
+        assert!(helper_scope(&ctx, "slead", Some("r"), Some("b/m1"), true).is_err());
+        assert!(helper_scope(&ctx, "slead", Some("r"), Some("u/m1"), true).is_ok());
     }
 
     #[tokio::test]
@@ -3249,7 +3188,7 @@ mod tests {
         send(&ctx, &id, "next turn").await.unwrap();
         runtimes().lk().remove(&id);
         assert_eq!(get_row(&ctx, &id).unwrap()["model_ref"], "a/m2");
-        assert!(helper_scope(&ctx, "lead", Some("r"), Some("a/m2"), None, false).is_ok());
+        assert!(helper_scope(&ctx, "lead", Some("r"), Some("a/m2"), false).is_ok());
         assert!(seen.lk()[0].starts_with("PATCH /sessions/s1 {\"model\":\"a/m2\"}"));
         assert!(seen.lk()[1].starts_with("POST /sessions/s1/messages "));
     }

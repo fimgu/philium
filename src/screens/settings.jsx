@@ -228,7 +228,7 @@ function PlaybooksSection(props) {
   async function loadPlaybooks() {
     setPbErr("");
     try {
-      const list = (await rpc("board.playbooks", {}, { local: true })) ?? [];
+      const list = (await rpc("playbooks.list", {}, { local: true })) ?? [];
       setItems(list);
       const hit = list.find((p) => p.job === selectedJob()) || list[0];
       if (hit) {
@@ -245,7 +245,7 @@ function PlaybooksSection(props) {
     setSelectedJob(job);
     setPbErr("");
     try {
-      const p = await rpc("board.playbook_get", { job }, { local: true });
+      const p = await rpc("playbooks.get", { job }, { local: true });
       setCurrentPb(p);
       setDraftBody(p?.body ?? "");
     } catch (e) {
@@ -259,7 +259,7 @@ function PlaybooksSection(props) {
     setPbBusy(true);
     setPbErr("");
     try {
-      const updated = await rpc("board.playbook_set", { job, body: draftBody() }, { local: true });
+      const updated = await rpc("playbooks.set", { job, body: draftBody() }, { local: true });
       setCurrentPb(updated);
       setDraftBody(updated?.body ?? draftBody());
       await loadPlaybooks();
@@ -280,7 +280,7 @@ function PlaybooksSection(props) {
     setPbBusy(true);
     setPbErr("");
     try {
-      const reset = await rpc("board.playbook_reset", { job }, { local: true });
+      const reset = await rpc("playbooks.reset", { job }, { local: true });
       if (custom) {
         setSelectedJob("commit");
         await loadPlaybooks();
@@ -324,7 +324,7 @@ function PlaybooksSection(props) {
     setPbBusy(true);
     setPbErr("");
     try {
-      await rpc("board.playbook_set", { job, body }, { local: true });
+      await rpc("playbooks.set", { job, body }, { local: true });
       setCreating(false);
       setSelectedJob(job);
       await loadPlaybooks();

@@ -17,7 +17,8 @@ mod access_fs;
 mod agents;
 mod attention;
 mod agentshell;
-mod board;
+mod mail;
+mod playbooks;
 mod github;
 mod review;
 use review::pr_review;
@@ -211,7 +212,7 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "terminals" => terminals::call(&ctx, m, args).await,
         "workspace" => workspace::call(&ctx, m, args).await,
         "agents" => agents::call(&ctx, m, args).await,
-        "board" => board::call(&ctx, m, args).await,
+        "playbooks" => playbooks::call(&ctx, m, args).await,
         "github" => github::call(&ctx,m,args).await,
         "pr_review" => pr_review::call(&ctx, m, args).await,
         "environments" => environments::call(m, args).await,
@@ -461,7 +462,7 @@ fn main() {
                 ("agents", agents::init),
                 // After agents: every agent is stopped now, so nothing builds while caches are trimmed.
                 ("storage", storage::init),
-                ("board", board::init),
+                ("mail", mail::init),
                 ("browser", browser::init),
                 ("stats", stats::init),
                 ("usage", account_usage::init),

@@ -58,17 +58,6 @@ CREATE TABLE IF NOT EXISTS worktrees (
   agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
   path TEXT NOT NULL UNIQUE, branch TEXT NOT NULL, base_commit TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS tasks (
-  id TEXT PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'todo', priority TEXT NOT NULL DEFAULT 'normal',
-  owner_agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
-  lease_expires_at INTEGER, repo_id TEXT REFERENCES repos(id) ON DELETE SET NULL,
-  pr_url TEXT, playbook TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-  board_cleared INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS task_deps (
-  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  depends_on TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  PRIMARY KEY (task_id, depends_on));
 CREATE TABLE IF NOT EXISTS agent_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -80,9 +69,6 @@ CREATE TABLE IF NOT EXISTS agent_mail_delivery (
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, from_agent TEXT NOT NULL, to_target TEXT NOT NULL,
   body TEXT NOT NULL, guard_findings TEXT, read_at INTEGER, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS leases (
-  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
-  expires_at INTEGER NOT NULL, UNIQUE (kind, key));
 CREATE TABLE IF NOT EXISTS resources (
   id TEXT PRIMARY KEY, agent_id TEXT, kind TEXT NOT NULL, handle TEXT NOT NULL,
   meta TEXT, state TEXT NOT NULL DEFAULT 'live', created_at INTEGER NOT NULL,
@@ -108,8 +94,6 @@ CREATE TABLE IF NOT EXISTS events (
   agent_id TEXT, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS worktrees_agent_state ON worktrees(agent_id, state);
 CREATE INDEX IF NOT EXISTS worktrees_repo_state ON worktrees(repo_id, state);
-CREATE INDEX IF NOT EXISTS tasks_repo_status ON tasks(repo_id, status);
-CREATE INDEX IF NOT EXISTS tasks_status_lease ON tasks(status, lease_expires_at);
 CREATE INDEX IF NOT EXISTS resources_agent_state ON resources(agent_id, state);
 CREATE INDEX IF NOT EXISTS resources_kind_handle_state ON resources(kind, handle, state);
 CREATE INDEX IF NOT EXISTS terminals_agent_state ON terminals(agent_id, state);
@@ -382,8 +366,6 @@ mod tests {
         for expected in [
             "worktrees_agent_state",
             "worktrees_repo_state",
-            "tasks_repo_status",
-            "tasks_status_lease",
             "resources_agent_state",
             "resources_kind_handle_state",
             "terminals_agent_state",

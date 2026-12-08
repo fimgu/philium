@@ -32,7 +32,7 @@ export default function CheckoutHome(props) {
       return {data};
     } catch (e) { return {error:String(e?.message || e)}; }
   });
-  for (const topic of ['agents:changed','board:changed','workspace:changed','reaper:changed']) {
+  for (const topic of ['agents:changed','workspace:changed','reaper:changed']) {
     useVisibleEvent(topic, () => refetch(), { debounceMs: 300 });
   }
   const [prReviews, {refetch: refetchPrReviews}] = createResource(() =>
@@ -97,7 +97,6 @@ export default function CheckoutHome(props) {
       <div class="home-stats" style={{ 'margin-bottom': 0 }}>
         <Stat label="Agents" value={(d().agents ?? []).length} sub={`${(d().agents ?? []).filter(a => a.state === 'running').length} working`} />
         <Stat label="Needs you" value={needsYouCount()} sub={needsYouCount() ? 'action needed' : 'all clear'} />
-        <Stat label="Tasks" value={(d().tasks ?? []).length} sub={`${(d().tasks ?? []).filter(t => t.status === 'in_review').length} in review`} />
         <Stat label="Worktrees" value={(d().worktrees ?? []).length} sub="isolated branches" />
       </div>
       <Show when={needsYouCount() > 0}>
@@ -132,9 +131,6 @@ export default function CheckoutHome(props) {
         </section>
       </Show>
       <div class="checkout-grid">
-        <Records title="Tasks" rows={d().tasks} empty="No open tasks." action={link('Board','board')}>
-          {t => <div class="checkout-row" style={{ cursor: 'pointer' }} onClick={() => go('board', { id: t.id })}><span class="grow ellipsis">{t.title}</span><span class="row"><Badge tone={t.blocked ? 'danger' : t.status === 'in_review' ? 'accent' : ''}>{TASK_STATUS[t.status] ?? t.status}</Badge><Show when={t.owner || t.assigned}><AgentChip name={t.owner || t.assigned} /></Show></span></div>}
-        </Records>
         <Records title="Agents" rows={d().agents} empty="No agents." action={link('Agents','agents')}>
           {a => <div class="checkout-row" style={{ cursor: 'pointer' }} onClick={() => go('agents', { id: a.id })}><span class="row"><Dot state={AGENT_STATE[a.state]?.[0] ?? ''} /><AgentChip name={a.name} /></span><small>{AGENT_STATE[a.state]?.[1] ?? a.state}</small></div>}
         </Records>
