@@ -33,6 +33,7 @@ mod gateway;
 mod guard;
 mod hunks;
 mod locks;
+mod authors;
 mod inspect;
 mod hal;
 mod library;
@@ -889,6 +890,10 @@ mod e2e {
         assert!(!wt.join("b.txt").exists(), "a held file is refused");
         let told = ctx.db.query("SELECT body FROM events WHERE kind='file_lock_busy' AND agent_id=?1", [&ids[1]]).unwrap();
         assert!(told.iter().any(|r| r["body"].as_str().unwrap().contains("\"holder\":\"other\"")), "{told:?}");
+        // The tree's Changes view, from any member, credits a.txt to the helper that wrote it.
+        let diff = agents::call(&ctx, "diff", json!({ "id": ids[1] })).await.unwrap();
+        let groups = diff["groups"].as_array().unwrap();
+        assert!(groups.iter().any(|g| g["agents"] == json!(["helper-a"]) && g["files"] == json!(["a.txt"])), "{diff}");
         for id in &ids { agents::stop(&ctx, id, "stopped"); }
         crate::locks::release("other");
         server.abort(); up.abort();

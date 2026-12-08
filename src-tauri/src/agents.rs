@@ -1370,6 +1370,12 @@ fn apply_event(
             }
             flush_now = true;
         }
+        // Who changed which file in the tree's checkout, for the per-agent Changes view.
+        "file.changed" => {
+            if let (Some(path), Some(row)) = (ev["path"].as_str(), get_row(ctx, id)) {
+                crate::authors::record(ctx, &checkout_owner(ctx, id), path, row["name"].as_str().unwrap_or(id));
+            }
+        }
         "turn.failed" => {
             ctx.log_event("agent_turn_failed", Some(id), &json!({ "error": ev["error"] }));
             let error = ev["error"].as_str().map(str::to_string).unwrap_or_else(|| ev["error"].to_string());
@@ -2489,13 +2495,29 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
                 other => other,
             }
         }
+        // The whole tree's changes: helpers share the root's checkout, so any member shows the
+        // same diff, split into groups by the agent that changed each file.
         "diff" => {
-            let id = id()?;
-            let wt = ctx.db.query("SELECT id FROM worktrees WHERE agent_id=?1 AND state='active' LIMIT 1", [&id])?;
-            match wt.first().and_then(|w| w["id"].as_str()) {
-                Some(w) => crate::workspace::call(ctx, "diff", json!({ "worktree_id": w })).await,
-                None => Ok(json!({ "stat": "", "patch": "" })),
+            let owner = checkout_owner(ctx, &id()?);
+            let wt = ctx.db.query("SELECT id FROM worktrees WHERE agent_id=?1 AND state='active' LIMIT 1", [&owner])?;
+            let Some(w) = wt.first().and_then(|w| w["id"].as_str()) else { return Ok(json!({ "stat": "", "patch": "", "groups": [] })) };
+            let mut out = crate::workspace::call(ctx, "diff", json!({ "worktree_id": w, "render": args["render"] })).await?;
+            let mut groups = crate::authors::group(ctx, &owner, out["patch"].as_str().unwrap_or(""));
+            // Each group through delta too, when delta rendered the whole (it is installed).
+            if groups.len() == 1 {
+                groups[0]["delta"] = out["delta"].clone();
+            } else if out["delta"].is_string() {
+                groups = tokio::task::spawn_blocking(move || {
+                    for g in &mut groups {
+                        if let Ok((ansi, _)) = crate::inspect::render_delta(g["patch"].as_str().unwrap_or("")) {
+                            g["delta"] = json!(ansi);
+                        }
+                    }
+                    groups
+                }).await.map_err(|e| e.to_string())?;
             }
+            out["groups"] = json!(groups);
+            Ok(out)
         }
         _ => Err(format!("unknown agents.{method}")),
     }
@@ -2533,6 +2555,7 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     }
     crate::browser::forget_agent(ctx, &id);
     crate::terminals::forget_agent(ctx, &id);
+    crate::authors::forget(ctx, &id);
     ctx.db.exec("DELETE FROM agents WHERE id=?1", [&id])?;
     ctx.or_log(ctx.db.exec("DELETE FROM agent_queue WHERE agent_id=?1", [&id]));
     for k in ["agent_error", "agent_seq", "agent.retry", "agent_workplan"] {

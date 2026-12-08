@@ -183,6 +183,18 @@ function Checkpoints(props) {
   );
 }
 
+const lineClass = (l) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "pd-file" : l.startsWith("@@") ? "pd-hunk" : l.startsWith("+") ? "pd-add" : l.startsWith("-") ? "pd-del" : "");
+
+function DiffBody(props) {
+  return (
+    <Show when={props.delta} fallback={
+      <pre class="conv-pre plain-diff">{(props.patch ?? "").split("\n").map((l) => <div class={lineClass(l)}>{l || " "}</div>)}</pre>
+    }>
+      <AnsiDiff text={props.delta} keepScroll fitLines={props.stacked} />
+    </Show>
+  );
+}
+
 function Changes(props) {
   const [diff, { refetch }] = createResource(() => props.id, (id) => rpc("agents.diff", { id, render: "delta" }).catch((e) => ({ error: String(e) })));
   const a = () => props.agent;
@@ -198,11 +210,13 @@ function Changes(props) {
   createEffect(() => { if (visible() && stale) { stale = false; refetch(); } });
   onCleanup(() => clearTimeout(timer));
   const summary = () => (diff()?.stat ?? "").trim().split("\n").filter((l) => /files? changed/.test(l)).pop() ?? "";
-  const lineClass = (l) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") ? "pd-file" : l.startsWith("@@") ? "pd-hunk" : l.startsWith("+") ? "pd-add" : l.startsWith("-") ? "pd-del" : "");
+  // Labelled per agent once someone in the tree changed a file. Each group is its own delta
+  // render; without delta the plain diff is split the same way.
+  const labelled = () => (diff()?.groups ?? []).some((g) => g.agents?.length) && (!diff().delta || diff().groups.every((g) => g.delta));
   return (
     <div class="page-body changes-body">
       <div class="row" style={{ "margin-bottom": "8px", "flex-wrap": "wrap" }}>
-        <span class="small dim grow">{summary() || "Changes since this agent started"}</span>
+        <span class="small dim grow">{summary() || "Changes in this tree's checkout since it started"}</span>
         <Button size="sm" variant="ghost" onClick={() => props.onOpenShell ? props.onOpenShell() : go("terminals")}>
           <Icon name="terminal" size={12} /> Terminal
         </Button>
@@ -211,10 +225,18 @@ function Changes(props) {
       <Show when={diff() && !diff().error && !diff().patch}><Empty title="No changes yet" /></Show>
       <Show when={diff()?.truncated || diff()?.delta_truncated}><p class="small dim">Too large to show in full. Open a terminal for the rest.</p></Show>
       <Show when={diff()?.patch}>
-        <Show when={diff().delta} fallback={
-          <pre class="conv-pre plain-diff">{(diff().patch ?? "").split("\n").map((l) => <div class={lineClass(l)}>{l || " "}</div>)}</pre>
-        }>
-          <AnsiDiff text={diff().delta} keepScroll />
+        <Show when={labelled()} fallback={<DiffBody patch={diff().patch} delta={diff().delta} />}>
+          <For each={diff().groups}>
+            {(g) => (
+              <section class="changes-group">
+                <div class="row gap-4 changes-by">
+                  <span class="small">{g.agents?.length ? g.agents.join(", ") : "Not by an agent (shell or person)"}</span>
+                  <span class="xs faint grow">{g.files.length} {g.files.length === 1 ? "file" : "files"}</span>
+                </div>
+                <DiffBody patch={g.patch} delta={g.delta} stacked />
+              </section>
+            )}
+          </For>
         </Show>
       </Show>
       <details class="changes-tools" onToggle={(e) => setToolsOpen(e.currentTarget.open)}>

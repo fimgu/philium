@@ -166,7 +166,7 @@ export const SHOWCASE = {
   "agents.get": agents[0],
   "agents.names": ["badger", "newt", "kite", "lynx"],
   "agents.events": baseEvents,
-  "agents.diff": { patch: diffText, stat: " src/api/checkout/route.ts | 14 +++++++++++++-\n src/lib/rate-limit.ts      | 14 ++++++++++++++\n 2 files changed, 27 insertions(+), 1 deletion(-)" },
+  "agents.diff": { patch: diffText, groups: diffText.split(/(?=^diff --git )/m).map((patch, i) => ({ agents: [i ? "otter" : "lion"], files: [patch.match(/ b\/(\S+)/)[1]], patch })), stat: " src/api/checkout/route.ts | 14 +++++++++++++-\n src/lib/rate-limit.ts      | 14 ++++++++++++++\n 2 files changed, 27 insertions(+), 1 deletion(-)" },
   "agents.shell": "term0",
   "agents.get_effort": "high",
   "terminals.list": terms,

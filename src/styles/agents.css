@@ -576,6 +576,9 @@ details.msg summary { cursor: pointer; display: flex; align-items: center; gap: 
 /* Changes tab: the diff fills the tab, like `git diff` through delta. */
 .changes-body { display: flex; flex-direction: column; min-height: 0; }
 .changes-body > div[aria-label="Read-only Delta diff"] { flex: 1 1 auto; min-height: 320px; border-radius: 6px; overflow: hidden; }
+.changes-group { margin-bottom: 12px; }
+.changes-group > div[aria-label="Read-only Delta diff"] { border-radius: 6px; }
+.changes-by { padding: 4px 2px 6px; border-bottom: 1px solid var(--border, rgba(127,127,127,.25)); margin-bottom: 6px; }
 .plain-diff { max-height: none; flex: 1 1 auto; white-space: pre; overflow: auto; color: var(--text); }
 .plain-diff .pd-add { background: #9ece6a16; color: #b5e08a; }
 .plain-diff .pd-del { background: #f7768e16; color: #f7a0b0; }

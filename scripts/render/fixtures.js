@@ -132,10 +132,18 @@ export const POPULATED = {
     { type: "tool.started", seq: 1001 + i * 2, call_id: `browser-call-${i}`, tool: `mcp_philium_${tool}`, arguments: tool === "browser_snapshot" ? {} : { url: "https://example.com/permission-test" } },
     { type: "permission.requested", seq: 1002 + i * 2, request_id: `browser-perm-${i}`, call_id: `browser-call-${i}`, action: "mcp", resource: `philium/${tool}` },
   ])],
-  "agents.diff": {
-    stat: " src/lib/rate-limit.ts | 6 ++++--\n 1 file changed, 4 insertions(+), 2 deletions(-)",
-    patch: "diff --git a/src/lib/rate-limit.ts b/src/lib/rate-limit.ts\n--- a/src/lib/rate-limit.ts\n+++ b/src/lib/rate-limit.ts\n@@ -1,6 +1,8 @@\n export function limit(key, max) {\n-  const n = hits.get(key) ?? 0;\n-  return n < max;\n+  const now = Date.now();\n+  const n = (hits.get(key) ?? []).filter((t) => now - t < WINDOW).length;\n+  hits.set(key, [...(hits.get(key) ?? []), now]);\n+  return n < max;\n }\n",
-  },
+  "agents.diff": (() => {
+    const a = "diff --git a/src/lib/rate-limit.ts b/src/lib/rate-limit.ts\n--- a/src/lib/rate-limit.ts\n+++ b/src/lib/rate-limit.ts\n@@ -1,6 +1,8 @@\n export function limit(key, max) {\n-  const n = hits.get(key) ?? 0;\n-  return n < max;\n+  const now = Date.now();\n+  const n = (hits.get(key) ?? []).filter((t) => now - t < WINDOW).length;\n+  hits.set(key, [...(hits.get(key) ?? []), now]);\n+  return n < max;\n }\n";
+    const b = "diff --git a/src/lib/rate-limit.test.ts b/src/lib/rate-limit.test.ts\n--- a/src/lib/rate-limit.test.ts\n+++ b/src/lib/rate-limit.test.ts\n@@ -3,2 +3,5 @@\n test(\"limits\", () => {\n   expect(limit(\"k\", 1)).toBe(true);\n+  // A window, not a lifetime count.\n+  vi.advanceTimersByTime(WINDOW);\n+  expect(limit(\"k\", 1)).toBe(true);\n });\n";
+    return {
+      stat: " src/lib/rate-limit.test.ts | 3 +++\n src/lib/rate-limit.ts      | 6 ++++--\n 2 files changed, 7 insertions(+), 2 deletions(-)",
+      patch: a + b,
+      groups: [
+        { agents: ["lion"], files: ["src/lib/rate-limit.ts"], patch: a },
+        { agents: ["lion-tests"], files: ["src/lib/rate-limit.test.ts"], patch: b },
+      ],
+    };
+  })(),
   "agents.shell": "term0",
   "terminals.list": terms,
   "terminals.buffer": { data: Buffer.from("\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m cargo test -q\r\nrunning 112 tests\r\n........................................\r\ntest result: \x1b[32mok\x1b[0m. 112 passed; 0 failed\r\n\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m git status -s\r\n M src/screens/agents.jsx\r\n?? src/ui/termview.jsx\r\n\x1b[38;5;110mlion\x1b[38;5;244m lion $\x1b[0m ").toString("base64") },

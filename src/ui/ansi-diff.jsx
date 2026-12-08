@@ -26,5 +26,8 @@ export function AnsiDiff(props) {
   });
   createEffect(on(() => props.text, write, { defer: true }));
   onCleanup(() => { observer?.disconnect(); term?.dispose(); term = null; });
-  return <div ref={el} aria-label="Read-only Delta diff" style={{ flex: 1, "min-height": "240px", overflow: "hidden" }} />;
+  return <div ref={el} aria-label="Read-only Delta diff" style={props.fitLines
+    // Sized to its content (up to a cap) when stacked with others, e.g. per-agent groups.
+    ? { height: `${Math.min(480, Math.max(48, (props.text ?? "").split("\n").length * 17 + 8))}px`, overflow: "hidden" }
+    : { flex: 1, "min-height": "240px", overflow: "hidden" }} />;
 }
