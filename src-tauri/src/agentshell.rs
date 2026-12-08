@@ -1,8 +1,11 @@
-//! One persistent, visible shell per agent.
+//! One persistent, visible shell per agent tree (issue #5, item 34).
 //!
-//! `shell_run` types the command into the agent's own bash (a normal Philium
-//! terminal, so the human watches it live and can type too). State carries
-//! over between commands (cd, exports, venvs), like a real terminal.
+//! `shell_run` types the command into the tree's bash (a normal Philium
+//! terminal, so the human watches it live and can type too). Every agent that
+//! shares the tree's checkout types into the same shell: commands queue, one
+//! at a time, so output stays readable, and each typed line starts with
+//! `__by <agent>;` so the person sees who ran it. State carries over between
+//! commands (cd, exports, venvs), like a real terminal.
 //! Completion is detected with private OSC markers emitted by the shell:
 //! a DEBUG trap prints START before the first command of a line and
 //! PROMPT_COMMAND prints DONE;<exit code> when the prompt returns. Terminal
@@ -25,22 +28,46 @@ struct Slot {
     id: Option<String>,
     /// Stream offset of a command that timed out and may still be running.
     pending: Option<u64>,
+    /// The agent whose command that is.
+    pending_by: Option<String>,
 }
 #[derive(Default)]
 struct Shell {
     // UI metadata must never wait for a running command.
     current: Mutex<Option<String>>,
+    /// The agent whose command is typed in and not yet finished (readable without waiting).
+    running_by: Mutex<Option<String>>,
     command: tokio::sync::Mutex<Slot>,
 }
 type Slots = Mutex<HashMap<String, Arc<Shell>>>;
 static S: OnceLock<Slots> = OnceLock::new();
-fn slot(agent: &str, shell: &str) -> Arc<Shell> {
-    S.get_or_init(Default::default).lk().entry(format!("{agent}\0{shell}")).or_default().clone()
+fn slot(tree: &str, shell: &str) -> Arc<Shell> {
+    S.get_or_init(Default::default).lk().entry(format!("{tree}\0{shell}")).or_default().clone()
+}
+
+/// The shell owner for `agent`: its tree's checkout owner (Strict agents own their own).
+pub fn tree_of(ctx: &Ctx, agent: &str) -> String {
+    crate::agents::checkout_owner(ctx, agent)
+}
+
+/// A stopped agent's unfinished command in its tree's shells is interrupted (Ctrl-C), so it
+/// stops at once and the others' queue moves on.
+pub fn interrupt_agent(ctx: &Arc<Ctx>, agent: &str) {
+    let prefix = format!("{}\0", tree_of(ctx, agent));
+    let shells: Vec<_> = S.get_or_init(Default::default).lk().iter()
+        .filter(|(key, _)| key.starts_with(&prefix)).map(|(_, s)| s.clone()).collect();
+    for shell in shells {
+        if shell.running_by.lk().as_deref() == Some(agent) {
+            if let Some(id) = shell.current.lk().clone() {
+                ctx.or_log(crate::terminals::write(ctx, &id, b"\x03"));
+            }
+        }
+    }
 }
 
 /// Poll the command, not the lifetime of its persistent bash process.
 pub fn command_status(ctx: &Arc<Ctx>, agent: &str, id: &str) -> Option<Value> {
-    let prefix = format!("{agent}\0");
+    let prefix = format!("{}\0", tree_of(ctx, agent));
     let shells: Vec<_> = S.get_or_init(Default::default).lk().iter()
         .filter(|(key, _)| key.starts_with(&prefix)).map(|(_, s)| s.clone()).collect();
     for shell in shells {
@@ -77,7 +104,8 @@ fn rc(name: &str) -> String {
          PS1='\\[\\e[38;5;110m\\]{name}\\[\\e[38;5;244m\\] \\W \\$\\[\\e[0m\\] '\n\
          __ph_s=\n\
          __ph_prompt() {{ local rc=$?; printf \"\\033]6973;d;%s\\007\" \"$rc\"; __ph_s=; }}\n\
-         trap '[ -z \"$__ph_s\" ] && [ \"$BASH_COMMAND\" != __ph_prompt ] && {{ __ph_s=1; printf \"\\033]6973;s\\007\"; }}' DEBUG\n\
+         __by() {{ :; }}\n\
+         trap '[ -z \"$__ph_s\" ] && case \"$BASH_COMMAND\" in __ph_prompt|__by\\ *) ;; *) __ph_s=1; printf \"\\033]6973;s\\007\";; esac' DEBUG\n\
          PROMPT_COMMAND=__ph_prompt\n"
     )
 }
@@ -109,11 +137,17 @@ fn quote(p: &std::path::Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// Open the tree's shell when it is not running, in the tree owner's environment (or the
+/// caller's while the owner is stopped).
 async fn ensure(ctx: &Arc<Ctx>, agent: &str, shell: &str, s: &mut Slot) -> Result<String, String> {
     if let Some(id) = s.id.as_ref().filter(|id| crate::terminals::alive(ctx, id)) {
         return Ok(id.clone());
     }
-    let rt = crate::agents::runtime(agent).ok_or("agent not running")?;
+    let tree = tree_of(ctx, agent);
+    let (agent, rt) = match crate::agents::runtime(&tree) {
+        Some(rt) => (tree.as_str(), rt),
+        None => (agent, crate::agents::runtime(agent).ok_or("agent not running")?),
+    };
     let scratch = crate::sandbox::scratch_dir(ctx, &rt.name);
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let rcfile = scratch.join(".philium-bashrc");
@@ -149,15 +183,17 @@ async fn ensure(ctx: &Arc<Ctx>, agent: &str, shell: &str, s: &mut Slot) -> Resul
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    *slot(agent, shell).current.lk() = Some(id.clone());
+    *slot(&tree, shell).current.lk() = Some(id.clone());
     s.id = Some(id.clone());
     s.pending = None;
+    s.pending_by = None;
+    *slot(&tree, shell).running_by.lk() = None;
     Ok(id)
 }
 
 /// Open (or return) a named shell. Errors explain why it could not start.
 pub async fn open(ctx: &Arc<Ctx>, agent: &str, shell: &str) -> Result<String, String> {
-    let sl = slot(agent, shell);
+    let sl = slot(&tree_of(ctx, agent), shell);
     let mut s = sl.command.lock().await;
     ensure(ctx, agent, shell, &mut s).await
 }
@@ -169,7 +205,7 @@ pub async fn prewarm(ctx: &Arc<Ctx>, agent: &str) {
 
 /// The agent's main shell, opening it if the agent runs. None when stopped.
 pub async fn current(ctx: &Arc<Ctx>, agent: &str, shell: &str, open: bool) -> Option<String> {
-    let sl = slot(agent, shell);
+    let sl = slot(&tree_of(ctx, agent), shell);
     let current = sl.current.lk().clone();
     if let Some(id) = current.filter(|id| crate::terminals::alive(ctx, id)) {
         return Some(id);
@@ -190,32 +226,48 @@ fn foreground_budget(requested: Duration) -> Duration {
 pub async fn run(ctx: &Arc<Ctx>, agent: &str, shell: &str, command: &str, cwd: Option<PathBuf>, timeout: Duration) -> Result<Value, String> {
     let timeout = foreground_budget(timeout);
     let deadline = Instant::now() + timeout;
-    let sl = slot(agent, shell);
+    let sl = slot(&tree_of(ctx, agent), shell);
+    // Queued behind the tree's other commands (the lock is first come, first served).
     let mut s = tokio::time::timeout(timeout, sl.command.lock())
         .await
-        .map_err(|_| "this shell is busy with another command. Use another shell (shell_open), or background=true for long-running commands.")?;
+        .map_err(|_| "the tree's shell is busy with another agent's command. Retry later, use another shell (shell_open), or background=true for long-running commands.")?;
     let id = ensure(ctx, agent, shell, &mut s).await?;
     // A previous response returned early or was cancelled. Never enqueue a
     // retry behind an unfinished command: report its terminal immediately.
-    if let Some(from) = s.pending {
-        if crate::terminals::since(ctx, &id, from).and_then(|b| parse(&b)).is_some() {
+    // Another agent's unfinished command is waited for, within the budget.
+    while let Some(from) = s.pending {
+        if crate::terminals::since(ctx, &id, from).and_then(|b| parse(&b)).is_some() || !crate::terminals::alive(ctx, &id) {
             s.pending = None;
+            s.pending_by = None;
+            *sl.running_by.lk() = None;
+        } else if s.pending_by.as_deref().is_some_and(|by| by != agent) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        } else if s.pending_by.as_deref().is_some_and(|by| by != agent) {
+            let by = s.pending_by.as_deref().and_then(|by| crate::agents::get_row(ctx, by)).and_then(|r| r["name"].as_str().map(str::to_string)).unwrap_or_default();
+            return Err(format!("the tree's shell \"{shell}\" is still running {by}'s command (terminal {id}). Retry later, use another shell (shell_open), or background=true."));
         } else {
             return Err(format!(
                 "shell \"{shell}\" is still running the previous command (terminal {id}). Do not retry it. Use shell_read to watch it, shell_write to answer it or \"\\u0003\" to interrupt, or shell_kill to reset the shell."
             ));
         }
     }
+    let id = ensure(ctx, agent, shell, &mut s).await?;
     let from = crate::terminals::total(ctx, &id).ok_or("the shell is gone")?;
+    let by = crate::agents::get_row(ctx, agent).and_then(|r| r["name"].as_str().map(str::to_string)).filter(|n| crate::agents::valid_name(n));
     let mut line = match &cwd {
         Some(d) => format!("cd {} && {}", quote(d), command.trim_end()),
         None => command.trim_end().to_string(),
     };
+    if let Some(by) = by {
+        line = format!("__by {by}; {line}");
+    }
     line.push('\n');
     crate::terminals::write(ctx, &id, line.as_bytes())?;
     // Persist before the first await so dropping this request cannot forget
     // the live command and let a retry type into its input.
     s.pending = Some(from);
+    s.pending_by = Some(agent.to_string());
+    *sl.running_by.lk() = Some(agent.to_string());
     let mut scan_offset = from;
     let mut last_total = from;
     loop {
@@ -232,6 +284,8 @@ pub async fn run(ctx: &Arc<Ctx>, agent: &str, shell: &str, command: &str, cwd: O
                     };
                     if let Some((out, code)) = parse(&buf) {
                         s.pending = None;
+                        s.pending_by = None;
+                        *sl.running_by.lk() = None;
                         return Ok(json!({
                             "terminal": id,
                             "exit_code": code,
@@ -253,6 +307,8 @@ pub async fn run(ctx: &Arc<Ctx>, agent: &str, shell: &str, command: &str, cwd: O
             let buf = crate::terminals::since(ctx, &id, from).unwrap_or_default();
             if let Some((out, code)) = parse(&buf) {
                 s.pending = None;
+                s.pending_by = None;
+                *sl.running_by.lk() = None;
                 return Ok(json!({
                     "terminal": id,
                     "exit_code": code,
@@ -266,6 +322,8 @@ pub async fn run(ctx: &Arc<Ctx>, agent: &str, shell: &str, command: &str, cwd: O
             } else {
                 s.id = None;
                 s.pending = None;
+                s.pending_by = None;
+                *sl.running_by.lk() = None;
             }
             let partial = buf.windows(START.len()).position(|w| w == START).map_or(&buf[..], |i| &buf[i + START.len()..]);
             return Ok(json!({
@@ -304,6 +362,49 @@ mod tests {
         assert!(parse(b"sleep 5\r\n\x1b]6973;s\x07").is_none());
         // DONE without its terminator yet.
         assert!(parse(b"x\r\n\x1b]6973;s\x07\x1b]6973;d;1").is_none());
+    }
+
+    /// A tree's agents type into one shell: commands queue, are labelled, and a stopped
+    /// agent's command is interrupted so the queue moves on.
+    #[tokio::test]
+    async fn a_tree_shares_one_labelled_shell() {
+        let ctx = Ctx::test();
+        for (id, name, of) in [("t-root", "lead", None), ("t-help", "helper", Some("t-root"))] {
+            ctx.db.exec("INSERT INTO agents(id,name,model_ref,created_at,last_active_at,checkout_of) VALUES(?1,?2,'p/m',0,0,?3)", rusqlite::params![id, name, of]).unwrap();
+        }
+        assert_eq!(tree_of(&ctx, "t-help"), "t-root");
+        let dir = std::env::temp_dir().join(format!("phsh-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rcfile = dir.join("rc");
+        std::fs::write(&rcfile, rc("lead")).unwrap();
+        let id = crate::terminals::open(&ctx, crate::terminals::Opts {
+            title: "t".into(),
+            command: Some(vec!["/bin/bash".into(), "--noprofile".into(), "--rcfile".into(), rcfile.to_string_lossy().into(), "-i".into()]),
+            cwd: dir.clone(), env: vec![], agent_id: Some("t-root".into()),
+        }).unwrap();
+        for _ in 0..200 {
+            if crate::terminals::since(&ctx, &id, 0).is_some_and(|b| parse(&b).is_some()) { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let sl = slot("t-root", MAIN);
+        *sl.current.lk() = Some(id.clone());
+        sl.command.lock().await.id = Some(id.clone());
+        assert_eq!(current(&ctx, "t-help", MAIN, false).await.as_deref(), Some(id.as_str()), "the helper sees the tree's shell");
+        let first = { let c = ctx.clone(); tokio::spawn(async move { run(&c, "t-root", MAIN, "sleep 0.4; echo one", None, Duration::from_secs(5)).await }) };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let second = run(&ctx, "t-help", MAIN, "echo two", None, Duration::from_secs(5)).await.unwrap();
+        let first = first.await.unwrap().unwrap();
+        assert_eq!((first["output"].as_str(), second["output"].as_str()), (Some("one"), Some("two")), "{first} {second}");
+        let shown = text(&crate::terminals::since(&ctx, &id, 0).unwrap());
+        assert!(shown.contains("__by lead; sleep 0.4") && shown.contains("__by helper; echo two"), "{shown}");
+        // A stopped helper's long command is interrupted; the lead's next one runs.
+        let long = run(&ctx, "t-help", MAIN, "sleep 30", None, Duration::from_millis(300)).await.unwrap();
+        assert_eq!(long["running"], true);
+        interrupt_agent(&ctx, "t-help");
+        let next = run(&ctx, "t-root", MAIN, "echo three", None, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(next["output"], "three", "{next}");
+        crate::terminals::kill(&ctx, &id).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Real bash with the real rc file: exit codes, persistent state, multi-line.

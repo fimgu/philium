@@ -281,7 +281,7 @@ fn shared_instructions(strict: bool) -> String {
          \n\
          ## Tools\n\
          - Code: search with `rg` and `git grep` through `shell_run`, then read a bounded range rather than a whole file. Use `git diff` to see what you changed.\n\
-         - Commands: `shell_run` types into your persistent shell. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
+         - Commands: `shell_run` types into your tree's persistent shell, shared with your lead and helpers. Run builds, test suites and servers with `background=true` and poll `shell_read`. A running result or a transport error does not mean the command stopped: read the terminal before starting it again. Check `exit_code` before reporting a result. `shell_open {name}` gives a second shell.\n\
          - Web pages: use your browser, not curl. `browser_open`, then `browser_snapshot` for the page and numbered refs, then `browser_click` / `browser_type` / `browser_press`. Snapshot again after each navigation. The person approves browser calls; respect a denial. For GitHub issues, PRs, and repositories, use `gh` in `shell_run` (pre-authenticated for this repo's GitHub account) instead of `browser_open`.\n\
          - External access: call `access_request` to ask the person for read-only access to another repo, folder, or file (docs, images, PDFs, repo context, or cross-repo `communicate` with agents there). Use `access_list`, `fs_list`, `fs_search`, `fs_read` (and `fs_write` only if explicitly granted on a non-repo folder), or pass `repo` to `agent_status`.\n\
          - People: `mail_send` / `mail_read` for messages. `mail_send` to `\"you\"` reaches the person. Jobs like commit, open_pr, review_pr and release: `playbook_get` first and follow it. Finished work lands as a GitHub pull request.\n\
@@ -1012,6 +1012,7 @@ fn on_hal_exit(ctx: &Arc<Ctx>, id: &str, hal: &Arc<Hal>, reason: &str) {
     crate::mcp::revoke(id);
     crate::locks::release(id);
     crate::access::cleanup_agent(ctx, id);
+    crate::agentshell::interrupt_agent(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     hal.stop();
     set_state(ctx, id, "failed");
@@ -1655,6 +1656,7 @@ pub fn stop(ctx: &Arc<Ctx>, id: &str, state: &str) {
     crate::mcp::revoke(id);
     crate::locks::release(id);
     crate::access::cleanup_agent(ctx, id);
+    crate::agentshell::interrupt_agent(ctx, id);
     crate::terminals::kill_agent(ctx, id);
     set_state(ctx, id, state);
 }

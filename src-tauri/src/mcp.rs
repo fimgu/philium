@@ -164,7 +164,7 @@ pub fn tool_list() -> Vec<Value> {
         t("agent_status", "Status of workspace agents, or agents in a granted external repo (`repo`, requires `communicate` scope), or one by name.", json!({ "name": s, "repo": s }), &[]),
         t("agent_stop", "Stop a helper agent you spawned.", json!({ "name": s }), &["name"]),
         t("file_locks", "Files in your tree's shared checkout that an agent is editing right now, and who. An edit to a file someone else holds is refused; it frees when their turn ends.", json!({}), &[]),
-        t("shell_run", "Run a command in your persistent interactive shell (bash), visible live to the human. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id and wait_s: 60 until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
+        t("shell_run", "Run a command in your tree's persistent interactive shell (bash), visible live to the human. Your lead and its helpers share it: commands queue one at a time and each is labelled with its agent, so do not cd away or leave state others trip on. State carries over (cd, exports, venvs). Waits at most 30 seconds, or timeout_secs if shorter, then returns terminal, running, finished, output and exit_code. A running response is NOT failure: do not retry the command. Poll shell_read with the terminal id and wait_s: 60 until finished, and check exit_code. Pass shell to use another shell. Use background=true for builds, test suites, dev servers and watchers to return a terminal id immediately.",
           json!({ "command": s, "cwd": s, "timeout_secs": i, "background": b, "title": s, "shell": s }), &["command"]),
         t("shell_open", "Open another persistent shell by name (for example \"dev\" or \"tests\") when your main shell is busy or you want a separate session. Use the name with shell_run's shell argument. Returns the terminal id.",
           json!({ "name": s }), &["name"]),
@@ -214,11 +214,12 @@ fn agent_row(ctx: &Ctx, agent: &str) -> Result<Value, String> {
     crate::agents::get_row(ctx, agent).ok_or_else(|| "unknown agent".to_string())
 }
 
-/// Terminal ids an agent may touch: only its own.
+/// Terminal ids an agent may touch: its own and its tree's shared ones.
 fn own_terminal(ctx: &Ctx, agent: &str, id: &str) -> Result<(), String> {
     let rows = ctx.db.query("SELECT agent_id FROM terminals WHERE id=?1", [id])?;
+    let tree = crate::agentshell::tree_of(ctx, agent);
     match rows.first() {
-        Some(r) if r["agent_id"].as_str() == Some(agent) => Ok(()),
+        Some(r) if r["agent_id"].as_str().is_some_and(|a| a == agent || a == tree) => Ok(()),
         Some(_) => Err("that terminal belongs to someone else".into()),
         None => Err("no such terminal".into()),
     }
@@ -385,8 +386,8 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
             Ok(json!({ "shell": name, "terminal": id }))
         }
         "shell_list" => Ok(json!(ctx.db.query(
-            "SELECT id,title,state,exit_code,created_at FROM terminals WHERE agent_id=?1 ORDER BY created_at DESC LIMIT 50",
-            [agent],
+            "SELECT id,title,state,exit_code,created_at FROM terminals WHERE agent_id IN (?1,?2) ORDER BY created_at DESC LIMIT 50",
+            [agent, &crate::agentshell::tree_of(ctx, agent)],
         )?)),
         "shell_read" => {
             let id = arg(&a, "id")?;
