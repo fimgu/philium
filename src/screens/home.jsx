@@ -1,12 +1,11 @@
 // Home: what is running, what needs you, and how much it costs.
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { createResource } from "../lib/resource.js";
-import { Page, Button, Badge, Dot, Empty, Stat, Card, toast } from "../ui/kit.jsx";
+import { Page, Button, Badge, Dot, Empty, Card, toast } from "../ui/kit.jsx";
 import { Icon } from "../ui/icons.jsx";
 import { AgentChip } from "../ui/agent-chip.jsx";
 import { SpawnModal } from "../ui/spawn-modal.jsx";
 import { rpc, fmt } from "../lib/rpc.js";
-import { costLabel } from "../lib/cost.js";
 import { go } from "../lib/nav.js";
 import { useStore, activeRepoId } from "../lib/store.js";
 import { useVisibleEvent } from "../lib/visibility.js";
@@ -15,19 +14,7 @@ import CheckoutHome from "./checkout-home.jsx";
 import { setupSteps, setupVisible } from "../lib/setup-steps.js";
 import "../styles/home.css";
 
-const n = (x) => {
-  const num = Number(x);
-  if (!Number.isFinite(num)) return "0";
-  return num >= 1e6 ? `${(num / 1e6).toFixed(1)}M` : num >= 1e3 ? `${(num / 1e3).toFixed(1)}k` : String(Math.round(num));
-};
 const bytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(0)} MB` : `${Math.round((b ?? 0) / 1e3)} KB`);
-const guardCount = (ga) => {
-  if (typeof ga === "number") return Number.isFinite(ga) ? ga : 0;
-  if (ga && typeof ga === "object") {
-    return Object.entries(ga).reduce((sum, [k, v]) => (k === "pass" ? sum : sum + (Number(v) || 0)), 0);
-  }
-  return 0;
-};
 
 function Section(props) {
   return (
@@ -52,7 +39,6 @@ function GlobalHome() {
   const repos = store.repos;
   const [proposals, pr] = createResource(() => rpc("reaper.proposals").catch(() => []));
   const [leaked, lk] = createResource(() => rpc("reaper.ledger", { state: "leaked" }).catch(() => []));
-  const [stats, st] = createResource(() => rpc("stats.summary", { range: "24h" }).catch(() => null));
   const [events, ev] = createResource(() => rpc("app.events", { limit: 30 }).catch(() => []));
   const [disk] = createResource(() => rpc("app.disk").catch(() => null));
   const [spawn, setSpawn] = createSignal(false);
@@ -80,7 +66,7 @@ function GlobalHome() {
   const setHideSetup = (v) => { setHideSetupRaw(v); localStorage.setItem("philium.hideSetup", v ? "1" : "0"); };
 
   useVisibleEvent("agents:changed", () => ev.refetch(), { debounceMs: 300 });
-  useVisibleEvent("event", () => { ev.refetch(); st.refetch(); }, { debounceMs: 300 });
+  useVisibleEvent("event", () => ev.refetch(), { debounceMs: 300 });
   useVisibleEvent("reaper:proposals", () => pr.refetch(), { debounceMs: 200 });
   useVisibleEvent("reaper:changed", () => { pr.refetch(); lk.refetch(); }, { debounceMs: 200 });
   useVisibleEvent("agents:changed", () => lk.refetch(), { debounceMs: 300 });
@@ -90,7 +76,6 @@ function GlobalHome() {
   const failed = createMemo(() => (agents() ?? []).filter((a) => a.state === "failed"));
 
   const guardHits = createMemo(() => (events() ?? []).filter((e) => /guard|blocked|denied/.test(e.kind)));
-  const totals = () => stats()?.totals ?? {};
   const diskTotal = () => Object.values(disk() ?? {}).reduce((s, v) => s + (v.bytes ?? 0), 0);
   const attention = () => waiting().length + (proposals() ?? []).length + (leaked() ?? []).length + failed().length;
 
@@ -126,10 +111,6 @@ function GlobalHome() {
           <span><b>{plural(working().length, "agent")}</b> working</span>
           <span class="home-sep" aria-hidden="true">/</span>
           <span class={attention() ? "home-warn" : ""}><b>{attention()}</b> {attention() === 1 ? "needs" : "need"} you</span>
-          <Show when={costLabel(totals()) !== "–"}>
-            <span class="home-sep" aria-hidden="true">/</span>
-            <span class="dim">{costLabel(totals())} today</span>
-          </Show>
         </div>
         <form class="home-launch" onSubmit={quickLaunch}>
           <Icon name="plus" size={13} />
@@ -259,14 +240,6 @@ function GlobalHome() {
           </div>
         </Show>
       </Section>
-
-      <div class="home-stats">
-        <Stat label="Live agents" value={live().length} sub={`${(agents() ?? []).length} total`} />
-        <Stat label="Requests (24h)" value={n(totals().requests)} sub={totals().error_rate ? `${(totals().error_rate * 100).toFixed(1)}% errors` : "no errors"} />
-        <Stat label="Tokens (24h)" value={n((totals().tokens_in ?? 0) + (totals().tokens_out ?? 0))} sub={totals().avg_tps ? `${totals().avg_tps.toFixed(0)} tok/s avg` : ""} />
-        <Stat label="Cost (24h)" value={costLabel(totals())} sub={totals().unpriced_requests ? `${totals().unpriced_requests} unpriced` : ""} />
-        <Stat label="Secrets removed" value={n(guardCount(totals().guard_actions))} sub="24h · gateway" />
-      </div>
 
       <div class="home-grid">
         <Section title="Recent activity" action={<Button size="sm" variant="ghost" onClick={() => go("activity")}>Model requests</Button>}>

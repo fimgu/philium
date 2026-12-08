@@ -29,7 +29,6 @@ const SCREENS = [
   { id: "skills", label: "Skills", icon: "spark", group: "workbench", load: () => import("./screens/skills.jsx") },
   { id: "providers", label: "Providers", icon: "key", group: "system", load: () => import("./screens/providers.jsx") },
   { id: "repos", label: "Repos", icon: "repo", group: "system", load: () => import("./screens/repos.jsx") },
-  { id: "stats", label: "Stats", icon: "stats", group: "system", load: () => import("./screens/stats.jsx") },
   { id: "activity", label: "Activity", icon: "activity", group: "system", load: () => import("./screens/activity.jsx") },
   { id: "chat", label: "Chat", icon: "chat", group: "system", load: () => import("./screens/chat.jsx") },
 ];

@@ -176,23 +176,6 @@ const rows = Array.from({ length: 400 }, (_, i) => {
     guard: i % 29 === 0 ? "redacted" : "", guard_actions: i % 29 === 0 ? 1 : 0,
   };
 });
-const statRow = (name, i, extra = {}) => ({ id: name, name, agent: name, provider: name, provider_id: name, model: name, requests: 900 - i * 31, tokens_in: 4.8e6 - i * 1.5e5, tokens_out: 7.1e5 - i * 2e4, input_tokens: 4.8e6 - i * 1.5e5, output_tokens: 7.1e5 - i * 2e4, cost: +(24 - i * 0.7).toFixed(2), avg_ttft_ms: 380 + i * 23, avg_tps: 72 - i, error_rate: (i % 5) * 0.004, guard_actions: i % 4, ...extra });
-const points = Array.from({ length: 24 * 7 }, (_, i) => {
-  const h = i % 24, busy = h > 8 && h < 20;
-  return { t: now - (168 - i) * hr, ts: now - (168 - i) * hr, requests: 20 + (busy ? 80 : 6) + Math.floor(rnd() * 40), tokens_in: 1e5 + (busy ? 6e5 : 4e4) * rnd(), tokens_out: 2e4 + (busy ? 9e4 : 5e3) * rnd(), cost: +((busy ? 2.2 : 0.3) * rnd()).toFixed(2) };
-});
-const insightsModels = models.filter((m) => m.enabled).map((m, i) => ({
-  provider_id: m.provider_id, model: m.model_id, requests: 900 - i * 55, p50_ttft_ms: 300 + i * 60, p95_ttft_ms: 1400 + i * 200, avg_tps: 80 - i * 3, cache_hit: m.provider_id === "local" ? null : +(0.75 - i * 0.04).toFixed(2),
-  error_rate: (i % 4) * 0.006, cost: m.price_in && !["claude", "chatgpt", "google"].includes(m.provider_id) ? +(9 - i * 0.4).toFixed(2) : 0, included: ["claude", "chatgpt", "google"].includes(m.provider_id) ? 900 - i * 55 : 0, priced: 0, tokens_in: 4e6 - i * 2e5, tokens_out: 7e5 - i * 3e4,
-}));
-const insights = {
-  ...POPULATED["stats.insights"],
-  totals: { requests: 9842, errors: 61, tokens_in: 4.1e7, tokens_out: 6.3e6, tokens_cached: 2.7e7, cost: 186.4 },
-  spend: { today: { cost: 21.42, requests: 1288, unpriced: 40, included: 1010 }, week: { cost: 186.4, requests: 9842, unpriced: 320, included: 7700 }, month: { cost: 702.9, requests: 40210, unpriced: 1400, included: 31002 } },
-  models: insightsModels,
-  repos: repos.map((r, i) => ({ id: r.id, name: r.name, requests: 2400 - i * 210, tokens: 9e6 - i * 7e5, cost: +(48 - i * 4).toFixed(1) })),
-  agents: agents.slice(0, 25).map((a, i) => ({ id: a.name, name: a.name, requests: 600 - i * 20, tokens: 3e6 - i * 1e5, cost: +(18 - i * 0.6).toFixed(1) })),
-};
 const win = (name, used, resetIn, extra = {}) => ({ name, scope: "account", used_percent: used, resets_at: Math.floor(now / 1000) + resetIn, models: [], projected_full_at: null, ...extra });
 const usageAccounts = {
   checked_at: now,
@@ -283,14 +266,6 @@ export const FULL = {
   "reaper.ledger": POPULATED["reaper.ledger"],
   "activity.list": rows,
   "activity.quotas": SHOWCASE["activity.quotas"],
-  "stats.summary": {
-    totals: { requests: 9842, tokens_in: 4.1e7, tokens_out: 6.3e6, cost: 186.4, error_rate: 0.006, avg_tps: 66, avg_ttft_ms: 402, guard_actions: 34, unpriced_requests: 320, tokens_cached: 2.7e7 },
-    by_agent: agents.slice(0, 25).map((a, i) => statRow(a.name, i)),
-    by_provider: provs.map((p, i) => statRow(p.id, i * 3)),
-    by_model: models.filter((m) => m.enabled).map((m, i) => statRow(m.model_id, i * 2, { provider_id: m.provider_id })),
-  },
-  "stats.timeseries": points,
-  "stats.insights": insights,
   "usage.accounts": usageAccounts,
   "skills.list": skills,
   "mcp.servers_list": mcp,

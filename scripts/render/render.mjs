@@ -25,7 +25,7 @@ const sets = opt("sets", "empty,populated,failing,slow,huge").split(",");
 const overlap = args.includes("--overlap");
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIZES = [[1440, 900], [1280, 800]];
-const SCREENS = ["home", "agents", "review", "chat", "terminals", "browser", "skills", "repos", "activity", "stats", "providers", "settings"];
+const SCREENS = ["home", "agents", "review", "chat", "terminals", "browser", "skills", "repos", "activity", "providers", "settings"];
 const serveOnly = args.includes("--serve");
 const dist = serveOnly
   ? path.resolve(here, "../../dist-fixture")
@@ -538,19 +538,6 @@ for (const setName of sets) {
           return out;
         });
         for (const b of hits) problems.push(`${setName} ${w}x${h} ${s}: ${b}`);
-      }
-      if (s === "stats" && setName === "populated") {
-        try {
-          await page.waitForFunction(() => {
-            const card = (name) => document.querySelector(`article[aria-label="${name} usage"]`)?.textContent ?? "";
-            const models = document.querySelector('table[aria-label="Models"]')?.textContent ?? "";
-            return card("Claude").includes("5-hour window") && /Resets in \d/.test(card("Claude"))
-              && card("ChatGPT").includes("35% used") && card("ChatGPT").includes("Banked resets")
-              && !document.querySelector('table[aria-label="Provider usage"]')
-              && models.includes("On plan") && !models.includes("$0.000")
-              && document.querySelector('.st-activity .segmented');
-          }, { timeout: 3000 });
-        } catch (e) { problems.push(`${w} Stats live account usage and activity: ${e.message}`); }
       }
       if (setName === 'populated') {
         const live = { settings: checkMcpLive, skills: checkSkillsLive }[s];

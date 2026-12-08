@@ -87,8 +87,6 @@ const baseEvents = [
   tev(22, "assistant.completed", { text: "" }),
 ];
 
-const statRow = (name, i, extra = {}) => ({ id: name, name, agent: name, provider: name, provider_id: name, model: name, requests: 480 - i * 70, tokens_in: 2.4e6 - i * 3.1e5, tokens_out: 4.1e5 - i * 5e4, input_tokens: 2.4e6 - i * 3.1e5, output_tokens: 4.1e5 - i * 5e4, cost: +(18.4 - i * 2.7).toFixed(2), avg_ttft_ms: 380 + i * 70, p50_ttft_ms: 340 + i * 60, avg_tps: 72 - i * 6, error_rate: i * 0.004, guard_actions: i % 3, ...extra });
-const points = Array.from({ length: 24 }, (_, i) => ({ t: now - (24 - i) * hr, ts: now - (24 - i) * hr, requests: 18 + Math.round(14 * Math.sin(i / 3.2) + 14) + (i > 8 && i < 19 ? 22 : 0), tokens_in: 60000 + i * 4200 + (i % 5) * 9000, tokens_out: 11000 + i * 700, cost: +(0.6 + (i % 6) * 0.22 + (i > 8 && i < 19 ? 0.9 : 0)).toFixed(2) }));
 const rows = Array.from({ length: 30 }, (_, i) => ({
   id: 900 - i, ts: now - i * 47000, agent: ["lion", "otter", "heron", "ibis", "wren"][i % 5], provider: ["claude", "chatgpt", "claude", "local", "chatgpt"][i % 5],
   model: ["claude-opus-5-5", "gpt-6.1", "claude-sonnet-5-5", "qwen3-coder", "gpt-6.1"][i % 5], status: 200, ttft_ms: 280 + (i * 37) % 400,
@@ -188,14 +186,6 @@ export const SHOWCASE = {
     ],
   },
   "activity.list": rows,
-  "stats.summary": {
-    totals: { requests: 1842, tokens_in: 9.6e6, tokens_out: 1.42e6, cost: 61.37, error_rate: 0.004, avg_tps: 68, avg_ttft_ms: 395, guard_actions: 3, unpriced_requests: 210, tokens_cached: 6.05e6, p50_ttft_ms: 352 },
-    by_agent: ["lion", "otter", "heron", "ibis", "wren"].map((n, i) => statRow(n, i)),
-    by_provider: ["claude", "chatgpt", "local"].map((n, i) => statRow(n, i)),
-    by_model: [["claude-opus-5-5", "claude"], ["gpt-6.1", "chatgpt"], ["claude-sonnet-5-5", "claude"], ["qwen3-coder", "local"]].map(([n, p], i) => statRow(n, i, { provider_id: p })),
-  },
-  "stats.timeseries": points,
-  "stats.efficiency": { cached_share: 0.63, cache_available: true, output_input_ratio: 0.15, cost_per_: 0.033 },
   "skills.list": {
     global_dir: "~/.philium/skills",
     skills: [

@@ -218,7 +218,6 @@ async fn rpc_inner(app: &App, method: String, args: Option<Value>) -> Result<Val
         "environments" => environments::call(m, args).await,
         "browser" => browser::call(&ctx, m, args).await,
         "sandbox" => sandbox::call(&ctx, m, args).await,
-        "stats" => stats::call(&ctx, m, args).await,
         "usage" => account_usage::call(&ctx, m, args).await,
         "routing" => routing::call(&ctx, m, args).await,
         "storage" => storage::call(&ctx, m, args).await,

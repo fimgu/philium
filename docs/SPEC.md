@@ -40,7 +40,7 @@ Design goals, in priority order:
 | F10 | Built-in interactive browser panel that agents can drive and the user can watch and take over. |
 | F11 | Resource ledger: processes, containers, kind clusters, ports, worktrees, branches, temp dirs per agent. |
 | F12 | Teardown on agent finish, with a global toggle: **auto** or **ask**. Crash-recovery sweep at startup. |
-| F13 | Statistics: tokens, cost, TPS, latency, cache hits, errors, guard hits, by provider/model/agent/repo/day. |
+| F13 | Removed (issue #5). Per-request usage is still recorded; spend shows inside reviews and agent trees. |
 | F14 | Removed (issue #5). Agents search code with `rg`/`git grep` in their shell. |
 | F15 | Approvals: risky actions (push, delete, network, writes outside the workspace) show what will happen before you allow them. |
 | F16 | Removed (issue #5). |
@@ -601,7 +601,7 @@ Tools inside the sandbox get `HTTPS_PROXY` pointing at the egress proxy. A tool 
 
 ```
 <app data dir>/            macOS: ~/Library/Application Support/app.philium
-  philium.db                SQLite: agents, tasks, messages, leases, ledger, stats
+  philium.db                SQLite: agents, messages, ledger, requests
   hal.yaml                 generated, 0600
   activity/                request metadata, rotated
   terminals/               spilled terminal buffers, rotated
@@ -666,7 +666,7 @@ Removed (issue #5).
 | Phase | Scope |
 |---|---|
 | 1 | SolidJS and design system, provider setup with live models (F1, F2), SQLite store |
-| 2 | Terminal Manager and MCP shell (F9), stats page (F13) |
+| 2 | Terminal Manager and MCP shell (F9) |
 | 3 | Workspace Manager, repo view, ledger and reaper (F7, F8, F11, F12) |
 | 4 | Named agents, mail, PR landing and playbooks (F4 to F6, 6.3) |
 | 5 | Browser (F10), code graph (F14), strict mode |

@@ -478,7 +478,6 @@ export default function Providers() {
   return (
     <Page title="Providers" sub="Keys stay in the local vault; agents receive gateway tokens only."
       actions={<>
-        <Button variant="ghost" onClick={() => go("stats")}>Usage in Philium</Button>
         <Button variant="primary" onClick={() => setForm({})}><Icon name="plus" /> Add provider</Button>
       </>}>
       <Show when={list() && list().length === 0}>

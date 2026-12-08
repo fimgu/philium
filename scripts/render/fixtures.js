@@ -14,9 +14,6 @@ export const EMPTY = {
   "providers.default": "",
   "providers.models": [],
   "activity.quotas": {},
-  "stats.summary": { totals: { requests: 0 }, by_agent: [], by_provider: [], by_model: [] },
-  "stats.timeseries": { points: [] },
-  "stats.efficiency": {},
   "hal GET /sessions": [],
 };
 
@@ -40,8 +37,6 @@ for (let i = 0; i < 24; i++) rows.push({
   input_tokens: 1200 + i * 50, output_tokens: 300 + i * 10, tokens_in: 1200 + i * 50, tokens_out: 300 + i * 10,
   cost: i % 3 === 2 ? null : 0.01 * (i + 1), guard: i % 7 === 0 ? "redacted" : "", guard_actions: i % 7 === 0 ? 1 : 0, duration_ms: 1500 + i * 30, avg_tps: 55, started_ms: now - i * 40000,
 });
-const statRow = (name, i) => ({ id: name, name, agent: name, provider: name, provider_id: name, model: name, requests: 120 - i * 20, tokens_in: 90000 - i * 10000, tokens_out: 24000 - i * 3000, input_tokens: 90000 - i * 10000, output_tokens: 24000 - i * 3000, cost: 4.2 - i, avg_ttft_ms: 420 + i * 90, avg_tps: 60 - i * 5, error_rate: i * 0.01, guard_actions: i });
-const points = Array.from({ length: 24 }, (_, i) => ({ t: now - (24 - i) * 3600000, ts: now - (24 - i) * 3600000, requests: 10 + ((i * 7) % 13), tokens_in: 8000 + i * 600, tokens_out: 2000 + i * 100, cost: 0.2 + (i % 5) * 0.1 }));
 
 const tev = (seq, type, o) => ({ seq, type, ...o });
 const chatEvents = [
@@ -74,20 +69,6 @@ const usageAccounts = {
     { provider_id: "local", provider_name: "Local Ollama", kind: "openai_chat", account: null, plan: null, enabled: true, stale: false, limit_reached: false, error: "Connection refused", key_status: null,
       windows: [], banked_resets: null, details: [], last_used_ms: null, fetched_at: now - 12000 },
   ],
-};
-const insights = {
-  range: "24h",
-  totals: { requests: 382, errors: 4, tokens_in: 1.2e6, tokens_out: 3.4e5, tokens_cached: 7.1e5, cost: 0.84 },
-  spend: { today: { cost: 3.42, requests: 88, unpriced: 2, included: 61 }, week: { cost: 12.8, requests: 342, unpriced: 12, included: 230 }, month: { cost: 41.06, requests: 1310, unpriced: 30, included: 902 } },
-  models: [
-    { provider_id: "claude", model: "claude-opus-5-5", requests: 140, p50_ttft_ms: 820, p95_ttft_ms: 2400, avg_tps: 61.2, cache_hit: 0.71, error_rate: 0.007, cost: 0, included: 140, priced: 0, tokens_in: 6.1e5, tokens_out: 1.6e5 },
-    { provider_id: "chatgpt", model: "gpt-6.1", requests: 120, p50_ttft_ms: 540, p95_ttft_ms: 1900, avg_tps: 74.5, cache_hit: 0.48, error_rate: 0.017, cost: 0, included: 120, priced: 0, tokens_in: 4.4e5, tokens_out: 1.2e5 },
-    { provider_id: "local", model: "qwen3-coder", requests: 82, p50_ttft_ms: 190, p95_ttft_ms: 600, avg_tps: 38.1, cache_hit: null, error_rate: 0.061, cost: 0, included: 0, priced: 0, tokens_in: 1.5e5, tokens_out: 0.6e5 },
-    { provider_id: "openrouter", model: "deepseek-v4", requests: 40, p50_ttft_ms: 610, p95_ttft_ms: 1500, avg_tps: 52.0, cache_hit: 0.2, error_rate: 0, cost: 0.84, included: 0, priced: 40, tokens_in: 1.1e5, tokens_out: 0.3e5 },
-  ],
-  heatmap: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 18 && d !== 2 && d !== 3 ? ((h * 7 + d * 3) % 11) + 2 : h > 20 ? (h + d) % 3 : 0))),
-  repos: [{ id: "r1", name: "philium", requests: 220, tokens: 9.1e5, cost: 8.2 }, { id: "r2", name: "jcode", requests: 90, tokens: 4.4e5, cost: 3.9 }, { id: null, name: null, requests: 32, tokens: 1.1e5, cost: 0.7 }],
-  agents: [{ id: "lion", name: "lion", requests: 150, tokens: 7.2e5, cost: 6.1 }, { id: "otter", name: "otter", requests: 110, tokens: 5.0e5, cost: 4.4 }, { id: "heron", name: "heron", requests: 82, tokens: 2.3e5, cost: 2.3 }],
 };
 const provs = [
   { id: "claude", name: "Claude", kind: "claude_oauth", signed_in: true, trusted: true, enabled: true, guard: "redact", model_count: 6, account: { email: "demo@philium.dev", plan: "Max" }, models_cached_at: now },
@@ -194,13 +175,6 @@ export const POPULATED = {
       windows: [{ label: "7d", used_percent: 28, resets_at: Math.floor(now / 1000) + 259200 }],
     },
   },
-  "stats.summary": {
-    totals: { requests: 342, tokens_in: 1.2e6, tokens_out: 3.4e5, cost: 12.8, priced: 100, included: 230, error_rate: 0.012, avg_tps: 58, avg_ttft_ms: 410, guard_actions: 7, unpriced_requests: 12 },
-    by_agent: ["lion", "otter", "heron"].map(statRow), by_provider: ["claude", "chatgpt", "local"].map(statRow), by_model: ["claude-opus-5-5", "gpt-6.1", "qwen3-coder"].map(statRow),
-  },
-  "stats.timeseries": points,
-  "stats.efficiency": [],
-  "stats.insights": insights,
   "usage.accounts": usageAccounts,
   "hal GET /sessions": sessions,
   "hal GET /sessions/s1/events": chatEvents,

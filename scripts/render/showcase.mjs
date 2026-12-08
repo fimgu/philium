@@ -77,7 +77,7 @@ const openAgent = async (page) => {
   await sleep(200);
 };
 
-for (const s of ["home", "skills", "stats", "terminals"]) {
+for (const s of ["home", "skills", "terminals"]) {
   const page = await open(s);
   await sleep(400);
   if (s === "skills") { await clickText(page, "button", "nextjs-conventions"); await sleep(500); }
