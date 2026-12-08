@@ -471,10 +471,10 @@ pub fn create_worktree(
         .is_ok();
         if path.exists() || branch_exists {
             let _=ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,state,created_at) VALUES(?1,?2,?3,?4,?5,?6,'failed',?7)",params![id,repo_id,agent_id,handle,branch,base_commit,now()]);
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE resources SET state='leaked' WHERE id=?1",
                 [&resource],
-            );
+            ));
             ctx.log_event(
                 "workspace:partial_create",
                 agent_id,
@@ -488,8 +488,8 @@ pub fn create_worktree(
     }
     if let Err(e) = ctx.db.exec("INSERT INTO worktrees(id,repo_id,agent_id,path,branch,base_commit,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![id,repo_id,agent_id,handle,branch,base_commit,now()]) {
         let removed = git(repo_path, &["worktree","remove","--force",&handle]);
-        if removed.is_ok() { let _ = git(repo_path, &["branch","-D",&branch]); crate::reaper::release(ctx,&resource); }
-        else { let _ = ctx.db.exec("UPDATE resources SET state='leaked' WHERE id=?1", [&resource]); }
+        if removed.is_ok() { ctx.or_log(git(repo_path, &["branch","-D",&branch])); crate::reaper::release(ctx,&resource); }
+        else { ctx.or_log(ctx.db.exec("UPDATE resources SET state='leaked' WHERE id=?1", [&resource])); }
         return Err(e);
     }
     ctx.db.exec(
@@ -555,9 +555,9 @@ fn warm_standby_async(ctx: Arc<Ctx>, repo_id: String) {
             {
                 return;
             }
-            let _ = git(&repo_dir, &["worktree", "remove", "--force", &standby_str]);
+            crate::ctx::or_warn(git(&repo_dir, &["worktree", "remove", "--force", &standby_str]));
         }
-        let _ = git(&repo_dir, &["worktree", "add", "--detach", &standby_str, &base_commit]);
+        crate::ctx::or_warn(git(&repo_dir, &["worktree", "add", "--detach", &standby_str, &base_commit]));
     });
 }
 pub fn worktree_status(ctx: &Arc<Ctx>, id: &str) -> Result<Value, String> {
@@ -689,10 +689,10 @@ pub fn remove_worktree(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<(), Stri
     {
         // The safety check above uses the configured integration target, not the main checkout's HEAD.
         if let Err(e) = git(repo_path, &["branch", "-D", branch]) {
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE resources SET state='leaked' WHERE kind='worktree' AND handle=?1",
                 [text(&w, "path")?],
-            );
+            ));
             return Err(e);
         }
     }

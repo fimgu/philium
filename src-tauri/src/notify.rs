@@ -73,7 +73,7 @@ pub fn on_event(ctx: &Ctx, agent_id: &str, agent_name: &str, ev: &Value) {
     }
     let (title, body) = text(kind, agent_name);
     use tauri_plugin_notification::NotificationExt;
-    let _ = h.notification().builder().title(title).body(body).show();
+    crate::ctx::or_warn(h.notification().builder().title(title).body(body).show());
 }
 
 #[cfg(test)]

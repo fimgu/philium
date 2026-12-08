@@ -179,10 +179,10 @@ pub fn release(ctx: &Arc<Ctx>, id: &str) {
         ctx.log_event("reaper:error", None, &json!({"id":id,"error":e}));
         return;
     }
-    let _ = ctx.db.exec(
+    ctx.or_log(ctx.db.exec(
         "UPDATE teardown_proposals SET state='released' WHERE resource_id=?1 AND state='pending'",
         [id],
-    );
+    ));
     ctx.log_event("reaper:release", None, &json!({"id":id}));
     ctx.emit("reaper:changed", json!({"id":id}));
 }

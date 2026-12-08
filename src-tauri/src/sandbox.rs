@@ -437,10 +437,10 @@ pub fn host_allowed(list: &[String], host: &str) -> bool {
 
 fn log_conn(ctx: &Arc<Ctx>, agent: &str, host: &str, port: u16, allowed: bool, bytes: u64) {
     let ts = crate::db::now();
-    let _ = ctx.db.exec(
+    ctx.or_log(ctx.db.exec(
         "INSERT INTO sandbox_egress(id,ts,agent,host,port,allowed,bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         rusqlite::params![crate::db::new_id(), ts, agent, host, port as i64, allowed as i64, bytes as i64],
-    );
+    ));
     ctx.emit("sandbox:egress", json!({"agent": agent, "host": host, "port": port, "allowed": allowed, "bytes": bytes, "ts": ts}));
 }
 
@@ -661,7 +661,7 @@ async fn test_profile(ctx: &Arc<Ctx>) -> Result<Value, String> {
     srv.abort();
     let _ = std::fs::remove_file(&outside);
     let _ = std::fs::remove_dir_all(&probe);
-    let _ = ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("setting.{ALLOW_KEY}.{agent}")]);
+    ctx.or_log(ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("setting.{ALLOW_KEY}.{agent}")]));
     invalidate_allowlist_cache();
     revoke(agent);
     Ok(json!({"ok": all, "probes": out}))

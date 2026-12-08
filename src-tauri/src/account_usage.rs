@@ -420,10 +420,10 @@ fn sample_and_project(ctx: &Ctx, a: &mut Account, now: i64) {
         ).unwrap_or_default();
         let s: Vec<(i64, f64)> = rows.iter().filter_map(|r| Some((r["ts"].as_i64()?, r["pct"].as_f64()?))).collect();
         if !a.stale && s.last().is_none_or(|(t, _)| now - t >= SAMPLE_EVERY_MS) {
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "INSERT OR IGNORE INTO usage_samples(provider_id, window, ts, pct, resets_at) VALUES(?1,?2,?3,?4,?5)",
                 rusqlite::params![a.provider_id, w.name, now, w.used_percent, w.resets_at.map(|r| r as i64)],
-            );
+            ));
         }
         w.projected_full_at = project(&s, w.used_percent, now, w.resets_at);
     }

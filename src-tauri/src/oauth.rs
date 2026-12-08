@@ -86,7 +86,7 @@ pub fn init_claude_version(ctx: &Arc<Ctx>) {
     }
     let pctx = ctx.clone();
     let _ = persist_cell().set(Box::new(move |v| {
-        let _ = pctx.db.kv_set(CLAUDE_VERSION_KEY, v);
+        pctx.or_log(pctx.db.kv_set(CLAUDE_VERSION_KEY, v));
     }));
     let at: i64 = ctx.db.kv_get(CLAUDE_VERSION_AT_KEY).and_then(|s| s.parse().ok()).unwrap_or(0);
     if crate::db::now() - at < 86_400 {
@@ -99,8 +99,8 @@ pub fn init_claude_version(ctx: &Arc<Ctx>) {
         let Ok(v) = r.json::<Value>().await else { return };
         if let Some(ver) = v["version"].as_str().filter(|s| version_tuple(s).is_some()) {
             set_claude_cli_version(ver);
-            let _ = ctx.db.kv_set(CLAUDE_VERSION_KEY, &claude_cli_version());
-            let _ = ctx.db.kv_set(CLAUDE_VERSION_AT_KEY, &crate::db::now().to_string());
+            ctx.or_log(ctx.db.kv_set(CLAUDE_VERSION_KEY, &claude_cli_version()));
+            ctx.or_log(ctx.db.kv_set(CLAUDE_VERSION_AT_KEY, &crate::db::now().to_string()));
         }
     });
 }
@@ -577,7 +577,7 @@ async fn finish(ctx: &Arc<Ctx>, id: &str, kind: Kind, mut creds: Creds) -> Resul
     let (c, id2) = (ctx.clone(), id.to_string());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        let _ = crate::providers::refresh_models(&c, &id2).await;
+        c.or_log(crate::providers::refresh_models(&c, &id2).await);
     });
     Ok(())
 }

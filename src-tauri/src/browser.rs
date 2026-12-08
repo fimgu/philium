@@ -409,7 +409,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         }
         "hide" | "show" => {
             for id in ids(&args) {
-                let _ = set_visible(ctx, &id, method == "show");
+                set_visible(ctx, &id, method == "show")?;
             }
             Ok(Value::Null)
         }

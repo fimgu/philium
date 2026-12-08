@@ -450,7 +450,7 @@ fn main() {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                     let c = c_wal.clone();
-                    let _ = tokio::task::spawn_blocking(move || c.db.with(|x| x.execute_batch("PRAGMA wal_checkpoint(PASSIVE);"))).await;
+                    let _ = tokio::task::spawn_blocking(move || c.or_log(c.db.with(|x| x.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")))).await;
                 }
             });
 

@@ -512,7 +512,7 @@ pub fn record_learned_efforts(ctx: &Ctx, provider_id: &str, model_id: &str, leve
         .collect();
     map.insert(model_id.to_string(), opts);
     if let Ok(s) = serde_json::to_string(&map) {
-        let _ = ctx.db.kv_set(&format!("models_efforts.{provider_id}"), &s);
+        ctx.or_log(ctx.db.kv_set(&format!("models_efforts.{provider_id}"), &s));
         ctx.notify("providers");
         ctx.emit("providers:changed", json!({ "id": provider_id }));
     }
@@ -888,7 +888,7 @@ async fn refresh_models_inner(ctx: &Arc<Ctx>, id: &str, emit: bool) -> Result<(V
         }
     }
     let efforts_json = if efforts_map.is_empty() {
-        let _ = ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("models_efforts.{id}")]);
+        ctx.or_log(ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("models_efforts.{id}")]));
         None
     } else {
         let s = serde_json::to_string(&efforts_map).unwrap_or_default();
@@ -997,7 +997,7 @@ pub fn ensure_oauth_provider(ctx: &Ctx, id: &str, kind: Kind) -> Result<(), Stri
 /// Old CLI-wrapped providers become OAuth kinds that need a fresh sign-in.
 pub fn migrate_legacy(ctx: &Ctx) {
     for (old, new, url) in [("claude_code", "claude_oauth", CLAUDE_UPSTREAM), ("chatgpt", "chatgpt_oauth", CHATGPT_UPSTREAM)] {
-        let _ = ctx.db.exec("UPDATE providers SET kind=?2, base_url=?3, trust='trusted' WHERE kind=?1", rusqlite::params![old, new, url]);
+        ctx.or_log(ctx.db.exec("UPDATE providers SET kind=?2, base_url=?3, trust='trusted' WHERE kind=?1", rusqlite::params![old, new, url]));
     }
 }
 
@@ -1148,7 +1148,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             ctx.emit("providers:changed", json!({ "id": p.id }));
             let (c, id) = (ctx.clone(), p.id.clone());
             tauri::async_runtime::spawn(async move {
-                let _ = refresh_models(&c, &id).await;
+                c.or_log(refresh_models(&c, &id).await);
             });
             Ok(public(ctx, &p))
         }

@@ -196,10 +196,10 @@ pub fn get_row(ctx: &Ctx, id_or_name: &str) -> Option<Value> {
 }
 
 fn set_state(ctx: &Ctx, id: &str, state: &str) {
-    let _ = ctx.db.exec(
+    ctx.or_log(ctx.db.exec(
         "UPDATE agents SET state=?2, last_active_at=?3 WHERE id=?1",
         rusqlite::params![id, state, now()],
-    );
+    ));
     ctx.emit("agents:changed", json!({ "id": id, "state": state }));
     crate::attention::refresh(ctx);
 }
@@ -521,7 +521,7 @@ pub fn spawn_adopting(ctx: &Arc<Ctx>, req: SpawnReq, worktree_id: Option<&str>) 
     tokio::spawn(async move {
         let _admission = admission;
         if let Err(e) = provision(&c, &id2, true, brief).await {
-            let _ = c.db.kv_set(&format!("agent_error.{id2}"), &e);
+            c.or_log(c.db.kv_set(&format!("agent_error.{id2}"), &e));
             c.log_event("agent_failed", Some(&id2), &json!({ "error": e }));
             set_state(&c, &id2, "failed");
         }
@@ -659,7 +659,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     }
     crate::mcp_servers::merge(ctx, &mut config, row["repo_id"].as_str(), strict);
 
-    let _ = crate::shims::ensure_shims(ctx);
+    ctx.or_log(crate::shims::ensure_shims(ctx));
     let path = format!(
         "{}:{}",
         ctx.data_dir.join("bin").display(),
@@ -785,10 +785,10 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
     if let Some(e) = ctx.db.kv_get(&format!("agent.effort.{id}")).filter(|e| e != "default") {
         if let Ok(valid) = providers::validate_effort_for_ref(ctx, Some(&model_ref), &e) {
             ctx.gateway.set_effort(Some(&name), Some(&valid));
-            let _ = hal.call(reqwest::Method::PATCH, &format!("/sessions/{session}"), Some(json!({ "effort": valid }))).await;
+            ctx.or_log(hal.call(reqwest::Method::PATCH, &format!("/sessions/{session}"), Some(json!({ "effort": valid }))).await);
         } else {
             ctx.gateway.set_effort(Some(&name), None);
-            let _ = ctx.db.kv_set(&format!("agent.effort.{id}"), "default");
+            ctx.or_log(ctx.db.kv_set(&format!("agent.effort.{id}"), "default"));
         }
     } else {
         ctx.gateway.set_effort(Some(&name), None);
@@ -804,7 +804,7 @@ async fn provision(ctx: &Arc<Ctx>, id: &str, fresh: bool, brief: Option<String>)
         old.pump.abort();
         tokio::task::spawn_blocking(move || old.hal.stop());
     }
-    let _ = ctx.db.kv_set(&format!("agent_error.{id}"), "");
+    ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), ""));
     set_state(ctx, id, "idle");
     // Pre-warm the agent's persistent bash shell in the background so its first command runs immediately.
     {
@@ -890,14 +890,14 @@ async fn pump_events(ctx: Arc<Ctx>, id: String, hal: Arc<Hal>, session: String) 
             }
             if force_db_sync || last_db_sync.elapsed().as_millis() >= 1500 {
                 if after > persisted_seq {
-                    let _ = ctx.db.kv_set(&format!("agent_seq.{id}"), &after.to_string());
+                    ctx.or_log(ctx.db.kv_set(&format!("agent_seq.{id}"), &after.to_string()));
                     persisted_seq = after;
                 }
                 if dirty_active {
-                    let _ = ctx.db.exec(
+                    ctx.or_log(ctx.db.exec(
                         "UPDATE agents SET last_active_at=?2 WHERE id=?1",
                         rusqlite::params![id, now()],
-                    );
+                    ));
                     dirty_active = false;
                 }
                 force_db_sync = false;
@@ -909,14 +909,14 @@ async fn pump_events(ctx: Arc<Ctx>, id: String, hal: Arc<Hal>, session: String) 
             ctx.emit("agents:progress", json!({ "id": id, "progress": progress_json(&id) }));
         }
         if after > persisted_seq {
-            let _ = ctx.db.kv_set(&format!("agent_seq.{id}"), &after.to_string());
+            ctx.or_log(ctx.db.kv_set(&format!("agent_seq.{id}"), &after.to_string()));
             persisted_seq = after;
         }
         if dirty_active {
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE agents SET last_active_at=?2 WHERE id=?1",
                 rusqlite::params![id, now()],
-            );
+            ));
         }
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
@@ -937,7 +937,7 @@ fn on_hal_exit(ctx: &Arc<Ctx>, id: &str, hal: &Arc<Hal>, reason: &str) {
         return;
     }
     let msg = format!("{reason}. Press Resume to restart it.");
-    let _ = ctx.db.kv_set(&format!("agent_error.{id}"), &msg);
+    ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), &msg));
     if let Some(n) = get_row(ctx, id).and_then(|r| r["name"].as_str().map(str::to_string)) {
         ctx.gateway.revoke_agent(&n);
         crate::sandbox::revoke(&n);
@@ -989,7 +989,7 @@ pub(crate) fn retry_state(ctx: &Ctx, id: &str) -> Option<Value> {
 fn schedule_continue(ctx: &Arc<Ctx>, id: &str) {
     let attempt = retry_state(ctx, id).and_then(|v| v["attempt"].as_u64()).unwrap_or(0) as usize;
     let Some(minutes) = RATE_LIMIT_WAITS.get(attempt) else {
-        let _ = ctx.db.kv_set(&retry_key(id), &json!({ "attempt": attempt, "gave_up": true }).to_string());
+        ctx.or_log(ctx.db.kv_set(&retry_key(id), &json!({ "attempt": attempt, "gave_up": true }).to_string()));
         ctx.log_event("agent_rate_limit_gave_up", Some(id), &json!({ "attempts": attempt }));
         ctx.emit("agents:changed", json!({ "id": id }));
         crate::attention::refresh(ctx);
@@ -997,7 +997,7 @@ fn schedule_continue(ctx: &Arc<Ctx>, id: &str) {
     };
     let spread = id.bytes().fold(0i64, |h, b| (h * 31 + b as i64) % 45) * 1000;
     let until = now() + minutes * 60_000 + spread;
-    let _ = ctx.db.kv_set(&retry_key(id), &json!({ "attempt": attempt + 1, "until": until }).to_string());
+    ctx.or_log(ctx.db.kv_set(&retry_key(id), &json!({ "attempt": attempt + 1, "until": until }).to_string()));
     ctx.log_event("agent_rate_limited", Some(id), &json!({ "attempt": attempt + 1, "continues_at": until }));
     ctx.emit("agents:changed", json!({ "id": id }));
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
@@ -1306,14 +1306,14 @@ fn apply_event(
                 schedule_continue(ctx, id);
             } else {
                 // Without this a failed turn only showed as "idle": the agent looked finished.
-                let _ = ctx.db.kv_set(&format!("agent_error.{id}"), &turn_failed_message(&error));
+                ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), &turn_failed_message(&error)));
                 ctx.emit("agents:changed", json!({ "id": id }));
             }
             flush_now = true;
         }
         "turn.started" => {
             if ctx.db.kv_get(&format!("agent_error.{id}")).is_some_and(|e| e.starts_with(TURN_FAILED_PREFIX)) {
-                let _ = ctx.db.kv_set(&format!("agent_error.{id}"), "");
+                ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), ""));
                 ctx.emit("agents:changed", json!({ "id": id }));
             }
         }
@@ -1323,7 +1323,7 @@ fn apply_event(
         // A step that went through: the limit is behind it.
         "assistant.completed" => {
             if retry_state(ctx, id).is_some() {
-                let _ = ctx.db.kv_set(&retry_key(id), "");
+                ctx.or_log(ctx.db.kv_set(&retry_key(id), ""));
                 ctx.emit("agents:changed", json!({ "id": id }));
             }
             flush_now = true;
@@ -1404,7 +1404,7 @@ pub async fn send_with_images(ctx: &Arc<Ctx>, id: &str, text: &str, images: Valu
     }
     if text != CONTINUE_AFTER_LIMIT {
         if let Some(v) = retry_state(ctx, id).filter(|v| v["until"].is_i64()) {
-            let _ = ctx.db.kv_set(&retry_key(id), &json!({ "attempt": v["attempt"] }).to_string());
+            ctx.or_log(ctx.db.kv_set(&retry_key(id), &json!({ "attempt": v["attempt"] }).to_string()));
         }
     }
     // Only HAL events change turn state. A rejected request is not a new turn,
@@ -1462,7 +1462,7 @@ fn plan_locked(ctx: &Ctx, id: &str) -> bool {
 fn bump_plan_revision(ctx: &Ctx, id: &str) {
     let mut st = plan_state(ctx, id);
     st["revision"] = json!(st["revision"].as_i64().unwrap_or(0) + 1);
-    let _ = ctx.db.kv_set(&plan_key(id), &st.to_string());
+    ctx.or_log(ctx.db.kv_set(&plan_key(id), &st.to_string()));
     ctx.emit("agents:changed", json!({ "id": id, "plan": st }));
 }
 
@@ -1518,7 +1518,7 @@ pub fn deliver_mail(ctx: &Arc<Ctx>, id: &str) {
             match send_with_images(&ctx, &id, &text, images).await {
                 Ok(_) => {
                     for r in rows {
-                        let _ = ctx.db.exec("DELETE FROM agent_queue WHERE id=?1", [r]);
+                        ctx.or_log(ctx.db.exec("DELETE FROM agent_queue WHERE id=?1", [r]));
                     }
                     ctx.log_event("agent_queue_delivered", Some(&id), &json!({ "messages": text.matches("\n\n").count() + 1 }));
                 }
@@ -1539,7 +1539,7 @@ pub fn deliver_mail(ctx: &Arc<Ctx>, id: &str) {
             Ok(m) if !m.is_empty() => m,
             _ => return,
         };
-        let _ = ctx.db.kv_set(&key, &format!("{start}:{}", count + 1));
+        ctx.or_log(ctx.db.kv_set(&key, &format!("{start}:{}", count + 1)));
         let lines: Vec<String> = mail.iter().map(|m| format!("From {}: {}", m["from_agent"].as_str().unwrap_or("?"), m["body"].as_str().unwrap_or(""))).collect();
         let text = format!("Mail delivered by Philium while you were idle:\n{}\n\nAct on it. Reply with mail_send only when there is something to report or ask, not to acknowledge.", lines.join("\n"));
         if let Err(e) = send(&ctx, &id, &text).await {
@@ -1621,11 +1621,11 @@ pub async fn routed_switch(ctx: &Arc<Ctx>, id: &str, model: &str, reason: &str) 
         let (c, id2) = (ctx.clone(), id.to_string());
         tokio::task::spawn_blocking(move || stop(&c, &id2, "provisioning")).await.map_err(|e| e.to_string())?;
         if let Err(e) = provision(ctx, id, false, None).await {
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE agents SET model_ref=?2, route_reason=?3 WHERE id=?1",
                 rusqlite::params![id, row["model_ref"].as_str(), row["route_reason"].as_str()],
-            );
-            let _ = ctx.db.kv_set(&format!("agent_error.{id}"), &e);
+            ));
+            ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), &e));
             set_state(ctx, id, "failed");
             ctx.emit("agents:changed", json!({ "id": id }));
             return Err(e);
@@ -1669,7 +1669,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // mid-turn are interrupted: an idle agent had finished and must not be resumed.
     for r in ctx.db.query("SELECT id FROM agents WHERE state IN ('provisioning','running','waiting')", [])? {
         if let Some(id) = r["id"].as_str() {
-            let _ = ctx.db.kv_set(&format!("agent_error.{id}"), INTERRUPTED);
+            ctx.or_log(ctx.db.kv_set(&format!("agent_error.{id}"), INTERRUPTED));
         }
     }
     ctx.db.exec(
@@ -2115,7 +2115,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             tokio::spawn(async move {
                 let _admission = admission;
                 if let Err(e) = provision(&c, &id, false, None).await {
-                    let _ = c.db.kv_set(&format!("agent_error.{id}"), &e);
+                    c.or_log(c.db.kv_set(&format!("agent_error.{id}"), &e));
                     set_state(&c, &id, "failed");
                 }
             });
@@ -2203,7 +2203,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
             let effort = providers::validate_effort_for_ref(ctx, row["model_ref"].as_str(), &raw_effort)?;
             ctx.gateway.set_effort(row["name"].as_str(), Some(&effort));
             if let Some(rt) = runtime(&id) {
-                let _ = rt.hal.call(reqwest::Method::PATCH, &format!("/sessions/{}", rt.session), Some(json!({ "effort": effort }))).await;
+                rt.hal.call(reqwest::Method::PATCH, &format!("/sessions/{}", rt.session), Some(json!({ "effort": effort }))).await?;
             }
             ctx.db.kv_set(&format!("agent.effort.{id}"), &effort)?;
             ctx.emit("agents:changed", json!({ "id": id, "effort": effort }));
@@ -2279,15 +2279,18 @@ async fn remove_one(ctx: &Arc<Ctx>, id: &str, force: bool) -> Result<Value, Stri
     }
     if let Some(row) = get_row(ctx, &id) {
         if let Some(n) = row["name"].as_str() {
-            let _ = std::fs::remove_dir_all(ctx.agent_dir(n));
+            let dir = ctx.agent_dir(n);
+            if dir.exists() {
+                ctx.or_log(std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())));
+            }
         }
     }
     crate::browser::forget_agent(ctx, &id);
     crate::terminals::forget_agent(ctx, &id);
     ctx.db.exec("DELETE FROM agents WHERE id=?1", [&id])?;
-    let _ = ctx.db.exec("DELETE FROM agent_queue WHERE agent_id=?1", [&id]);
+    ctx.or_log(ctx.db.exec("DELETE FROM agent_queue WHERE agent_id=?1", [&id]));
     for k in ["agent_error", "agent_seq", "agent.retry", "agent_workplan"] {
-        let _ = ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("{k}.{id}")]);
+        ctx.or_log(ctx.db.exec("DELETE FROM kv WHERE k=?1", [format!("{k}.{id}")]));
     }
     ctx.log_event("agent_removed", Some(&id), &report);
     crate::attention::refresh(ctx);
@@ -2328,10 +2331,10 @@ async fn resume_interrupted(ctx: &Arc<Ctx>) -> Result<Value, String> {
             tasks.push(tokio::spawn(async move {
                 let _permit = permit;
                 let _admission = admission;
-                let _ = c.db.kv_set(&format!("agent_error.{id}"), "");
+                c.or_log(c.db.kv_set(&format!("agent_error.{id}"), ""));
                 set_state(&c, &id, "provisioning");
                 if let Err(e) = provision(&c, &id, false, Some(CONTINUE_AFTER_INTERRUPT.into())).await {
-                    let _ = c.db.kv_set(&format!("agent_error.{id}"), &e);
+                    c.or_log(c.db.kv_set(&format!("agent_error.{id}"), &e));
                     set_state(&c, &id, "failed");
                 }
             }));

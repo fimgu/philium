@@ -142,7 +142,7 @@ pub fn forget_agent(ctx: &Arc<Ctx>, agent_id: &str) {
     let ids: Vec<String> = ctx.db.query("SELECT id FROM terminals WHERE agent_id=?1 AND state='exited'", [agent_id]).unwrap_or_default()
         .iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
     if ids.is_empty() { return; }
-    let _ = ctx.db.exec("DELETE FROM terminals WHERE agent_id=?1 AND state='exited'", [agent_id]);
+    ctx.or_log(ctx.db.exec("DELETE FROM terminals WHERE agent_id=?1 AND state='exited'", [agent_id]));
     let m = manager(ctx);
     let mut entries = m.entries.lk();
     for id in &ids { entries.remove(id); }
@@ -285,10 +285,10 @@ fn open_in_repo(ctx: &Arc<Ctx>, o: Opts, repo_id: Option<&str>) -> Result<String
             if let Some(resource) = resource {
                 crate::reaper::release(&ctx, &resource);
             }
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE terminals SET state='exited',exit_code=?2,ended_at=?3 WHERE id=?1",
                 rusqlite::params![tid, code, db::now()],
-            );
+            ));
         }
         t.output.lk().exit = Some(code);
         if let Some(m) = weak_mgr.upgrade() {
@@ -347,7 +347,7 @@ pub fn kill_agent(ctx: &Arc<Ctx>, agent_id: &str) {
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {
-        let _ = kill(ctx, &id);
+        ctx.or_log(kill(ctx, &id));
     }
 }
 fn bytes(ctx: &Arc<Ctx>, id: &str) -> Option<Vec<u8>> {
@@ -409,7 +409,7 @@ pub fn shutdown(ctx: &Arc<Ctx>) {
         .cloned()
         .collect();
     for id in ids {
-        let _ = kill(ctx, &id);
+        ctx.or_log(kill(ctx, &id));
     }
 }
 pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, String> {

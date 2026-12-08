@@ -354,11 +354,11 @@ pub fn clean(ctx: &Ctx, daily: bool) -> Value {
         // Trimmed today already.
     } else {
         trim_go_caches(&cache_roots(ctx), budget(ctx) << 30, &mut freed, &mut steps);
-        let _ = ctx.db.kv_set("storage.trimmed_at", &crate::db::now().to_string());
+        ctx.or_log(ctx.db.kv_set("storage.trimmed_at", &crate::db::now().to_string()));
     }
     let text = if freed == 0 && steps.is_empty() { "Nothing to clean up".to_string() } else { format!("Freed {}", gb(freed)) };
     let out = json!({ "at": crate::db::now(), "text": text, "freed": freed, "steps": steps });
-    let _ = ctx.db.kv_set("storage.last", &out.to_string());
+    ctx.or_log(ctx.db.kv_set("storage.last", &out.to_string()));
     invalidate_status_cache(&ctx.data_dir);
     out
 }
@@ -397,7 +397,7 @@ pub async fn call(ctx: &Arc<Ctx>, method: &str, args: Value) -> Result<Value, St
         "clean" => {
             let c = ctx.clone();
             let out = tokio::task::spawn_blocking(move || clean(&c, false)).await.map_err(|e| e.to_string())?;
-            let _ = ctx.db.kv_set("storage.last", &out.to_string());
+            ctx.or_log(ctx.db.kv_set("storage.last", &out.to_string()));
             invalidate_status_cache(&ctx.data_dir);
             ctx.log_event("storage_cleaned", None, &out);
             Ok(out)

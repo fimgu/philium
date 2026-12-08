@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::Emitter;
 
 use crate::db::Db;
@@ -103,7 +103,31 @@ pub fn forwards_to_ui(what: &str) -> bool {
     matches!(what, "library" | "settings")
 }
 
+/// Report a failed best-effort step on stderr instead of dropping it, with the caller's
+/// location. For code without a `Ctx`; with one, use [`Ctx::or_log`].
+#[track_caller]
+pub fn or_warn<T, E: std::fmt::Display>(r: Result<T, E>) -> Option<T> {
+    let at = std::panic::Location::caller();
+    r.map_err(|e| eprintln!("philium: {}:{}: {e}", at.file(), at.line())).ok()
+}
+
 impl Ctx {
+    /// Record a failed best-effort step in the event log (kind `error`, with the caller's
+    /// location) instead of dropping it with `let _ =`.
+    #[track_caller]
+    pub fn or_log<T, E: std::fmt::Display>(&self, r: Result<T, E>) -> Option<T> {
+        let at = std::panic::Location::caller();
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let at = format!("{}:{}", at.file(), at.line());
+                eprintln!("philium: {at}: {e}");
+                self.log_event("error", None, &json!({ "at": at, "error": e.to_string() }));
+                None
+            }
+        }
+    }
+
     /// Append to the audit/event log shown on Home and in Activity.
     /// An entry is a record, not a dump: one larger than `EVENT_MAX` keeps its start and size.
     pub fn log_event(&self, kind: &str, agent_id: Option<&str>, body: &Value) {
@@ -332,5 +356,41 @@ mod live_topic_tests {
         for t in notified.intersection(&heard) {
             assert!(super::forwards_to_ui(t), "UI listens for `{t}` but notify(\"{t}\") never reaches it");
         }
+    }
+
+    /// A dropped database or git failure hides real damage: use `ctx.or_log(..)` or `?`.
+    /// `let _ =` stays fine for sends to a closed channel, killing an exited child and
+    /// removing temp files.
+    #[test]
+    fn fallible_writes_are_not_dropped() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let banned = [".db.exec(", ".db.kv_set(", ".db.query(", ".db.with(", "git(", "refresh_models(", "start_review(", "hal.call(", "set_visible(", "kill(ctx"];
+        let mut bad = Vec::new();
+        let mut stack = vec![root];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                let body = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                for (i, l) in body.lines().enumerate() {
+                    if let Some(at) = l.find("let _ = ") {
+                        // The call dropped is the first one: `let _ = spawn_blocking(|| ctx.or_log(..))` is fine.
+                        let rest = l[at..].split("or_log(").next().unwrap();
+                        if banned.iter().any(|b| rest.contains(b)) {
+                            bad.push(format!("{name}:{}", i + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "dropped fallible calls: {bad:?}");
     }
 }

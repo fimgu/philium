@@ -436,7 +436,9 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     // The policy comes from the base commit, so make sure the checkout has it first. A fetch
     // failure leaves the base unreadable, which load_policy treats as invalid (observe).
     if let Ok(dir) = repo_path(ctx, repo) {
-        let _ = crate::github::ensure_commits(&dir, &origin, pr, &[&head, &base]).await;
+        if let Err(e) = crate::github::ensure_commits(&dir, &origin, pr, &[&head, &base]).await {
+            ctx.log_event("pr_review_fetch_failed", None, &json!({ "origin": origin, "pr": pr, "error": e }));
+        }
     }
     let (policy, touches_policy) = load_policy(ctx, repo, &base, &head).await;
     ctx.db.exec(
@@ -474,7 +476,7 @@ async fn supersede(ctx: &Arc<Ctx>, review: &str, to: State) -> Result<(), String
     let r = row(ctx, review)?;
     rs::apply(&ctx.db, review, None, to, Change::default())?;
     if let Some(lead) = r["lead"].as_str().filter(|l| !l.is_empty()) {
-        let _ = agents::call(ctx, "remove_many", json!({"scope":"tree","root":lead,"force":true})).await;
+        ctx.or_log(agents::call(ctx, "remove_many", json!({"scope":"tree","root":lead,"force":true})).await);
     }
     Ok(())
 }
@@ -1167,7 +1169,9 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
             if let Ok(prs) = pr_github::review_requested(&origin).await {
                 for pr in prs {
                     if auto_start_wanted(ctx, id, pr, &login)? {
-                        let _ = start_review(ctx, id, pr, true).await;
+                        if let Err(e) = start_review(ctx, id, pr, true).await {
+                            ctx.log_event("pr_review_autostart_failed", None, &json!({ "repo": id, "pr": pr, "error": e }));
+                        }
                     }
                 }
             }
@@ -1176,7 +1180,9 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
             if let Ok(snapshot) = pr_github::snapshot(&origin, pr).await {
                 if let Some(head) = snapshot["head"].as_str() {
                     if head != old_head {
-                        let _ = start_review(ctx, id, pr, auto).await;
+                        if let Err(e) = start_review(ctx, id, pr, auto).await {
+                            ctx.log_event("pr_review_rerun_failed", None, &json!({ "repo": id, "pr": pr, "error": e }));
+                        }
                     }
                 }
             }

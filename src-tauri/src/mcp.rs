@@ -112,10 +112,10 @@ pub async fn dispatch(ctx: &Arc<Ctx>, agent: &str, req: Value) -> Option<Value> 
             let args = req["params"]["arguments"].clone();
             let args = if args.is_null() { json!({}) } else { args };
             ctx.log_event("tool_call", Some(agent), &json!({ "tool": name }));
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE agents SET last_active_at=?2 WHERE id=?1",
                 rusqlite::params![agent, crate::db::now()],
-            );
+            ));
             let r = call_tool(ctx, agent, &name, args.clone()).await;
             let res = match r {
                 Ok(v) if v.get("__mcp_content").is_some() => {
@@ -331,7 +331,7 @@ pub async fn call_tool(ctx: &Arc<Ctx>, agent: &str, name: &str, a: Value) -> Res
                 },
             )?;
             if let Some(id) = r["id"].as_str() {
-                let _ = ctx.db.kv_set(&format!("agent.job.{id}"), job.as_str());
+                ctx.or_log(ctx.db.kv_set(&format!("agent.job.{id}"), job.as_str()));
             }
             Ok(json!({ "name": r["name"], "id": r["id"], "state": r["state"], "model": r["model_ref"], "route_reason": route_reason }))
         }

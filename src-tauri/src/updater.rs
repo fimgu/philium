@@ -92,7 +92,9 @@ pub fn spawn_background(ctx: Arc<Ctx>) {
     crate::supervisor::spawn("updater", "app", "checks for a new Philium every few hours", async move {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         loop {
-            let _ = check(&ctx, true).await;
+            if let Err(e) = check(&ctx, true).await {
+                eprintln!("philium: update check: {e}");
+            }
             tokio::time::sleep(RECHECK).await;
         }
     });

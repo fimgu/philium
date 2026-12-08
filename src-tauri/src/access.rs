@@ -958,10 +958,10 @@ pub async fn request_access(
         Ok(Ok(val)) => Ok(val),
         Ok(Err(_)) => {
             // Sender dropped without sending: mark cancelled if still pending.
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE access_requests SET status='cancelled', resolved_at=?1 WHERE id=?2 AND status='pending'",
                 params![crate::db::now(), id],
-            );
+            ));
             ctx.emit(
                 "access:changed",
                 json!({
@@ -981,10 +981,10 @@ pub async fn request_access(
                     return Ok(val);
                 }
             }
-            let _ = ctx.db.exec(
+            ctx.or_log(ctx.db.exec(
                 "UPDATE access_requests SET status='expired', resolved_at=?1 WHERE id=?2 AND status='pending'",
                 params![crate::db::now(), id],
-            );
+            ));
             ctx.emit(
                 "access:changed",
                 json!({
@@ -1015,10 +1015,10 @@ pub fn cleanup_agent(ctx: &Arc<Ctx>, agent_id: &str) {
         .filter_map(|r| r["id"].as_str().map(str::to_string))
         .collect();
 
-    let _ = ctx.db.exec(
+    ctx.or_log(ctx.db.exec(
         "UPDATE access_requests SET status='cancelled', resolved_at=?1 WHERE agent_id=?2 AND status='pending'",
         params![now, agent_id],
-    );
+    ));
 
     if !pending_ids.is_empty() {
         let mut map = pending_waiters().lk();
@@ -1029,14 +1029,14 @@ pub fn cleanup_agent(ctx: &Arc<Ctx>, agent_id: &str) {
         }
     }
 
-    let _ = ctx.db.exec(
+    ctx.or_log(ctx.db.exec(
         "UPDATE access_grants
          SET revoked_at=?1
          WHERE agent_id=?2
            AND revoked_at IS NULL
            AND lifetime IN ('session', 'once')",
         params![now, agent_id],
-    );
+    ));
 
     ctx.emit(
         "access:changed",
