@@ -117,8 +117,8 @@ fn record_pause(ctx: &Ctx, on: bool) -> Result<(), String> {
     ctx.db.kv_set("agents.paused", if on { "1" } else { "0" })?;
     if on {
         use crate::review::state::{apply, Change, State};
-        for r in ctx.db.query("SELECT id FROM pr_reviews WHERE state IN ('running','queued')", [])? {
-            apply(&ctx.db, r["id"].as_str().unwrap_or(""), Some(&[State::Running, State::Queued]), State::Stopped, Change::default())?;
+        for r in crate::review::store::in_states(&ctx.db, &["running", "queued"])? {
+            apply(&ctx.db, &r.id, Some(&[State::Running, State::Queued]), State::Stopped, Change::default())?;
         }
     }
     Ok(())
@@ -1830,7 +1830,7 @@ pub fn enrich_rows(ctx: &Ctx, rows: Vec<Value>) -> Vec<Value> {
 }
 
 /// Every agent in `root`'s tree, root first: (id, name, state).
-fn tree_members(ctx: &Ctx, root: &str) -> Result<Vec<(String, String, String)>, String> {
+pub fn tree_members(ctx: &Ctx, root: &str) -> Result<Vec<(String, String, String)>, String> {
     let rows = ctx.db.query("SELECT id,name,state,parent_id FROM agents", [])?;
     let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
     let mut out: Vec<(String, String, String)> = rows.iter().filter(|r| r["id"].as_str() == Some(root)).map(|r| (s(r, "id"), s(r, "name"), s(r, "state"))).collect();

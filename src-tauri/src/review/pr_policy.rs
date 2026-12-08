@@ -1,6 +1,7 @@
 //! PR review policy: `.philium/review-policy.yml` read from the review's base commit, resolved
 //! against the changed files into one effective policy. Pure; see `docs/pr-review-policy.md`.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::{json, Value};
 
 pub const PATH: &str = ".philium/review-policy.yml";
@@ -92,13 +93,63 @@ fn parse(text: &str) -> Result<(File, String, String), String> {
     Ok((f, mode, level))
 }
 
+/// A rule that matched at least one changed file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Matched {
+    pub purpose: String,
+    pub paths: Vec<String>,
+    pub files: usize,
+}
+
+/// The effective policy of one review. Stored on the review as JSON in this shape.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Policy {
+    /// observe, comment or enforce.
+    pub mode: String,
+    /// quick, standard or deep.
+    pub level: String,
+    /// approves, or comments (Philium may never approve).
+    pub philium: String,
+    /// Human approvals required besides Philium.
+    pub humans: u32,
+    pub budget_tokens: Option<u64>,
+    pub matched: Vec<Matched>,
+    /// `default` (no file), `invalid`, or `base:<sha>`.
+    pub source: String,
+    pub error: Option<String>,
+    /// The highest mode allowed, set by [`apply_override`].
+    pub ceiling: Option<String>,
+    #[serde(rename = "override")]
+    pub override_: Option<String>,
+}
+
+impl Default for Policy {
+    /// What an unreadable policy means: observe only, never approve.
+    fn default() -> Self {
+        Policy::invalid(String::new())
+    }
+}
+
+impl Policy {
+    fn base(source: &str) -> Policy {
+        Policy { mode: "observe".into(), level: "standard".into(), philium: "approves".into(), humans: 0, budget_tokens: Some(DEFAULT_BUDGET_TOKENS), matched: vec![], source: source.into(), error: None, ceiling: None, override_: None }
+    }
+    /// A policy that could not be read: observe, Philium only comments, the default budget.
+    pub fn invalid(error: String) -> Policy {
+        Policy { philium: "comments".into(), error: Some(error).filter(|e| !e.is_empty()), ..Policy::base("invalid") }
+    }
+    pub fn purposes(&self) -> Vec<&str> {
+        self.matched.iter().map(|m| m.purpose.as_str()).filter(|p| !p.is_empty()).collect()
+    }
+}
+
 /// Effective policy for `changed` files. `yaml` None = no file; `source` is e.g. `base:<sha>`.
-pub fn resolve(yaml: Option<&str>, changed: &[String], source: &str) -> Value {
-    let default = |src: &str, err: Option<String>| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":DEFAULT_BUDGET_TOKENS,"matched":[],"source":src,"error":err});
-    let Some(text) = yaml else { return default("default", None) };
+pub fn resolve(yaml: Option<&str>, changed: &[String], source: &str) -> Policy {
+    let Some(text) = yaml else { return Policy::base("default") };
     let (f, mode, top_level) = match parse(text) {
         Ok(p) => p,
-        Err(e) => return default("invalid", Some(e)),
+        Err(e) => return Policy::invalid(e),
     };
     // Level is the strictest over the changed files; with no files it is the top-level level.
     let mut level = if changed.is_empty() { level_rank(&top_level) } else { 0 };
@@ -117,31 +168,35 @@ pub fn resolve(yaml: Option<&str>, changed: &[String], source: &str) -> Value {
             None => level = level.max(level_rank(&top_level)),
         }
     }
-    let matched: Vec<Value> = f.rules.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|(r, n)| json!({"purpose": r.purpose, "paths": r.paths, "files": n})).collect();
-    json!({
-        "mode": mode, "level": (["quick","standard","deep"][level as usize]),
-        "philium": if comments {"comments"} else {"approves"}, "humans": humans,
-        "budget_tokens": f.budget_tokens.unwrap_or(DEFAULT_BUDGET_TOKENS), "matched": matched, "source": source, "error": null,
-    })
+    let matched = f.rules.iter().zip(&counts).filter(|(_, n)| **n > 0).map(|(r, n)| Matched { purpose: r.purpose.clone(), paths: r.paths.clone(), files: *n }).collect();
+    Policy {
+        mode,
+        level: ["quick", "standard", "deep"][level as usize].into(),
+        philium: if comments { "comments" } else { "approves" }.into(),
+        humans,
+        budget_tokens: Some(f.budget_tokens.unwrap_or(DEFAULT_BUDGET_TOKENS)),
+        matched,
+        ..Policy::base(source)
+    }
 }
 
 /// Apply the per-repo kv override: with a valid file it may only lower the mode; with no file
 /// (source default) it may set any mode. An invalid file always stays observe.
-pub fn apply_override(eff: &mut Value, kv: Option<&str>) {
+pub fn apply_override(eff: &mut Policy, kv: Option<&str>) {
     // The highest mode allowed: the file's mode, anything with no file, observe when invalid.
-    eff["ceiling"] = match eff["source"].as_str() {
-        Some("invalid") => json!("observe"),
-        Some("default") => json!("enforce"),
-        _ => eff["mode"].clone(),
-    };
-    eff["override"] = json!(kv);
+    eff.ceiling = Some(match eff.source.as_str() {
+        "invalid" => "observe".into(),
+        "default" => "enforce".into(),
+        _ => eff.mode.clone(),
+    });
+    eff.override_ = kv.map(str::to_string);
     let Some(kv) = kv.filter(|m| ["observe", "comment", "enforce"].contains(m)) else { return };
-    match eff["source"].as_str() {
-        Some("invalid") => {}
-        Some("default") => eff["mode"] = json!(kv),
+    match eff.source.as_str() {
+        "invalid" => {}
+        "default" => eff.mode = kv.into(),
         _ => {
-            if mode_rank(kv) < mode_rank(eff["mode"].as_str().unwrap_or("observe")) {
-                eff["mode"] = json!(kv);
+            if mode_rank(kv) < mode_rank(&eff.mode) {
+                eff.mode = kv.into();
             }
         }
     }
@@ -152,6 +207,7 @@ mod tests {
     use super::*;
 
     fn files(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+    fn v(p: &Policy) -> Value { serde_json::to_value(p).unwrap() }
 
     #[test]
     fn glob_matches_unicode_scalars() {
@@ -181,52 +237,52 @@ rules:
 
     #[test]
     fn missing_file_is_defaults() {
-        let e = resolve(None, &files(&["a.rs"]), "base:x");
-        assert_eq!(e["mode"], "observe");
-        assert_eq!(e["level"], "standard");
-        assert_eq!(e["philium"], "approves");
-        assert_eq!(e["humans"], 0);
-        assert_eq!(e["budget_tokens"], DEFAULT_BUDGET_TOKENS, "no file still caps spend");
-        assert_eq!(e["source"], "default");
+        let p = resolve(None, &files(&["a.rs"]), "base:x");
+        assert_eq!(v(&p)["mode"], "observe");
+        assert_eq!(v(&p)["level"], "standard");
+        assert_eq!(v(&p)["philium"], "approves");
+        assert_eq!(v(&p)["humans"], 0);
+        assert_eq!(v(&p)["budget_tokens"], DEFAULT_BUDGET_TOKENS, "no file still caps spend");
+        assert_eq!(v(&p)["source"], "default");
     }
 
     #[test]
     fn invalid_yaml_and_bad_version_fall_back_to_observe() {
-        let e = resolve(Some("version: [1"), &[], "base:x");
-        assert_eq!(e["source"], "invalid");
-        assert_eq!(e["mode"], "observe");
-        assert!(e["error"].is_string());
-        let e = resolve(Some("version: 2\nmode: enforce\n"), &[], "base:x");
-        assert_eq!(e["source"], "invalid");
-        assert_eq!(e["mode"], "observe");
-        assert!(e["error"].as_str().unwrap().contains("version"));
-        let e = resolve(Some("version: 1\nmode: yolo\n"), &[], "base:x");
-        assert_eq!(e["source"], "invalid");
+        let p = resolve(Some("version: [1"), &[], "base:x");
+        assert_eq!(v(&p)["source"], "invalid");
+        assert_eq!(v(&p)["mode"], "observe");
+        assert!(v(&p)["error"].is_string());
+        let p = resolve(Some("version: 2\nmode: enforce\n"), &[], "base:x");
+        assert_eq!(v(&p)["source"], "invalid");
+        assert_eq!(v(&p)["mode"], "observe");
+        assert!(v(&p)["error"].as_str().unwrap().contains("version"));
+        let p = resolve(Some("version: 1\nmode: yolo\n"), &[], "base:x");
+        assert_eq!(v(&p)["source"], "invalid");
     }
 
     #[test]
     fn strictest_wins_across_rules() {
-        let e = resolve(Some(SAMPLE), &files(&["src-tauri/src/gateway/a/b.rs", "docs/x.md", "README.md"]), "base:abc");
-        assert_eq!(e["mode"], "enforce");
-        assert_eq!(e["level"], "deep");
-        assert_eq!(e["philium"], "comments");
-        assert_eq!(e["humans"], 2);
-        assert_eq!(e["budget_tokens"], 2000000);
-        assert_eq!(e["source"], "base:abc");
-        assert_eq!(e["matched"][0]["files"], 1);
-        assert_eq!(e["matched"][1]["files"], 2);
+        let p = resolve(Some(SAMPLE), &files(&["src-tauri/src/gateway/a/b.rs", "docs/x.md", "README.md"]), "base:abc");
+        assert_eq!(v(&p)["mode"], "enforce");
+        assert_eq!(v(&p)["level"], "deep");
+        assert_eq!(v(&p)["philium"], "comments");
+        assert_eq!(v(&p)["humans"], 2);
+        assert_eq!(v(&p)["budget_tokens"], 2000000);
+        assert_eq!(v(&p)["source"], "base:abc");
+        assert_eq!(v(&p)["matched"][0]["files"], 1);
+        assert_eq!(v(&p)["matched"][1]["files"], 2);
     }
 
     #[test]
     fn unmatched_files_use_top_level() {
-        let e = resolve(Some(SAMPLE), &files(&["docs/a.md", "src/x.js"]), "base:abc");
-        assert_eq!(e["level"], "standard", "unmatched file lifts quick to top-level standard");
-        assert_eq!(e["philium"], "approves");
-        let e = resolve(Some(SAMPLE), &files(&["docs/a.md"]), "base:abc");
-        assert_eq!(e["level"], "quick");
-        let e = resolve(Some(SAMPLE), &files(&["src/x.js"]), "base:abc");
-        assert_eq!(e["humans"], 0);
-        assert_eq!(e["matched"], json!([]));
+        let p = resolve(Some(SAMPLE), &files(&["docs/a.md", "src/x.js"]), "base:abc");
+        assert_eq!(v(&p)["level"], "standard", "unmatched file lifts quick to top-level standard");
+        assert_eq!(v(&p)["philium"], "approves");
+        let p = resolve(Some(SAMPLE), &files(&["docs/a.md"]), "base:abc");
+        assert_eq!(v(&p)["level"], "quick");
+        let p = resolve(Some(SAMPLE), &files(&["src/x.js"]), "base:abc");
+        assert_eq!(v(&p)["humans"], 0);
+        assert_eq!(v(&p)["matched"], json!([]));
     }
 
     #[test]
@@ -246,18 +302,18 @@ rules:
 
     #[test]
     fn override_lowers_only_with_file() {
-        let mut e = resolve(Some(SAMPLE), &[], "base:a");
-        apply_override(&mut e, Some("comment"));
-        assert_eq!(e["mode"], "comment");
-        let mut e = resolve(Some("version: 1\nmode: comment\n"), &[], "base:a");
-        apply_override(&mut e, Some("enforce"));
-        assert_eq!(e["mode"], "comment", "never raised above the file");
-        assert_eq!(e["ceiling"], "comment");
-        let mut e = resolve(None, &[], "base:a");
-        apply_override(&mut e, Some("enforce"));
-        assert_eq!(e["mode"], "enforce", "no file: the user owns the setting");
-        let mut e = resolve(Some("nope: ["), &[], "base:a");
-        apply_override(&mut e, Some("enforce"));
-        assert_eq!(e["mode"], "observe", "invalid never fails open");
+        let mut p = resolve(Some(SAMPLE), &[], "base:a");
+        apply_override(&mut p, Some("comment"));
+        assert_eq!(v(&p)["mode"], "comment");
+        let mut p = resolve(Some("version: 1\nmode: comment\n"), &[], "base:a");
+        apply_override(&mut p, Some("enforce"));
+        assert_eq!(v(&p)["mode"], "comment", "never raised above the file");
+        assert_eq!(v(&p)["ceiling"], "comment");
+        let mut p = resolve(None, &[], "base:a");
+        apply_override(&mut p, Some("enforce"));
+        assert_eq!(v(&p)["mode"], "enforce", "no file: the user owns the setting");
+        let mut p = resolve(Some("nope: ["), &[], "base:a");
+        apply_override(&mut p, Some("enforce"));
+        assert_eq!(v(&p)["mode"], "observe", "invalid never fails open");
     }
 }

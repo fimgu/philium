@@ -105,16 +105,7 @@ fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), St
         .find(|r| crate::github::origin_of(r.remote()).is_ok_and(|o| o == origin))
         .map(|r| r.id)
         .ok_or(format!("{origin} is not a repository in Philium"))?;
-    let mut rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", rusqlite::params![id, pr])?;
-    let review = rows.pop().map(|r| {
-        let mut v = r;
-        for key in ["policy", "coverage", "errors"] {
-            if let Some(text) = v[key].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
-                v[key] = text;
-            }
-        }
-        v
-    });
+    let review = crate::review::store::latest(&ctx.db, &id, Some(pr))?.map(|r| r.json());
     Ok((id, pr, review))
 }
 

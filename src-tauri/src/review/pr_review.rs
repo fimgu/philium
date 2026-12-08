@@ -3,8 +3,9 @@
 //! verifier, and Philium itself decides and posts Approve or Request changes to GitHub with
 //! fixed rules. The person only acts on "Needs you". See `docs/pr-reviewer.md`.
 use crate::{agents, ctx::Ctx, db::now, review::pr_github};
+use crate::review::pr_policy::{self, Policy};
 use crate::review::state::{self as rs, Change, State};
-use rusqlite::params;
+use crate::review::store::{self, Item, Review};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -12,9 +13,8 @@ use std::sync::Arc;
 pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
     // No process survives a restart: reviews that were running are resumable (their agent trees
     // are gone, so they are marked failed with a reason the person can rerun from).
-    for r in ctx.db.query("SELECT id FROM pr_reviews WHERE state IN ('running','posting')", [])? {
-        let id = r["id"].as_str().unwrap_or("");
-        rs::apply(&ctx.db, id, None, State::Failed, Change { error: Some("Interrupted by a restart; start again."), ..Default::default() })?;
+    for r in store::in_states(&ctx.db, &["running", "posting"])? {
+        rs::apply(&ctx.db, &r.id, None, State::Failed, Change { error: Some("Interrupted by a restart; start again."), ..Default::default() })?;
     }
     // Spend guard: the gateway counts every request of a review's tree and refuses past the
     // cap. Here a running review tree's spend is recorded, and past the cap the review stops.
@@ -24,9 +24,8 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
         let tree = tree.to_string();
         // Stopping agents waits on processes: keep that off the gateway's request path.
         tauri::async_runtime::spawn_blocking(move || {
-            let live = ctx.db.query("SELECT id FROM pr_reviews WHERE lead=?1 AND state='running'", [&tree]).unwrap_or_default();
-            for r in live {
-                if let Err(e) = enforce_budget_at(&ctx, r["id"].as_str().unwrap_or(""), used as i64) {
+            for r in store::running_led_by(&ctx.db, &tree).unwrap_or_default() {
+                if let Err(e) = enforce_budget_at(&ctx, &r.id, used as i64) {
                     ctx.log_event("pr_review_budget_error", None, &json!({ "error": e }));
                 }
             }
@@ -49,16 +48,7 @@ pub fn init(ctx: &Arc<Ctx>) -> Result<(), String> {
 const RESULTS_CHECK: [&str; 3] = ["pass", "fail", "not_applicable"];
 const RESULTS_COMMENT: [&str; 4] = ["addressed", "not_addressed", "outdated", "not_applicable"];
 
-/// SQLite hands booleans back as 0/1 integers while fixtures use JSON booleans: accept both.
-/// Reading a stored flag with `as_bool()` alone silently yields false.
-fn flag(v: &Value) -> bool {
-    v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)).unwrap_or(false)
-}
 
-fn is_comment_kind(kind: &str) -> bool {
-    matches!(kind, "comment" | "review" | "thread")
-}
-const ORIGINS: [&str; 3] = ["introduced", "pre_existing", "unverified"];
 
 fn origin_of(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
@@ -69,136 +59,90 @@ fn origin_of(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn gen_id() -> String {
-    crate::db::new_id()
-}
-
 // -------- Checklist build --------
 
 /// Build items from a snapshot (comments/reviews/threads/claims/checks), plus this PR's open
-/// notes, for a brand new review. Resolved threads start `addressed`; ci `pass` is set directly.
-fn checklist_items(snapshot: &Value, notes: &[Value]) -> Vec<Value> {
+/// notes, for a brand new review. Resolved threads start open; ci `pass` is set directly.
+fn checklist_items(snapshot: &Value, notes: &[store::Note]) -> Vec<Item> {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let short = |v: &str, n: usize| v.chars().take(n).collect::<String>();
+    let mk = |key: String, kind: &str, title: String, detail: String, url: String, author: String, human: bool, required: bool| Item { key, kind: kind.into(), title, detail, url, author, human, required, status: "open".into(), ..Default::default() };
     let mut items = Vec::new();
-    let mk = |key: &str, kind: &str, title: String, detail: &str, url: &str, author: &str, human: bool, required: bool, status: &str, path: Option<&str>, line: Option<i64>| {
-        json!({"key":key,"kind":kind,"title":title,"detail":detail,"url":url,"author":author,"human":human,"required":required,"status":status,"path":path,"line":line})
-    };
     for c in snapshot["comments"].as_array().into_iter().flatten() {
         let human = !c["bot"].as_bool().unwrap_or(false);
-        items.push(mk(c["key"].as_str().unwrap_or(""), "comment", c["body"].as_str().unwrap_or("").chars().take(120).collect(), c["body"].as_str().unwrap_or(""), c["url"].as_str().unwrap_or(""), c["author"].as_str().unwrap_or(""), human, human, "open", None, None));
+        items.push(mk(s(&c["key"]), "comment", short(&s(&c["body"]), 120), s(&c["body"]), s(&c["url"]), s(&c["author"]), human, human));
     }
     for r in snapshot["reviews"].as_array().into_iter().flatten() {
         let human = !r["bot"].as_bool().unwrap_or(false);
-        let title = format!("{}: {}", r["state"].as_str().unwrap_or(""), r["body"].as_str().unwrap_or("").chars().take(100).collect::<String>());
-        items.push(mk(r["key"].as_str().unwrap_or(""), "review", title, r["body"].as_str().unwrap_or(""), r["url"].as_str().unwrap_or(""), r["author"].as_str().unwrap_or(""), human, human, "open", None, None));
+        let title = format!("{}: {}", s(&r["state"]), short(&s(&r["body"]), 100));
+        items.push(mk(s(&r["key"]), "review", title, s(&r["body"]), s(&r["url"]), s(&r["author"]), human, human));
     }
     for t in snapshot["threads"].as_array().into_iter().flatten() {
         let human = !t["bot"].as_bool().unwrap_or(false);
-        let resolved = t["resolved"].as_bool().unwrap_or(false);
         // A thread closed on GitHub is not proof it is actually fixed: it starts open, with a
-        // note to verify on the head, not `addressed`. An agent may still reopen it faster
-        // knowing GitHub already called it resolved, but the status itself stays honest.
-        let detail = if resolved {
-            format!("Resolved on GitHub, verify on head. {}", t["body"].as_str().unwrap_or(""))
-        } else {
-            t["body"].as_str().unwrap_or("").to_string()
-        };
-        items.push(mk(t["key"].as_str().unwrap_or(""), "thread", t["body"].as_str().unwrap_or("").chars().take(120).collect(), &detail, t["url"].as_str().unwrap_or(""), t["author"].as_str().unwrap_or(""), human, human, "open", t["path"].as_str(), t["line"].as_i64()));
+        // note to verify on the head, not `addressed`.
+        let detail = if t["resolved"].as_bool().unwrap_or(false) { format!("Resolved on GitHub, verify on head. {}", s(&t["body"])) } else { s(&t["body"]) };
+        let mut it = mk(s(&t["key"]), "thread", short(&s(&t["body"]), 120), detail, s(&t["url"]), s(&t["author"]), human, human);
+        it.path = t["path"].as_str().map(str::to_string);
+        it.line = t["line"].as_i64();
+        items.push(it);
     }
     for c in snapshot["claims"].as_array().into_iter().flatten() {
-        items.push(mk(c["key"].as_str().unwrap_or(""), "claim", c["text"].as_str().unwrap_or("").chars().take(120).collect(), c["text"].as_str().unwrap_or(""), "", "", true, true, "open", None, None));
+        items.push(mk(s(&c["key"]), "claim", short(&s(&c["text"]), 120), s(&c["text"]), String::new(), String::new(), true, true));
     }
     for check in snapshot["checks"].as_array().into_iter().flatten() {
-        let gh_state = check["state"].as_str().unwrap_or("pending");
-        let status = if gh_state == "pass" { "pass" } else { "open" };
-        items.push(mk(check["key"].as_str().unwrap_or(""), "ci", check["name"].as_str().unwrap_or("").to_string(), "", check["url"].as_str().unwrap_or(""), "", true, true, status, None, None));
+        let mut it = mk(s(&check["key"]), "ci", s(&check["name"]), String::new(), s(&check["url"]), String::new(), true, true);
+        if check["state"].as_str() == Some("pass") {
+            it.status = "pass".into();
+        }
+        items.push(it);
     }
     for n in notes {
-        let must = flag(&n["must"]);
-        items.push(mk(&format!("note:{}", n["id"].as_str().unwrap_or("")), "note", n["text"].as_str().unwrap_or("").chars().take(120).collect(), n["text"].as_str().unwrap_or(""), "", "you", true, must, "open", None, None));
+        items.push(note_item(n));
     }
     items
 }
 
-fn insert_item(ctx: &Ctx, review: &str, it: &Value) -> Result<(), String> {
-    ctx.db.exec(
-        "INSERT OR IGNORE INTO pr_items(id,review,key,kind,title,detail,url,author,human,required,path,line,status,updated)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-        params![
-            gen_id(), review, it["key"].as_str().unwrap_or(""), it["kind"].as_str().unwrap_or(""),
-            it["title"].as_str().unwrap_or(""), it["detail"].as_str().unwrap_or(""), it["url"].as_str().unwrap_or(""),
-            it["author"].as_str().unwrap_or(""), it["human"].as_bool().unwrap_or(true) as i64,
-            it["required"].as_bool().unwrap_or(true) as i64, it["path"].as_str(), it["line"].as_i64(),
-            it["status"].as_str().unwrap_or("open"), now()
-        ],
-    )?;
-    Ok(())
+fn note_item(n: &store::Note) -> Item {
+    Item { key: format!("note:{}", n.id), kind: "note".into(), title: n.text.chars().take(120).collect(), detail: n.text.clone(), author: "you".into(), human: true, required: n.must, status: "open".into(), ..Default::default() }
 }
 
-fn notes_for(ctx: &Ctx, repo: &str, pr: i64) -> Result<Vec<Value>, String> {
-    ctx.db.query("SELECT id,text,must,created FROM pr_notes WHERE repo=?1 AND pr=?2 ORDER BY created", params![repo, pr])
+fn row(ctx: &Ctx, review: &str) -> Result<Review, String> {
+    store::get(&ctx.db, review)
 }
 
-fn row(ctx: &Ctx, review: &str) -> Result<Value, String> {
-    ctx.db.query("SELECT * FROM pr_reviews WHERE id=?1", [review])?.pop().map(parse_json_fields).ok_or_else(|| "No such review".into())
-}
-
-/// `coverage`/`errors` are stored as JSON text (sqlite has no JSON column type); callers of
-/// get/list/row want them parsed back into objects, not left as strings.
-fn parse_json_fields(mut r: Value) -> Value {
-    if let Some(s) = r["policy"].as_str() {
-        r["policy"] = serde_json::from_str(s).unwrap_or(Value::Null);
-    }
-    for field in ["coverage", "errors"] {
-        if let Some(s) = r[field].as_str() {
-            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                r[field] = parsed;
-                continue;
-            }
-        }
-        if r[field].is_null() {
-            r[field] = if field == "coverage" { json!({}) } else { json!([]) };
-        }
-    }
-    r
-}
-
-fn items_of(ctx: &Ctx, review: &str) -> Result<Vec<Value>, String> {
-    ctx.db.query("SELECT * FROM pr_items WHERE review=?1 ORDER BY updated", [review])
+fn items_of(ctx: &Ctx, review: &str) -> Result<Vec<Item>, String> {
+    store::items(&ctx.db, review)
 }
 
 // -------- Verdict (pure) --------
 
 /// Is a confirmed item a blocker, per the contract's exact rules.
-fn is_blocker(i: &Value) -> bool {
-    if i["verify"].as_str() != Some("confirmed") {
+fn is_blocker(i: &Item) -> bool {
+    if i.verify != "confirmed" {
         return false;
     }
-    match i["kind"].as_str() {
-        Some("risk") | Some("claim") | Some("ci") => {
-            i["status"].as_str() == Some("fail")
-                && i["severity"].as_i64().is_some_and(|s| s <= 1)
-                && matches!(i["origin"].as_str(), Some("introduced") | Some("unverified"))
-        }
-        Some("note") => flag(&i["required"]) && i["status"].as_str() == Some("fail"),
-        Some("comment") | Some("review") | Some("thread") => flag(&i["human"]) && i["status"].as_str() == Some("not_addressed"),
+    match i.kind.as_str() {
+        "risk" | "claim" | "ci" => i.status == "fail" && i.severity.is_some_and(|s| s <= 1) && matches!(i.origin.as_deref(), Some("introduced") | Some("unverified")),
+        "note" => i.required && i.status == "fail",
+        "comment" | "review" | "thread" => i.human && i.status == "not_addressed",
         _ => false,
     }
 }
 
 /// Pure verdict function over a review's items, per `docs/pr-reviewer.md`.
-pub fn verdict(items: &[Value]) -> Value {
-    let open: Vec<&Value> = items.iter().filter(|i| flag(&i["required"]) && matches!(i["status"].as_str(), Some("open") | Some("doing"))).collect();
-    let needing_verify: Vec<&Value> = items.iter().filter(|i| i["verify"].as_str() == Some("needed")).collect();
-    if !open.is_empty() || !needing_verify.is_empty() {
-        let mut ids: Vec<Value> = open.iter().map(|i| i["id"].clone()).collect();
-        ids.extend(needing_verify.iter().map(|i| i["id"].clone()));
-        return json!({"verdict":"pending","blocking":[],"open":ids,"needs_you":[]});
+pub fn verdict(items: &[Item]) -> Value {
+    let ids = |f: &dyn Fn(&Item) -> bool| -> Vec<Value> { items.iter().filter(|i| f(i)).map(|i| json!(i.id)).collect() };
+    let mut open = ids(&|i| i.required && matches!(i.status.as_str(), "open" | "doing"));
+    open.extend(ids(&|i| i.verify == "needed"));
+    if !open.is_empty() {
+        return json!({"verdict":"pending","blocking":[],"open":open,"needs_you":[]});
     }
-    let blockers: Vec<Value> = items.iter().filter(|i| is_blocker(i)).map(|i| i["id"].clone()).collect();
+    let blockers = ids(&is_blocker);
     if !blockers.is_empty() {
         return json!({"verdict":"request_changes","blocking":blockers,"open":[],"needs_you":[]});
     }
-    let needs_you: Vec<Value> = items.iter().filter(|i| flag(&i["required"]) && i["status"].as_str() == Some("blocked")).map(|i| i["id"].clone()).collect();
+    let needs_you = ids(&|i| i.required && i.status == "blocked");
     if !needs_you.is_empty() {
         return json!({"verdict":"needs_you","blocking":[],"open":[],"needs_you":needs_you});
     }
@@ -220,18 +164,18 @@ async fn git(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
 /// itself is unreadable (never treated as "no file", so it cannot fail open).
 async fn policy_text(dir: &std::path::Path, sha: &str) -> Result<Option<String>, String> {
     git(dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).await.map_err(|e| format!("base commit {sha} is not in the checkout: {e}"))?;
-    if git(dir, &["cat-file", "-e", &format!("{sha}:{}", crate::review::pr_policy::PATH)]).await.is_err() {
+    if git(dir, &["cat-file", "-e", &format!("{sha}:{}", pr_policy::PATH)]).await.is_err() {
         return Ok(None);
     }
-    git(dir, &["show", &format!("{sha}:{}", crate::review::pr_policy::PATH)]).await.map(Some)
+    git(dir, &["show", &format!("{sha}:{}", pr_policy::PATH)]).await.map(Some)
 }
 
 /// Effective policy for a review, read from the base commit only, with the per-repo kv
 /// override applied. Also says whether the PR touches the policy file itself.
-async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, bool) {
+async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Policy, bool) {
     let kv = ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty());
     // An unreadable checkout or base is treated as an invalid policy (observe), never as "no file".
-    let invalid = |e: String| json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":"invalid","error":e});
+    let invalid = Policy::invalid;
     let (mut eff, touches) = match repo_path(ctx, repo) {
         Ok(dir) => {
             let remote = crate::repos::get(&ctx.db, repo).ok().flatten().and_then(|r| r.remote_url).unwrap_or_default();
@@ -240,9 +184,9 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
                 // Without the changed files the rules cannot be matched: never resolve on [].
                 Err(e) => (invalid(format!("could not list the PR's changed files: {e}")), false),
                 Ok(changed) => {
-                    let touches = changed.iter().any(|f| f == crate::review::pr_policy::PATH);
+                    let touches = changed.iter().any(|f| f == pr_policy::PATH);
                     match policy_text(&dir, base).await {
-                        Ok(text) => (crate::review::pr_policy::resolve(text.as_deref(), &changed, &format!("base:{base}")), touches),
+                        Ok(text) => (pr_policy::resolve(text.as_deref(), &changed, &format!("base:{base}")), touches),
                         Err(e) => (invalid(e), touches),
                     }
                 }
@@ -250,7 +194,7 @@ async fn load_policy(ctx: &Ctx, repo: &str, base: &str, head: &str) -> (Value, b
         }
         Err(e) => (invalid(e), false),
     };
-    crate::review::pr_policy::apply_override(&mut eff, kv.as_deref());
+    pr_policy::apply_override(&mut eff, kv.as_deref());
     (eff, touches)
 }
 
@@ -273,20 +217,20 @@ async fn changed_files(dir: &std::path::Path, base: &str, head: &str, env: &[(St
 }
 
 /// Items the policy itself adds to a fresh review.
-fn policy_items(eff: &Value, touches_policy: bool) -> Vec<Value> {
+fn policy_items(eff: &Policy, touches_policy: bool) -> Vec<Item> {
     let mut out = Vec::new();
     if touches_policy {
-        out.push(json!({"key":"policy:changed","kind":"risk","title":"PR changes the review policy","detail":format!("This PR edits {}. The review uses the base commit's policy; a person should check the change.", crate::review::pr_policy::PATH),"url":"","author":"","human":false,"required":true,"status":"open"}));
+        out.push(Item { key: "policy:changed".into(), kind: "risk".into(), title: "PR changes the review policy".into(), detail: format!("This PR edits {}. The review uses the base commit's policy; a person should check the change.", pr_policy::PATH), required: true, status: "open".into(), ..Default::default() });
     }
-    if let Some(e) = eff["error"].as_str() {
-        out.push(json!({"key":"policy:invalid","kind":"note","title":format!("Policy file invalid: {e}").chars().take(120).collect::<String>(),"detail":format!("Policy file invalid: {e}. The review runs in observe mode."),"url":"","author":"philium","human":true,"required":false,"status":"open"}));
+    if let Some(e) = &eff.error {
+        out.push(Item { key: "policy:invalid".into(), kind: "note".into(), title: format!("Policy file invalid: {e}").chars().take(120).collect(), detail: format!("Policy file invalid: {e}. The review runs in observe mode."), author: "philium".into(), human: true, required: false, status: "open".into(), ..Default::default() });
     }
     out
 }
 
 /// Pure mode decision at submit. Returns the event to post (or, in observe, the event that
 /// would have been posted) and an optional line explaining a policy downgrade.
-pub fn decide_event(verdict: &str, own: bool, mode: &str, eff: &Value) -> (&'static str, Option<String>) {
+pub fn decide_event(verdict: &str, own: bool, mode: &str, eff: &Policy) -> (&'static str, Option<String>) {
     let today = if own { "COMMENT" } else if verdict == "approve" { "APPROVE" } else { "REQUEST_CHANGES" };
     match mode {
         "comment" => ("COMMENT", None),
@@ -294,12 +238,10 @@ pub fn decide_event(verdict: &str, own: bool, mode: &str, eff: &Value) -> (&'sta
             if today != "APPROVE" {
                 return (today, None);
             }
-            // Fail closed: approve only on an explicit, parsed policy that allows it.
-            let humans = eff["humans"].as_i64();
-            if eff["philium"].as_str() != Some("approves") || humans != Some(0) {
-                let purposes: Vec<&str> = eff["matched"].as_array().into_iter().flatten().filter_map(|m| m["purpose"].as_str()).filter(|p| !p.is_empty()).collect();
-                let need = match humans { Some(n) if n > 0 => format!("{n} human approval(s)"), Some(_) if eff["philium"].as_str() == Some("comments") => "a person to approve (Philium may only comment)".into(), _ => "a person to approve (policy unreadable)".into() };
-                return ("COMMENT", Some(format!("Philium found no blockers. Policy needs {need}: {}.", purposes.join(", "))));
+            // Fail closed: approve only on a parsed policy that allows it.
+            if eff.source == "invalid" || eff.philium != "approves" || eff.humans != 0 {
+                let need = if eff.humans > 0 { format!("{} human approval(s)", eff.humans) } else if eff.source == "invalid" { "a person to approve (policy unreadable)".into() } else { "a person to approve (Philium may only comment)".into() };
+                return ("COMMENT", Some(format!("Philium found no blockers. Policy needs {need}: {}.", eff.purposes().join(", "))));
             }
             ("APPROVE", None)
         }
@@ -307,47 +249,26 @@ pub fn decide_event(verdict: &str, own: bool, mode: &str, eff: &Value) -> (&'sta
     }
 }
 
-fn policy_line(r: &Value, mode: &str) -> String {
-    let p = &r["policy"];
-    let purposes: Vec<&str> = p["matched"].as_array().into_iter().flatten().filter_map(|m| m["purpose"].as_str()).collect();
+fn policy_line(r: &Review, mode: &str) -> String {
+    let purposes = r.policy.purposes();
     format!(
         "### Policy\nMode {mode}, level {}, source {}{}.\n\n",
-        r["level"].as_str().unwrap_or("standard"),
-        p["source"].as_str().unwrap_or("default"),
+        r.level(),
+        if r.policy.source.is_empty() { "default" } else { &r.policy.source },
         if purposes.is_empty() { String::new() } else { format!(", matched: {}", purposes.join(", ")) }
     )
 }
 
-/// Every agent in the review's tree: the lead and all descendants, as (id, name).
-fn tree_of(ctx: &Ctx, lead: &str) -> Result<Vec<(String, String)>, String> {
-    let rows = ctx.db.query("SELECT id,name,parent_id FROM agents", [])?;
-    let mut tree: Vec<(String, String)> = rows.iter().filter(|r| r["id"].as_str() == Some(lead)).map(|r| (lead.to_string(), r["name"].as_str().unwrap_or("").to_string())).collect();
-    let mut i = 0;
-    while i < tree.len() {
-        let parent = tree[i].0.clone();
-        for r in rows.iter().filter(|r| r["parent_id"].as_str() == Some(parent.as_str())) {
-            let id = r["id"].as_str().unwrap_or("").to_string();
-            if !tree.iter().any(|(t, _)| *t == id) {
-                tree.push((id, r["name"].as_str().unwrap_or("").to_string()));
-            }
-        }
-        i += 1;
-    }
-    Ok(tree)
-}
-
-/// Tokens the review's agent tree spent, from the gateway's per-request ledger (`requests`,
-/// whose agent_id is the agent's name or id), counted from the review's start.
-/// Membership is persisted in `pr_review_agents` as agents are discovered, so a helper that is
+/// Tokens the review's agent tree spent, from the gateway's per-request ledger, counted from
+/// the review's start. Membership is persisted as agents are discovered, so a helper that is
 /// later deleted keeps its spend and tokens_used never decreases.
 fn tree_tokens(ctx: &Ctx, review: &str, lead: &str, since: i64) -> Result<i64, String> {
-    for (id, name) in tree_of(ctx, lead)? {
-        ctx.db.exec("INSERT OR IGNORE INTO pr_review_agents(review,agent_id,name) VALUES(?1,?2,?3)", params![review, id, name])?;
+    for (id, name, _) in agents::tree_members(ctx, lead)? {
+        store::add_member(&ctx.db, review, &id, &name)?;
     }
     let mut total = 0;
-    for m in ctx.db.query("SELECT agent_id,name FROM pr_review_agents WHERE review=?1", [review])? {
-        let (id, name) = (m["agent_id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""));
-        total += ctx.db.query("SELECT COALESCE(SUM(tokens_in+tokens_out),0) AS n FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3", params![id, name, since])?.first().and_then(|r| r["n"].as_i64()).unwrap_or(0);
+    for (id, name) in store::members(&ctx.db, review)? {
+        total += store::agent_tokens(&ctx.db, &id, &name, since)?;
     }
     Ok(total)
 }
@@ -362,25 +283,27 @@ fn enforce_budget(ctx: &Arc<Ctx>, review: &str) -> Result<bool, String> {
 /// ledger row of the request that just finished may not be written yet.
 fn enforce_budget_at(ctx: &Arc<Ctx>, review: &str, seen: i64) -> Result<bool, String> {
     let r = row(ctx, review)?;
-    let Some(lead) = r["lead"].as_str().filter(|l| !l.is_empty()) else { return Ok(false) };
-    let used = tree_tokens(ctx, review, lead, r["started"].as_i64().unwrap_or(0))?.max(r["tokens_used"].as_i64().unwrap_or(0)).max(seen);
-    ctx.db.exec("UPDATE pr_reviews SET tokens_used=?1 WHERE id=?2", params![used, review])?;
-    let Some(budget) = r["policy"]["budget_tokens"].as_i64() else { return Ok(false) };
-    if used < budget || r["state"].as_str() != Some("running") {
+    let Some(lead) = r.lead() else { return Ok(false) };
+    let used = tree_tokens(ctx, review, lead, r.started)?.max(r.tokens_used).max(seen);
+    store::set_tokens_used(&ctx.db, review, used)?;
+    let Some(budget) = r.policy.budget_tokens.map(|b| b as i64) else { return Ok(false) };
+    if used < budget || r.state != "running" {
         return Ok(false);
     }
-    for (id, _) in tree_of(ctx, lead)? {
+    for (id, _, _) in agents::tree_members(ctx, lead)? {
         agents::stop(ctx, &id, "stopped");
     }
     let text = format!("Token budget {budget} reached at {used}");
-    ctx.db.exec(
-        "INSERT OR IGNORE INTO pr_items(id,review,key,kind,title,detail,url,author,human,required,status,evidence,updated) VALUES(?1,?2,'budget','note',?3,?4,'','philium',1,1,'blocked',?4,?5)",
-        params![gen_id(), review, text, format!("{text}. The agents were stopped; raise budget_tokens or restart the review."), now()],
-    )?;
+    let detail = format!("{text}. The agents were stopped; raise budget_tokens or restart the review.");
+    store::insert_item(&ctx.db, review, &Item { key: "budget".into(), kind: "note".into(), title: text, evidence: Some(detail.clone()), detail, author: "philium".into(), human: true, required: true, status: "blocked".into(), ..Default::default() })?;
     rs::apply(&ctx.db, review, Some(&[State::Running]), State::NeedsYou, Change { verdict: Some("needs_you"), ..Default::default() })?;
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    changed(ctx, &r);
     crate::attention::announce(ctx);
     Ok(true)
+}
+
+fn changed(ctx: &Ctx, r: &Review) {
+    ctx.emit("pr_review:changed", json!({ "repo_id": r.repo, "pr": r.pr }));
 }
 
 // -------- RPC --------
@@ -403,7 +326,7 @@ fn parse_pr_url(url: &str, expected: &str) -> Result<i64, String> {
 }
 
 /// Start a review for a PR, or reuse one already running at the same head.
-async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result<Value, String> {
+async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result<Review, String> {
     if agents::paused() {
         return Err(agents::PAUSED_MSG.into());
     }
@@ -415,24 +338,16 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
     }
     let head = snapshot["head"].as_str().ok_or("Missing head commit")?.to_string();
     let base = snapshot["base"].as_str().ok_or("Missing base commit")?.to_string();
-    // Missing coverage/errors (an older snapshot shape) is not the same as empty: say so.
-    let coverage_json = if snapshot["coverage"].is_object() { snapshot["coverage"].to_string() } else { "{}".to_string() };
-    let errors_json = if snapshot["errors"].is_array() { snapshot["errors"].to_string() } else { "[]".to_string() };
-    if let Some(existing) = ctx.db.query(
-        "SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND head=?3 AND github_login=?4 AND state IN ('queued','running','needs_you') ORDER BY started DESC LIMIT 1",
-        params![repo, pr, head, login],
-    )?.pop() {
-        return row(ctx, existing["id"].as_str().unwrap_or(""));
+    let live = ["queued", "running", "needs_you"];
+    if let Some(existing) = store::of_pr(&ctx.db, repo, pr, &live)?.into_iter().find(|r| r.head == head && r.github_login.as_deref() == Some(login.as_str())) {
+        return Ok(existing);
     }
     // Supersede runs for an older head or a different GitHub account.
-    let olds = ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND state IN ('queued','running','needs_you','observed')", params![repo, pr])?;
-    for o in &olds {
-        supersede(ctx, o["id"].as_str().unwrap_or(""), State::Superseded).await?;
+    for o in store::of_pr(&ctx.db, repo, pr, &["queued", "running", "needs_you", "observed"])? {
+        supersede(ctx, &o.id, State::Superseded).await?;
     }
-    let prev = ctx.db.query("SELECT id,head FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1", params![repo, pr])?.pop();
-    let id = gen_id();
-    let running = ctx.db.query("SELECT count(*) AS n FROM pr_reviews WHERE state='running'", [])?.first().and_then(|r| r["n"].as_i64()).unwrap_or(0);
-    let state = if running < 2 { "running" } else { "queued" };
+    let prev = store::latest(&ctx.db, repo, Some(pr))?;
+    let state = if store::count_state(&ctx.db, "running")? < 2 { "running" } else { "queued" };
     // The policy comes from the base commit, so make sure the checkout has it first. A fetch
     // failure leaves the base unreadable, which load_policy treats as invalid (observe).
     if let Ok(dir) = repo_path(ctx, repo) {
@@ -441,33 +356,48 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
         }
     }
     let (policy, touches_policy) = load_policy(ctx, repo, &base, &head).await;
-    ctx.db.exec(
-        "INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,verdict,own,title,url,auto,started,prev,coverage,errors,github_login,policy,mode,level) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
-        params![id, repo, origin, pr, base, head, state, snapshot["own"].as_bool().unwrap_or(false) as i64, snapshot["title"].as_str().unwrap_or(""), snapshot["url"].as_str().unwrap_or(""), auto as i64, now(), prev.as_ref().and_then(|p| p["id"].as_str()), coverage_json, errors_json, login, policy.to_string(), policy["mode"].as_str(), policy["level"].as_str()],
-    )?;
-    let notes = notes_for(ctx, repo, pr)?;
-    for it in checklist_items(&snapshot, &notes).into_iter().chain(policy_items(&policy, touches_policy)) {
-        insert_item(ctx, &id, &it)?;
+    let r = Review {
+        id: crate::db::new_id(),
+        repo: repo.into(),
+        origin,
+        pr,
+        base,
+        head,
+        state: state.into(),
+        own: snapshot["own"].as_bool().unwrap_or(false),
+        title: snapshot["title"].as_str().unwrap_or("").into(),
+        url: snapshot["url"].as_str().unwrap_or("").into(),
+        auto,
+        started: now(),
+        prev: prev.as_ref().map(|p| p.id.clone()),
+        // Missing coverage/errors (an older snapshot shape) is not the same as empty: say so.
+        coverage: if snapshot["coverage"].is_object() { snapshot["coverage"].clone() } else { json!({}) },
+        errors: if snapshot["errors"].is_array() { snapshot["errors"].clone() } else { json!([]) },
+        github_login: Some(login),
+        mode: Some(policy.mode.clone()),
+        level: Some(policy.level.clone()),
+        policy,
+        ..Default::default()
+    };
+    store::insert(&ctx.db, &r)?;
+    let notes = store::notes(&ctx.db, repo, pr)?;
+    for it in checklist_items(&snapshot, &notes).into_iter().chain(policy_items(&r.policy, touches_policy)) {
+        store::insert_item(&ctx.db, &r.id, &it)?;
     }
     // Rerun: carry risk items and remember each item's previous status/evidence.
     if let Some(p) = &prev {
-        let pid = p["id"].as_str().unwrap_or("");
-        for old in items_of(ctx, pid)? {
-            if old["kind"].as_str() == Some("risk") {
-                insert_item(ctx, &id, &json!({"key":old["key"],"kind":"risk","title":old["title"],"detail":old["detail"],"url":"","author":"","human":false,"required":true,"status":"open"}))?;
+        for old in items_of(ctx, &p.id)? {
+            if old.kind == "risk" {
+                store::insert_item(&ctx.db, &r.id, &Item { key: old.key.clone(), kind: "risk".into(), title: old.title.clone(), detail: old.detail.clone(), required: true, status: "open".into(), ..Default::default() })?;
             }
-            let key = old["key"].as_str().unwrap_or("");
-            ctx.db.exec(
-                "UPDATE pr_items SET prev_status=?1, prev_evidence=?2 WHERE review=?3 AND key=?4",
-                params![old["status"].as_str(), old["evidence"].as_str(), id, key],
-            )?;
+            store::set_prev(&ctx.db, &r.id, &old.key, &old.status, old.evidence.as_deref())?;
         }
     }
     if state == "running" {
-        spawn_orchestrator(ctx, &id).await?;
+        spawn_orchestrator(ctx, &r.id).await?;
     }
-    ctx.emit("pr_review:changed", json!({ "repo_id": repo, "pr": pr }));
-    row(ctx, &id)
+    changed(ctx, &r);
+    row(ctx, &r.id)
 }
 
 /// End a review that is still live or waiting to be published (`to` is superseded, or stopped
@@ -475,22 +405,22 @@ async fn start_review(ctx: &Arc<Ctx>, repo: &str, pr: i64, auto: bool) -> Result
 async fn supersede(ctx: &Arc<Ctx>, review: &str, to: State) -> Result<(), String> {
     let r = row(ctx, review)?;
     rs::apply(&ctx.db, review, None, to, Change::default())?;
-    if let Some(lead) = r["lead"].as_str().filter(|l| !l.is_empty()) {
+    if let Some(lead) = r.lead() {
         ctx.or_log(agents::call(ctx, "remove_many", json!({"scope":"tree","root":lead,"force":true})).await);
     }
     Ok(())
 }
 
 /// The orchestrator's brief: general to any repo and any PR, fast, read-only on GitHub.
-fn brief(review: &Value, base: &str, head: &str, origin: &str, pr: i64, size: &str) -> String {
-    let level = review["level"].as_str().unwrap_or("standard");
+fn brief(review: &Review, base: &str, head: &str, origin: &str, pr: i64, size: &str) -> String {
+    let level = review.level();
     let helpers = if level == "deep" { 6 } else { 4 };
     let level_text = match level {
         "quick" => "Review level: quick (from the repo's review policy). Work alone and read-only: skip steps 2 and 5 and never use `agent_spawn`; check every item yourself, `source_trace` is an acceptable basis. Run only CI already reported plus the unit tests the diff touches. There is no second agent: any result that would need verification (a fail, not_addressed, or dismissing a person's comment) is recorded as blocked and goes to the person.".to_string(),
         "deep" => "Review level: deep (from the repo's review policy). Use up to 6 helpers. Every risk item must be exercised: a risk `pass` needs basis `runtime` or `runtime_and_source`; `source_trace` passes are rejected.".to_string(),
         _ => "Review level: standard.".to_string(),
     };
-    let budget = review["policy"]["budget_tokens"].as_i64().map(|b| format!(" Token budget for this whole review (you and every helper): {b}. Past it Philium stops the agents.")).unwrap_or_default();
+    let budget = review.policy.budget_tokens.map(|b| format!(" Token budget for this whole review (you and every helper): {b}. Past it Philium stops the agents.")).unwrap_or_default();
     let level_text = format!("{level_text}{budget}");
     format!(
         "You are leading the hands-off review of pull request {origin}#{pr} (base {base}, head {head}). \
@@ -510,70 +440,49 @@ fn brief(review: &Value, base: &str, head: &str, origin: &str, pr: i64, size: &s
          5. Every item you or a helper records needs independent verification: spawn a separate verifier agent (never the one who recorded it, `job: \"verify\"`) for each item with `verify: needed`, and have it call `pr_item_verify`.\n\
          6. When every required item is resolved and every item needing verification has been verified, call `pr_review_submit` once with a short summary. Do not post or comment yourself; Philium handles GitHub.\n\n\
          Spawn agents with `agent_spawn` and no hardcoded model id; let Philium choose the model.{}",
-        if review["prev"].as_str().is_some_and(|p| !p.is_empty()) { " This is a rerun after the head moved: items carry their previous status/evidence as prev_status/prev_evidence; re-verify quickly where unchanged." } else { "" }
+        if review.prev.as_deref().is_some_and(|p| !p.is_empty()) { " This is a rerun after the head moved: items carry their previous status/evidence as prev_status/prev_evidence; re-verify quickly where unchanged." } else { "" }
     )
 }
 
 async fn spawn_orchestrator(ctx: &Arc<Ctx>, review: &str) -> Result<(), String> {
     let r = row(ctx, review)?;
-    let repo = r["repo"].as_str().ok_or("Review has no checkout")?.to_string();
-    let pr = r["pr"].as_i64().ok_or("Review has no pull request")?;
-    let (base, head) = (r["base"].as_str().unwrap_or("").to_string(), r["head"].as_str().unwrap_or("").to_string());
-    let origin = r["origin"].as_str().unwrap_or("").to_string();
-    crate::github::ensure_commits(&repo_path(ctx, &repo)?, &origin, pr, &[&head, &base]).await.map_err(|e| format!("The agents start on {origin}#{pr}'s head, which this checkout does not have and Philium could not fetch: {e}"))?;
-    let size = pr_size(ctx, &r, &repo, &base, &head).await;
-    let text = brief(&r, &base, &head, &origin, pr, &size);
+    let (repo, pr, base, head, origin) = (&r.repo, r.pr, &r.base, &r.head, &r.origin);
+    crate::github::ensure_commits(&repo_path(ctx, repo)?, origin, pr, &[head, base]).await.map_err(|e| format!("The agents start on {origin}#{pr}'s head, which this checkout does not have and Philium could not fetch: {e}"))?;
+    let size = pr_size(ctx, repo, base, head).await;
+    let text = brief(&r, base, head, origin, pr, &size);
     let spawned = agents::spawn(ctx, agents::SpawnReq {
         name: None, role: Some("orchestrator".into()), model: None, repo_id: Some(repo.clone()),
         brief: Some(text), parent_id: None, strict: false, base: Some(head.clone()), route_reason: None,
     })?;
     let lead = spawned["id"].as_str().ok_or("Orchestrator did not start")?;
-    ctx.db.exec("UPDATE pr_reviews SET lead=?1 WHERE id=?2", params![lead, review])?;
+    store::set_lead(&ctx.db, review, lead)?;
     // The gateway refuses the tree's requests past the budget.
-    ctx.gateway.set_cap(lead, r["policy"]["budget_tokens"].as_u64());
+    ctx.gateway.set_cap(lead, r.policy.budget_tokens);
     Ok(())
 }
 
-/// How big the PR is, for the brief: prefer the snapshot's own counts if GitHub gave them,
-/// otherwise `git diff --stat` on the checkout. Never silently say nothing; an unknown size is
-/// still said as unknown rather than omitted.
-async fn pr_size(ctx: &Arc<Ctx>, r: &Value, repo: &str, base: &str, head: &str) -> String {
-    if let (Some(files), Some(additions)) = (r["files"].as_i64(), r["additions"].as_i64()) {
-        return format!("{files} files changed, +{additions}");
-    }
-    let Ok(path) = repo_path(ctx, repo) else { return "unknown; check `git diff --stat` yourself before planning".into() };
-    match tokio::process::Command::new("git").arg("diff").arg("--stat").arg(format!("{base}...{head}")).current_dir(&path).output().await {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let files = text.lines().count().saturating_sub(1).max(0);
-            format!("{files} files changed (from `git diff --stat`)")
-        }
-        _ => "unknown; check `git diff --stat` yourself before planning".into(),
+/// How big the PR is, for the brief, from `git diff --stat` on the checkout. An unknown size is
+/// said as unknown rather than omitted.
+async fn pr_size(ctx: &Arc<Ctx>, repo: &str, base: &str, head: &str) -> String {
+    let unknown = "unknown; check `git diff --stat` yourself before planning".to_string();
+    let Ok(path) = repo_path(ctx, repo) else { return unknown };
+    match git(&path, &["diff", "--stat", &format!("{base}...{head}")]).await {
+        Ok(text) => format!("{} files changed (from `git diff --stat`)", text.lines().count().saturating_sub(1)),
+        Err(_) => unknown,
     }
 }
 
-/// Needed before `pr_review_submit` posts: the review belongs to the calling agent's lead tree
-/// and is the latest running review for its PR.
-fn review_for_agent(ctx: &Ctx, agent_row: &Value) -> Result<Value, String> {
+/// The running review the calling agent's lead tree works on.
+fn review_for_agent(ctx: &Ctx, agent_row: &Value) -> Result<Review, String> {
     let repo = agent_row["repo_id"].as_str().filter(|r| !r.is_empty()).ok_or("A registered checkout is required")?;
-    let mut me = agent_row["id"].as_str().unwrap_or("").to_string();
-    let mut roots = vec![me.clone()];
-    loop {
-        let parent = ctx.db.query("SELECT parent_id FROM agents WHERE id=?1", [&me])?.pop().and_then(|r| r["parent_id"].as_str().map(str::to_string));
-        match parent {
-            Some(p) if !roots.contains(&p) => { roots.push(p.clone()); me = p; }
-            _ => break,
-        }
-    }
-    let rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 AND state IN ('running','needs_you') ORDER BY started DESC", [repo])?;
-    rows.into_iter().map(parse_json_fields).find(|r| roots.contains(&r["lead"].as_str().unwrap_or("").to_string())).ok_or_else(|| "No running review for this repo belongs to your lead tree".into())
+    let root = agents::tree_root(ctx, agent_row["id"].as_str().unwrap_or(""));
+    store::working_in(&ctx.db, repo)?.into_iter().find(|r| r.lead() == Some(root.as_str())).ok_or_else(|| "No running review for this repo belongs to your lead tree".into())
 }
 
 pub fn pr_checklist(ctx: &Ctx, agent_row: &Value) -> Result<Value, String> {
     let r = review_for_agent(ctx, agent_row)?;
-    let id = r["id"].as_str().unwrap_or("");
-    let items = items_of(ctx, id)?;
-    Ok(json!({"review": r, "items": items, "verdict": verdict(&items)}))
+    let items = items_of(ctx, &r.id)?;
+    Ok(json!({"review": r.json(), "items": items, "verdict": verdict(&items)}))
 }
 
 pub fn pr_checklist_add(ctx: &Ctx, agent_row: &Value, items: &Value) -> Result<Value, String> {
@@ -581,48 +490,39 @@ pub fn pr_checklist_add(ctx: &Ctx, agent_row: &Value, items: &Value) -> Result<V
         return Err("Only the orchestrator leading the review adds risk items".into());
     }
     let r = review_for_agent(ctx, agent_row)?;
-    let id = r["id"].as_str().unwrap_or("");
     let list = items.as_array().filter(|a| (1..=40).contains(&a.len())).ok_or("Send items: 1 to 40 risk items, riskiest first, each {title, detail}")?;
     let mut checked = Vec::new();
     for (i, it) in list.iter().enumerate() {
         let title = it["title"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() <= 160).ok_or_else(|| format!("Item {}: title is required, at most 160 characters", i + 1))?;
         let detail = it["detail"].as_str().map(str::trim).filter(|d| !d.is_empty()).ok_or_else(|| format!("Item {}: detail says what to verify and how", i + 1))?;
-        checked.push((title, detail, it["path"].as_str(), it["line"].as_i64()));
+        checked.push(Item { key: format!("risk:{}:{}", now(), i), kind: "risk".into(), title: title.into(), detail: detail.into(), required: true, status: "open".into(), path: it["path"].as_str().map(str::to_string), line: it["line"].as_i64(), ..Default::default() });
     }
-    let existing = ctx.db.query("SELECT count(*) AS n FROM pr_items WHERE review=?1", [id])?.first().and_then(|r| r["n"].as_i64()).unwrap_or(0);
-    if existing + checked.len() as i64 > 100 {
+    if store::item_count(&ctx.db, &r.id)? + checked.len() as i64 > 100 {
         return Err("A review holds at most 100 items".into());
     }
     let mut out = Vec::new();
-    for (i, (title, detail, path, line)) in checked.into_iter().enumerate() {
-        let key = format!("risk:{}:{}", now(), i);
-        let item_id = gen_id();
-        ctx.db.exec(
-            "INSERT INTO pr_items(id,review,key,kind,title,detail,url,author,human,required,path,line,status,updated)
-             VALUES(?1,?2,?3,'risk',?4,?5,'','',0,1,?6,?7,'open',?8)",
-            params![item_id, id, key, title, detail, path, line, now()],
-        )?;
-        out.push(json!({"id": item_id, "title": title}));
+    for it in checked {
+        let id = store::insert_item(&ctx.db, &r.id, &it)?;
+        out.push(json!({"id": id, "title": it.title}));
     }
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    changed(ctx, &r);
     Ok(json!({"items": out}))
 }
 
-fn item_in_review(ctx: &Ctx, review: &str, id: &str) -> Result<Value, String> {
-    ctx.db.query("SELECT * FROM pr_items WHERE id=?1 AND review=?2", params![id, review])?.pop().ok_or_else(|| "That is not an item of this review".into())
+fn item_in_review(ctx: &Ctx, review: &str, id: &str) -> Result<Item, String> {
+    store::item(&ctx.db, id)?.filter(|i| i.review == review).ok_or_else(|| "That is not an item of this review".into())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn pr_item_result(ctx: &Arc<Ctx>, agent_row: &Value, id: &str, status: &str, evidence: &str, severity: Option<i64>, origin: Option<&str>, path: Option<&str>, line: Option<i64>, basis: Option<&str>) -> Result<Value, String> {
     let r = review_for_agent(ctx, agent_row)?;
-    let rid = r["id"].as_str().unwrap_or("");
-    if enforce_budget(ctx, rid)? {
+    if enforce_budget(ctx, &r.id)? {
         return Err("This review's token budget is spent. Philium stopped the review and is waiting for the person; stop working.".into());
     }
-    let item = item_in_review(ctx, rid, id)?;
+    let item = item_in_review(ctx, &r.id, id)?;
     // Statuses follow the item kind, not who wrote it: a bot comment is still answered as
     // addressed/not_addressed, and a claim, CI check or note is pass/fail.
-    let kind = item["kind"].as_str().unwrap_or("");
-    let comment = is_comment_kind(kind);
+    let comment = item.is_comment();
     let allowed: &[&str] = if comment { &RESULTS_COMMENT } else { &RESULTS_CHECK };
     let status = status.trim().to_ascii_lowercase();
     if status != "blocked" && !allowed.contains(&status.as_str()) {
@@ -630,16 +530,15 @@ pub fn pr_item_result(ctx: &Arc<Ctx>, agent_row: &Value, id: &str, status: &str,
         return Err(format!("status is {wanted}"));
     }
     // Required on every settled finding (pass/fail/addressed/not_addressed): how you know.
-    // "someone said so" is not a basis.
     let basis_v = if ["pass", "fail", "addressed", "not_addressed"].contains(&status.as_str()) {
         match basis.map(str::trim) {
-            Some("runtime") | Some("source_trace") | Some("runtime_and_source") => basis,
+            Some(b @ ("runtime" | "source_trace" | "runtime_and_source")) => Some(b),
             _ => return Err("basis is runtime (you ran it), source_trace (you read the code path), or runtime_and_source. \"someone said so\" is not a basis.".into()),
         }
     } else {
         None
     };
-    if deep_rejects(r["level"].as_str(), kind, &status, basis_v) {
+    if deep_rejects(r.level(), &item.kind, &status, basis_v) {
         return Err("This is a deep review: a risk item only passes when you ran it. Exercise the behaviour on the head and send basis runtime or runtime_and_source; reading the code (source_trace) is not enough here.".into());
     }
     let is_fail = !comment && status == "fail";
@@ -653,42 +552,38 @@ pub fn pr_item_result(ctx: &Arc<Ctx>, agent_row: &Value, id: &str, status: &str,
         (true, _) => return Err("A failure needs its severity, 0 to 5: 0 or 1 block (0: data loss, security, breaks install/upgrade; 1: a main behaviour is broken), 2 to 5 should be looked at.".into()),
         _ => None,
     };
-    debug_assert!(origin_v.map_or(true, |o| ORIGINS.contains(&o)));
     let evidence = evidence.trim();
     if evidence.len() < 20 || evidence.len() > 6000 {
         return Err("evidence says what you ran and what it showed, on which commit: 20 to 6000 characters".into());
     }
     // Anything that could block, or that dismisses a person's comment, gets a second opinion.
-    let verify_needed = status == "fail" || status == "not_addressed" || (flag(&item["human"]) && (status == "not_applicable" || status == "outdated"));
+    let verify_needed = status == "fail" || status == "not_addressed" || (item.human && (status == "not_applicable" || status == "outdated"));
     let me = agent_row["name"].as_str().unwrap_or("agent");
     // A quick review has no second agent: what would need verification goes to the person.
-    let (status, evidence, verify_needed) = if verify_needed && r["level"].as_str() == Some("quick") {
+    let (status, evidence, verify_needed) = if verify_needed && r.level() == "quick" {
         ("blocked".to_string(), format!("Quick review, needs a person to verify this {status}: {evidence}"), false)
     } else {
         (status, evidence.to_string(), verify_needed)
     };
-    ctx.db.exec(
-        "UPDATE pr_items SET status=?1, evidence=?2, severity=?3, origin=?4, agent=?5, path=COALESCE(?6,path), line=COALESCE(?7,line),
-         verify=CASE WHEN ?8=1 THEN 'needed' ELSE 'none' END, verifier=NULL, verify_evidence=NULL, basis=COALESCE(?9,basis), updated=?10 WHERE id=?11",
-        params![status, format!("{me}: {evidence}"), severity_v, origin_v, agent_row["id"].as_str(), path, line, verify_needed as i64, basis_v, now(), id],
-    )?;
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    let evidence = format!("{me}: {evidence}");
+    store::record(&ctx.db, id, &store::Result_ { status: &status, evidence: &evidence, severity: severity_v, origin: origin_v, agent: agent_row["id"].as_str().unwrap_or(""), path, line, verify_needed, basis: basis_v })?;
+    changed(ctx, &r);
     Ok(json!({"recorded": status, "severity": severity_v.map(|s| format!("P{s}")), "origin": origin_v, "basis": basis_v, "verify": if verify_needed {"needed"} else {"none"}}))
 }
 
 /// Deep reviews: a risk `pass` must rest on running it, not only reading the code.
-fn deep_rejects(level: Option<&str>, kind: &str, status: &str, basis: Option<&str>) -> bool {
-    level == Some("deep") && kind == "risk" && status == "pass" && !matches!(basis.map(str::trim), Some("runtime") | Some("runtime_and_source"))
+fn deep_rejects(level: &str, kind: &str, status: &str, basis: Option<&str>) -> bool {
+    level == "deep" && kind == "risk" && status == "pass" && !matches!(basis.map(str::trim), Some("runtime") | Some("runtime_and_source"))
 }
 
 pub fn pr_item_verify(ctx: &Ctx, agent_row: &Value, id: &str, verdict_in: &str, evidence: &str, severity: Option<i64>, origin: Option<&str>) -> Result<Value, String> {
     let r = review_for_agent(ctx, agent_row)?;
-    let rid = r["id"].as_str().unwrap_or("");
-    let item = item_in_review(ctx, rid, id)?;
-    if item["verify"].as_str() != Some("needed") {
+    let item = item_in_review(ctx, &r.id, id)?;
+    if item.verify != "needed" {
         return Err("This item is not waiting for verification".into());
     }
-    if item["agent"].as_str() == Some(agent_row["id"].as_str().unwrap_or("")) {
+    let me_id = agent_row["id"].as_str().unwrap_or("");
+    if item.agent.as_deref() == Some(me_id) {
         return Err("The agent that recorded the result cannot verify it. Spawn a different verifier.".into());
     }
     let verdict_in = verdict_in.trim().to_ascii_lowercase();
@@ -701,70 +596,68 @@ pub fn pr_item_verify(ctx: &Ctx, agent_row: &Value, id: &str, verdict_in: &str, 
     }
     let me = agent_row["name"].as_str().unwrap_or("agent");
     if verdict_in == "confirm" {
-        let severity_v = severity.filter(|s| (0..=5).contains(s)).or_else(|| item["severity"].as_i64());
-        let origin_v = origin.and_then(origin_of).or_else(|| item["origin"].as_str().and_then(origin_of));
-        ctx.db.exec(
-            "UPDATE pr_items SET verify='confirmed', verifier=?1, verify_evidence=?2, severity=?3, origin=?4, updated=?5 WHERE id=?6",
-            params![agent_row["id"].as_str(), format!("{me}: {evidence}"), severity_v, origin_v, now(), id],
-        )?;
+        let severity_v = severity.filter(|s| (0..=5).contains(s)).or(item.severity);
+        let origin_v = origin.and_then(origin_of).or_else(|| item.origin.as_deref().and_then(origin_of));
+        store::confirm(&ctx.db, id, me_id, &format!("{me}: {evidence}"), severity_v, origin_v)?;
     } else {
-        ctx.db.exec(
-            "UPDATE pr_items SET status='open', verify='refuted', verifier=?1, prev_evidence=?2, updated=?3 WHERE id=?4",
-            params![agent_row["id"].as_str(), format!("Refuted by {me}: {evidence}"), now(), id],
-        )?;
+        store::refute(&ctx.db, id, me_id, &format!("Refuted by {me}: {evidence}"))?;
     }
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    changed(ctx, &r);
     Ok(json!({"verify": if verdict_in == "confirm" {"confirmed"} else {"refuted"}}))
 }
 
-fn build_body(r: &Value, items: &[Value], v: &Value, summary: &str) -> (String, Vec<Value>) {
+fn build_body(r: &Review, items: &[Item], v: &Value, summary: &str) -> (String, Vec<Value>) {
     let verdict_s = v["verdict"].as_str().unwrap_or("pending");
     let headline = match verdict_s { "approve" => "**Approve**", "request_changes" => "**Request changes**", _ => "**Comment**" };
     let mut body = format!("{headline}\n\n{summary}\n\n");
     body.push_str(&coverage_line(r));
-    let blocking: Vec<&Value> = items.iter().filter(|i| v["blocking"].as_array().into_iter().flatten().any(|b| b == &i["id"])).collect();
+    let ev = |i: &Item, n: usize| i.evidence.as_deref().unwrap_or("").chars().take(n).collect::<String>();
+    let sev = |i: &Item| i.severity.unwrap_or(5);
+    let blocking: Vec<&Item> = items.iter().filter(|i| v["blocking"].as_array().into_iter().flatten().any(|b| b.as_str() == Some(i.id.as_str()))).collect();
     if !blocking.is_empty() {
         body.push_str("### Blocking\n");
         for i in &blocking {
-            body.push_str(&format!("- **{}** ({}{}): {}\n", i["title"].as_str().unwrap_or(""), i["status"].as_str().unwrap_or(""), basis_suffix(i), i["evidence"].as_str().unwrap_or("").chars().take(400).collect::<String>()));
+            body.push_str(&format!("- **{}** ({}{}): {}\n", i.title, i.status, basis_suffix(i), ev(i, 400)));
         }
         body.push('\n');
     }
-    let counts = tally(items);
-    body.push_str(&format!("### Tally\n{} items: {}\n\n", items.len(), counts));
-    let non_blocking: Vec<&Value> = items.iter().filter(|i| i["status"].as_str() == Some("fail") && !is_blocker(i) && i["origin"].as_str() != Some("pre_existing")).collect();
+    body.push_str(&format!("### Tally\n{} items: {}\n\n", items.len(), tally(items)));
+    let pre = |i: &&Item| i.origin.as_deref() == Some("pre_existing");
+    let non_blocking: Vec<&Item> = items.iter().filter(|i| i.status == "fail" && !is_blocker(i) && !pre(i)).collect();
     if !non_blocking.is_empty() {
         body.push_str("### Non-blocking findings\n");
         for i in &non_blocking {
-            body.push_str(&format!("- P{}{} {}: {}\n", i["severity"].as_i64().unwrap_or(5), basis_suffix(i), i["title"].as_str().unwrap_or(""), i["evidence"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
+            body.push_str(&format!("- P{}{} {}: {}\n", sev(i), basis_suffix(i), i.title, ev(i, 300)));
         }
         body.push('\n');
     }
-    let pre_existing: Vec<&Value> = items.iter().filter(|i| i["status"].as_str() == Some("fail") && i["origin"].as_str() == Some("pre_existing")).collect();
+    let pre_existing: Vec<&Item> = items.iter().filter(|i| i.status == "fail" && pre(i)).collect();
     if !pre_existing.is_empty() {
         body.push_str("### Pre-existing\n");
         for i in &pre_existing {
-            body.push_str(&format!("- P{}{} {}: {}\n", i["severity"].as_i64().unwrap_or(5), basis_suffix(i), i["title"].as_str().unwrap_or(""), i["evidence"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
+            body.push_str(&format!("- P{}{} {}: {}\n", sev(i), basis_suffix(i), i.title, ev(i, 300)));
         }
         body.push('\n');
     }
-    let could_not_verify: Vec<&Value> = items.iter().filter(|i| i["status"].as_str() == Some("blocked")).collect();
+    let could_not_verify: Vec<&Item> = items.iter().filter(|i| i.status == "blocked").collect();
     if !could_not_verify.is_empty() {
         body.push_str("### Could not verify\n");
         for i in &could_not_verify {
-            body.push_str(&format!("- {}: {}\n", i["title"].as_str().unwrap_or(""), i["evidence"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
+            body.push_str(&format!("- {}: {}\n", i.title, ev(i, 300)));
         }
     }
-    let inline: Vec<Value> = items.iter().filter(|i| i["status"].as_str() == Some("fail") && i["path"].as_str().is_some() && i["line"].as_i64().is_some())
-        .map(|i| json!({"path": i["path"], "line": i["line"], "body": format!("P{} {}: {}", i["severity"].as_i64().unwrap_or(5), i["title"].as_str().unwrap_or(""), i["evidence"].as_str().unwrap_or("").chars().take(500).collect::<String>())}))
+    let inline: Vec<Value> = items
+        .iter()
+        .filter(|i| i.status == "fail" && i.path.is_some() && i.line.is_some())
+        .map(|i| json!({"path": i.path, "line": i.line, "body": format!("P{} {}: {}", sev(i), i.title, ev(i, 500))}))
         .collect();
     (body, inline)
 }
 
 /// "ran it" for runtime, "read code" for source_trace, both for runtime_and_source. Blank when
 /// an item never reached a settled status that requires a basis (e.g. still open).
-fn basis_suffix(i: &Value) -> String {
-    match i["basis"].as_str() {
+fn basis_suffix(i: &Item) -> String {
+    match i.basis.as_deref() {
         Some("runtime") => " \u{2014} ran it".into(),
         Some("source_trace") => " \u{2014} read code".into(),
         Some("runtime_and_source") => " \u{2014} ran it and read code".into(),
@@ -774,20 +667,15 @@ fn basis_suffix(i: &Value) -> String {
 
 /// Coverage is what the GitHub snapshot actually fetched vs what existed; missing is not the
 /// same as empty, so this always renders a line and says plainly when something came up short.
-fn coverage_line(r: &Value) -> String {
-    let coverage = if r["coverage"].is_object() { r["coverage"].clone() } else { serde_json::from_str(r["coverage"].as_str().unwrap_or("{}")).unwrap_or(json!({})) };
-    let errors = if r["errors"].is_array() { r["errors"].clone() } else { serde_json::from_str(r["errors"].as_str().unwrap_or("[]")).unwrap_or(json!([])) };
+fn coverage_line(r: &Review) -> String {
     let mut short = Vec::new();
-    if let Some(map) = coverage.as_object() {
-        for (name, c) in map {
-            let fetched = c["fetched"].as_i64().unwrap_or(0);
-            let total = c["total"].as_i64().unwrap_or(0);
-            if fetched < total {
-                short.push(format!("{name} {fetched}/{total}"));
-            }
+    for (name, c) in r.coverage.as_object().into_iter().flatten() {
+        let (fetched, total) = (c["fetched"].as_i64().unwrap_or(0), c["total"].as_i64().unwrap_or(0));
+        if fetched < total {
+            short.push(format!("{name} {fetched}/{total}"));
         }
     }
-    let error_count = errors.as_array().map(|a| a.len()).unwrap_or(0);
+    let error_count = r.errors.as_array().map_or(0, Vec::len);
     if short.is_empty() && error_count == 0 {
         return "### Coverage\nFull: every comment, review, thread and check fetched.\n\n".to_string();
     }
@@ -802,14 +690,10 @@ fn coverage_line(r: &Value) -> String {
     line
 }
 
-fn tally(items: &[Value]) -> String {
+fn tally(items: &[Item]) -> String {
     let mut counts: std::collections::BTreeMap<String, i64> = Default::default();
     for i in items {
-        let key = match i["status"].as_str() {
-            Some("fail") => format!("P{}", i["severity"].as_i64().unwrap_or(5)),
-            Some(s) => s.to_string(),
-            None => "open".to_string(),
-        };
+        let key = if i.status == "fail" { format!("P{}", i.severity.unwrap_or(5)) } else { i.status.clone() };
         *counts.entry(key).or_insert(0) += 1;
     }
     counts.into_iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
@@ -824,21 +708,22 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
         return Err("summary is 10 to 10000 characters".into());
     }
     let r = review_for_agent(ctx, agent_row)?;
-    let id = r["id"].as_str().unwrap_or("").to_string();
+    let id = r.id.clone();
     if enforce_budget(ctx, &id)? {
         return Err("This review's token budget is spent. Philium stopped the review and is waiting for the person; stop working.".into());
     }
     let items = items_of(ctx, &id)?;
     let v = verdict(&items);
+    let count = |k: &str| v[k].as_array().map_or(0, Vec::len);
     match v["verdict"].as_str() {
-        Some("pending") => return Err(format!("The checklist is not done: {} item(s) still open or waiting for verification. Keep working.", v["open"].as_array().map_or(0, Vec::len) + v["needs_you"].as_array().map_or(0, Vec::len))),
+        Some("pending") => return Err(format!("The checklist is not done: {} item(s) still open or waiting for verification. Keep working.", count("open") + count("needs_you"))),
         Some("needs_you") => {
             if rs::get(&ctx.db, &id)? != Some(State::NeedsYou) {
                 rs::apply(&ctx.db, &id, Some(&[State::Running]), State::NeedsYou, Change { verdict: Some("needs_you"), ..Default::default() })?;
             }
-            ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+            changed(ctx, &r);
             crate::attention::announce(ctx);
-            return Err(format!("{} required item(s) are blocked and need the person. The review waits in Needs you.", v["needs_you"].as_array().map_or(0, Vec::len)));
+            return Err(format!("{} required item(s) are blocked and need the person. The review waits in Needs you.", count("needs_you")));
         }
         _ => {}
     }
@@ -846,36 +731,41 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
     if rs::get(&ctx.db, &id)? == Some(State::NeedsYou) {
         rs::apply(&ctx.db, &id, Some(&[State::NeedsYou]), State::Running, Change::default())?;
     }
-    let origin = r["origin"].as_str().unwrap_or("").to_string();
-    let pr = r["pr"].as_i64().unwrap_or(0);
-    let login = r["github_login"].as_str().ok_or("Restart this review to bind it to the repository's GitHub account.")?;
-    let snapshot = pr_github::snapshot(&origin, pr).await?;
-    if !snapshot["viewer"].as_str().is_some_and(|viewer| viewer.eq_ignore_ascii_case(login)) {
-        return Err("The repository's GitHub account changed. Restart this review before posting.".into());
-    }
-    let current_head = snapshot["head"].as_str().unwrap_or("").to_string();
-    if current_head != r["head"].as_str().unwrap_or("") {
-        rs::apply(&ctx.db, &id, None, State::Superseded, Change::default())?;
-        let repo = r["repo"].as_str().unwrap_or("").to_string();
-        let started = start_review(ctx, &repo, pr, r["auto"].as_i64().unwrap_or(0) != 0).await?;
-        return Err(format!("The pull request moved to a new head while you worked. This review is superseded; a fresh one has started (id {}).", started["id"].as_str().unwrap_or("")));
-    }
-    let mode = r["mode"].as_str().unwrap_or("observe").to_string();
+    let (login, current_head) = match current_head(ctx, &r).await? {
+        Ok(v) => v,
+        Err(started) => return Err(format!("The pull request moved to a new head while you worked. This review is superseded; a fresh one has started (id {}).", started.id)),
+    };
+    let mode = r.mode().to_string();
     // Your own pull request: never posted by itself, whatever the mode. You can publish it as a comment.
-    let own = r["own"].as_i64() == Some(1);
-    if mode == "observe" || own {
-        let event = decide_event(v["verdict"].as_str().unwrap_or(""), own, "observe", &r["policy"]).0;
+    if mode == "observe" || r.own {
+        let event = decide_event(v["verdict"].as_str().unwrap_or(""), r.own, "observe", &r.policy).0;
         if rs::apply(&ctx.db, &id, Some(&[State::Running]), State::Observed, Change { verdict: v["verdict"].as_str(), would_post: Some(event), summary: Some(summary), ..Default::default() }).is_err() {
             return Err("This review is no longer running (superseded or stopped meanwhile).".into());
         }
-        ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+        changed(ctx, &r);
         crate::attention::announce(ctx);
-        if own {
+        if r.own {
             return Ok(json!({"observed": true, "would_post": event, "verdict": v["verdict"], "note": "This is the person's own pull request: Philium keeps the review in the app. The person can publish it as a comment. You are done."}));
         }
         return Ok(json!({"observed": true, "would_post": event, "verdict": v["verdict"]}));
     }
-    post_review(ctx, &r, &items, &v, summary, &mode, login, &current_head, State::Running).await
+    post_review(ctx, &r, &items, &v, summary, &mode, &login, &current_head, State::Running).await
+}
+
+/// Before posting: the account still matches and the head has not moved. A moved head
+/// supersedes this review and starts a fresh one, returned as `Ok(Err(new))`.
+async fn current_head(ctx: &Arc<Ctx>, r: &Review) -> Result<Result<(String, String), Review>, String> {
+    let login = r.github_login.clone().ok_or("Restart this review to bind it to the repository's GitHub account.")?;
+    let snapshot = pr_github::snapshot(&r.origin, r.pr).await?;
+    if !snapshot["viewer"].as_str().is_some_and(|viewer| viewer.eq_ignore_ascii_case(&login)) {
+        return Err("The repository's GitHub account changed. Restart this review before posting.".into());
+    }
+    let head = snapshot["head"].as_str().unwrap_or("").to_string();
+    if head != r.head {
+        rs::apply(&ctx.db, &r.id, None, State::Superseded, Change::default())?;
+        return Ok(Err(Box::pin(start_review(ctx, &r.repo, r.pr, r.auto)).await?));
+    }
+    Ok(Ok((login, head)))
 }
 
 /// The person is finished with a review. Its result stays in the app; the lead, its helpers
@@ -883,73 +773,61 @@ pub async fn pr_review_submit(ctx: &Arc<Ctx>, agent_row: &Value, summary: &str) 
 /// rerun when the PR moves and is not picked up again by auto review.
 async fn mark_done(ctx: &Arc<Ctx>, id: &str) -> Result<Value, String> {
     let r = row(ctx, id)?;
-    if r["state"].as_str() == Some("posting") {
+    if r.state == "posting" {
         return Err("This review is being posted to GitHub right now. Try again in a moment.".into());
     }
     let mut cleanup = json!({"removed": [], "kept": [], "unsaved": [], "left": []});
     // This run's lead plus any lead an earlier run of the same PR left behind.
-    let leads: Vec<String> = ctx
-        .db
-        .query("SELECT DISTINCT p.lead AS lead FROM pr_reviews p JOIN agents a ON a.id=p.lead WHERE p.repo=?1 AND p.pr=?2 AND (p.id=?3 OR p.state IN ('superseded','stopped','failed','done'))", params![r["repo"].as_str(), r["pr"].as_i64(), id])?
-        .into_iter()
-        .filter_map(|l| l["lead"].as_str().map(str::to_string))
-        .collect();
+    let leads = store::leads_to_clean(&ctx.db, &r)?;
     if !leads.is_empty() {
         cleanup = agents::call(ctx, "remove_many", json!({"scope":"selected","ids":leads,"force":true})).await?;
     }
     if rs::get(&ctx.db, id)? != Some(State::Done) {
         rs::apply(&ctx.db, id, None, State::Done, Change::default())?;
     }
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    changed(ctx, &r);
     crate::attention::refresh(ctx);
-    Ok(json!({"review": row(ctx, id)?, "cleanup": cleanup}))
+    Ok(json!({"review": row(ctx, id)?.json(), "cleanup": cleanup}))
 }
 
 /// The person marks a blocked item as not needed. It becomes `not_applicable` with their reason,
 /// needs no verifier, and an idle lead is told to finish the review.
 async fn item_waive(ctx: &Arc<Ctx>, item_id: &str, reason: &str) -> Result<Value, String> {
-    let item = ctx.db.query("SELECT * FROM pr_items WHERE id=?1", [item_id])?.pop().ok_or("No such item")?;
-    if item["status"].as_str() != Some("blocked") {
+    let item = store::item(&ctx.db, item_id)?.ok_or("No such item")?;
+    if item.status != "blocked" {
         return Err("Only a blocked item can be marked not needed".into());
     }
-    let review = item["review"].as_str().unwrap_or("").to_string();
-    let r = row(ctx, &review)?;
-    if !matches!(r["state"].as_str(), Some("running" | "needs_you")) {
+    let r = row(ctx, &item.review)?;
+    if !matches!(r.state.as_str(), "running" | "needs_you") {
         return Err("This review has finished. Restart it to change its checklist.".into());
     }
     let reason: String = reason.chars().take(500).collect();
-    ctx.db.exec(
-        "UPDATE pr_items SET status='not_applicable', evidence=?1, verify='none', verifier=NULL, verify_evidence=NULL, prev_status='blocked', prev_evidence=evidence, updated=?2 WHERE id=?3 AND status='blocked'",
-        params![format!("you: Not needed: {reason}"), now(), item_id],
-    )?;
-    let v = verdict(&items_of(ctx, &review)?);
+    store::waive(&ctx.db, item_id, &format!("you: Not needed: {reason}"))?;
+    let v = verdict(&items_of(ctx, &r.id)?);
     let mut nudged = false;
-    if r["state"].as_str() == Some("needs_you") && v["verdict"].as_str() != Some("needs_you") {
-        rs::apply(&ctx.db, &review, Some(&[State::NeedsYou]), State::Running, Change::default())?;
-        if let Some(lead) = r["lead"].as_str().filter(|l| agents::runtime(l).is_some()) {
-            let text = format!("Philium: the person marked \"{}\" as not needed ({reason}). If nothing else is open, call pr_review_submit now.", item["title"].as_str().unwrap_or(""));
+    if r.state == "needs_you" && v["verdict"].as_str() != Some("needs_you") {
+        rs::apply(&ctx.db, &r.id, Some(&[State::NeedsYou]), State::Running, Change::default())?;
+        if let Some(lead) = r.lead().filter(|l| agents::runtime(l).is_some()) {
+            let text = format!("Philium: the person marked \"{}\" as not needed ({reason}). If nothing else is open, call pr_review_submit now.", item.title);
             nudged = agents::send(ctx, lead, &text).await.is_ok();
         }
     }
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    changed(ctx, &r);
     crate::attention::refresh(ctx);
     Ok(json!({"verdict": v["verdict"], "lead_told": nudged}))
 }
 
 /// Post a finished review under `mode` (comment or enforce) and mark it posted.
 #[allow(clippy::too_many_arguments)]
-async fn post_review(ctx: &Arc<Ctx>, r: &Value, items: &[Value], v: &Value, summary: &str, mode: &str, login: &str, head: &str, from: State) -> Result<Value, String> {
-    let id = r["id"].as_str().unwrap_or("").to_string();
-    let origin = r["origin"].as_str().unwrap_or("");
-    let pr = r["pr"].as_i64().unwrap_or(0);
-    let own = r["own"].as_i64() == Some(1);
+async fn post_review(ctx: &Arc<Ctx>, r: &Review, items: &[Item], v: &Value, summary: &str, mode: &str, login: &str, head: &str, from: State) -> Result<Value, String> {
+    let id = r.id.as_str();
     // Exactly one caller wins; a second publish, or a review superseded or stopped meanwhile,
     // is refused before anything is posted.
-    rs::apply(&ctx.db, &id, Some(&[from]), State::Posting, Change::default())?;
-    let (event, why) = decide_event(v["verdict"].as_str().unwrap_or(""), own, mode, &r["policy"]);
+    rs::apply(&ctx.db, id, Some(&[from]), State::Posting, Change::default())?;
+    let (event, why) = decide_event(v["verdict"].as_str().unwrap_or(""), r.own, mode, &r.policy);
     // Last guard: your own pull request only ever gets a comment.
-    if own && event != "COMMENT" {
-        rs::apply(&ctx.db, &id, Some(&[State::Posting]), from, Change::default())?;
+    if r.own && event != "COMMENT" {
+        rs::apply(&ctx.db, id, Some(&[State::Posting]), from, Change::default())?;
         return Err("On your own pull request Philium only posts a comment.".into());
     }
     let (mut body, inline) = build_body(r, items, v, summary);
@@ -957,27 +835,27 @@ async fn post_review(ctx: &Arc<Ctx>, r: &Value, items: &[Value], v: &Value, summ
         body.push_str(&format!("{why}\n\n"));
     }
     body.push_str(&policy_line(r, mode));
-    let posted = match pr_github::post(origin, login, pr, head, event, &body, &inline).await {
+    let posted = match pr_github::post(&r.origin, login, r.pr, head, event, &body, &inline).await {
         Ok(p) => p,
         Err(e) => {
-            rs::apply(&ctx.db, &id, Some(&[State::Posting]), State::Failed, Change { error: Some(&e), ..Default::default() })?;
+            rs::apply(&ctx.db, id, Some(&[State::Posting]), State::Failed, Change { error: Some(&e), ..Default::default() })?;
             return Err(e);
         }
     };
-    rs::apply(&ctx.db, &id, Some(&[State::Posting]), State::Posted, Change { verdict: v["verdict"].as_str(), posted_url: posted["url"].as_str(), summary: Some(summary), mode: Some(mode), ..Default::default() })?;
-    ctx.emit("pr_review:changed", json!({ "repo_id": r["repo"], "pr": r["pr"] }));
+    rs::apply(&ctx.db, id, Some(&[State::Posting]), State::Posted, Change { verdict: v["verdict"].as_str(), posted_url: posted["url"].as_str(), summary: Some(summary), mode: Some(mode), ..Default::default() })?;
+    changed(ctx, r);
     crate::attention::announce(ctx);
     Ok(json!({"posted": posted, "verdict": v["verdict"], "event": event}))
 }
 
 /// The mode a person may publish an observed review as: comment always, enforce only when the
 /// file (or, with no file, the user) allows it. Invalid policy never enforces.
-fn publish_mode(policy: &Value, wanted: &str) -> Result<&'static str, String> {
+fn publish_mode(policy: &Policy, wanted: &str) -> Result<&'static str, String> {
     match wanted {
         "comment" => Ok("comment"),
         "enforce" => {
-            let ceiling = if policy["source"].as_str() == Some("invalid") { "observe" } else { policy["ceiling"].as_str().unwrap_or("observe") };
-            if crate::review::pr_policy::mode_rank(ceiling) >= 2 {
+            let ceiling = if policy.source == "invalid" { "observe" } else { policy.ceiling.as_deref().unwrap_or("observe") };
+            if pr_policy::mode_rank(ceiling) >= 2 {
                 Ok("enforce")
             } else {
                 Err(format!("The review policy allows at most {ceiling}; publish as a comment instead."))
@@ -990,29 +868,19 @@ fn publish_mode(policy: &Value, wanted: &str) -> Result<&'static str, String> {
 /// Post a stored observed review, only if the PR head has not moved.
 async fn publish(ctx: &Arc<Ctx>, id: &str, wanted: &str) -> Result<Value, String> {
     let r = row(ctx, id)?;
-    if r["state"].as_str() != Some("observed") {
+    if r.state != "observed" {
         return Err("Only an observed review can be published".into());
     }
     // Your own pull request is only ever published as a comment.
-    let mode = if r["own"].as_i64() == Some(1) { "comment" } else { publish_mode(&r["policy"], wanted)? };
-    let origin = r["origin"].as_str().unwrap_or("").to_string();
-    let pr = r["pr"].as_i64().unwrap_or(0);
-    let login = r["github_login"].as_str().ok_or("Restart this review to bind it to the repository's GitHub account.")?.to_string();
-    let snapshot = pr_github::snapshot(&origin, pr).await?;
-    if !snapshot["viewer"].as_str().is_some_and(|viewer| viewer.eq_ignore_ascii_case(&login)) {
-        return Err("The repository's GitHub account changed. Restart this review before posting.".into());
-    }
-    let current_head = snapshot["head"].as_str().unwrap_or("").to_string();
-    if current_head != r["head"].as_str().unwrap_or("") {
-        rs::apply(&ctx.db, id, None, State::Superseded, Change::default())?;
-        let repo = r["repo"].as_str().unwrap_or("").to_string();
-        let started = start_review(ctx, &repo, pr, r["auto"].as_i64().unwrap_or(0) != 0).await?;
-        return Err(format!("The pull request moved to a new head since this review. It is superseded; a fresh one has started (id {}).", started["id"].as_str().unwrap_or("")));
-    }
+    let mode = if r.own { "comment" } else { publish_mode(&r.policy, wanted)? };
+    let (login, head) = match current_head(ctx, &r).await? {
+        Ok(v) => v,
+        Err(started) => return Err(format!("The pull request moved to a new head since this review. It is superseded; a fresh one has started (id {}).", started.id)),
+    };
     let items = items_of(ctx, id)?;
     let v = verdict(&items);
-    let summary = r["summary"].as_str().unwrap_or("").to_string();
-    post_review(ctx, &r, &items, &v, &summary, mode, &login, &current_head, State::Observed).await
+    let summary = r.summary.clone().unwrap_or_default();
+    post_review(ctx, &r, &items, &v, &summary, mode, &login, &head, State::Observed).await
 }
 
 // -------- RPC entry --------
@@ -1027,11 +895,11 @@ async fn policy_get(ctx: &Arc<Ctx>, repo: &str) -> Result<Value, String> {
     };
     let kv = ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty());
     let (mut eff, raw) = match policy_text(&dir, &rev).await {
-        Ok(text) => (crate::review::pr_policy::resolve(text.as_deref(), &[], &format!("base:{rev}")), text),
-        Err(e) => (json!({"mode":"observe","level":"standard","philium":"approves","humans":0,"budget_tokens":null,"matched":[],"source":"invalid","error":e}), None),
+        Ok(text) => (pr_policy::resolve(text.as_deref(), &[], &format!("base:{rev}")), text),
+        Err(e) => (Policy::invalid(e), None),
     };
-    crate::review::pr_policy::apply_override(&mut eff, kv.as_deref());
-    Ok(json!({"policy": eff, "raw": raw, "override": kv, "sha": rev, "path": crate::review::pr_policy::PATH}))
+    pr_policy::apply_override(&mut eff, kv.as_deref());
+    Ok(json!({"policy": eff, "raw": raw, "override": kv, "sha": rev, "path": pr_policy::PATH}))
 }
 
 pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
@@ -1040,67 +908,49 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
             let repo = crate::ctx::arg_str(&a, "repo_id")?;
             let origin = origin_for(ctx, &repo)?;
             let pr = parse_pr_url(&crate::ctx::arg_str(&a, "url")?, &origin)?;
-            start_review(ctx, &repo, pr, false).await
+            Ok(start_review(ctx, &repo, pr, false).await?.json())
         }
         "get" => {
             let repo = crate::ctx::arg_str(&a, "repo_id")?;
             let pr = a["pr"].as_i64();
-            let sql = if pr.is_some() {
-                "SELECT * FROM pr_reviews WHERE repo=?1 AND pr=?2 ORDER BY started DESC LIMIT 1"
-            } else {
-                "SELECT * FROM pr_reviews WHERE repo=?1 ORDER BY started DESC LIMIT 1"
+            let Some(rev) = store::latest(&ctx.db, &repo, pr)? else {
+                return Ok(json!({"review": Value::Null, "items": [], "verdict": Value::Null, "notes": store::notes(&ctx.db, &repo, pr.unwrap_or(0))?}));
             };
-            let rev = if let Some(pr) = pr {
-                ctx.db.query(sql, params![repo, pr])?.pop()
-            } else {
-                ctx.db.query(sql, params![repo])?.pop()
-            };
-            let Some(rev) = rev else { return Ok(json!({"review": Value::Null, "items": [], "verdict": Value::Null, "notes": notes_for(ctx, &repo, pr.unwrap_or(0))?})) };
-            let rev = parse_json_fields(rev);
-            let id = rev["id"].as_str().unwrap_or("").to_string();
-            let items = items_of(ctx, &id)?;
-            let v = verdict(&items);
-            let notes = notes_for(ctx, &repo, rev["pr"].as_i64().unwrap_or(0))?;
-            Ok(json!({"review": rev, "items": items, "verdict": v, "notes": notes}))
+            let items = items_of(ctx, &rev.id)?;
+            Ok(json!({"review": rev.json(), "verdict": verdict(&items), "items": items, "notes": store::notes(&ctx.db, &repo, rev.pr)?}))
         }
         "list" => {
             let repo = crate::ctx::arg_str(&a, "repo_id")?;
-            let rows = ctx.db.query("SELECT * FROM pr_reviews WHERE repo=?1 ORDER BY started DESC LIMIT 30", [&repo])?;
             let mut out = Vec::new();
-            for r in rows {
-                let items = items_of(ctx, r["id"].as_str().unwrap_or(""))?;
-                let mut r = parse_json_fields(r);
-                r["tally"] = json!(tally(&items));
-                out.push(r);
+            for r in store::list(&ctx.db, &repo, 30)? {
+                let mut v = r.json();
+                v["tally"] = json!(tally(&items_of(ctx, &r.id)?));
+                out.push(v);
             }
             Ok(json!(out))
         }
         "stop" => {
             let id = crate::ctx::arg_str(&a, "id")?;
             supersede(ctx, &id, State::Stopped).await?;
-            row(ctx, &id)
+            Ok(row(ctx, &id)?.json())
         }
         "done" => {
             let id = crate::ctx::arg_str(&a, "id")?;
             mark_done(ctx, &id).await
         }
         "restart" => {
-            let id = crate::ctx::arg_str(&a, "id")?;
-            let r = row(ctx, &id)?;
-            let repo = r["repo"].as_str().ok_or("Unknown review")?.to_string();
-            let pr = r["pr"].as_i64().ok_or("Unknown review")?;
-            start_review(ctx, &repo, pr, r["auto"].as_i64().unwrap_or(0) != 0).await
+            let r = row(ctx, &crate::ctx::arg_str(&a, "id")?)?;
+            Ok(start_review(ctx, &r.repo, r.pr, r.auto).await?.json())
         }
         "note_add" => {
             let repo = crate::ctx::arg_str(&a, "repo_id")?;
             let pr = a["pr"].as_i64().ok_or("pr is required")?;
             let text = a["text"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() <= 2000).ok_or("text is required, up to 2000 characters")?;
             let must = a["must"].as_bool().unwrap_or(false);
-            let id = gen_id();
-            ctx.db.exec("INSERT INTO pr_notes(id,repo,pr,text,must,created) VALUES(?1,?2,?3,?4,?5,?6)", params![id, repo, pr, text, must as i64, now()])?;
-            // A note added to a running review becomes an item immediately.
-            if let Some(running) = ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND state IN ('queued','running','needs_you') ORDER BY started DESC LIMIT 1", params![repo, pr])?.pop() {
-                insert_item(ctx, running["id"].as_str().unwrap_or(""), &json!({"key":format!("note:{id}"),"kind":"note","title":text.chars().take(120).collect::<String>(),"detail":text,"url":"","author":"you","human":true,"required":must,"status":"open"}))?;
+            let id = store::add_note(&ctx.db, &repo, pr, text, must)?;
+            // A note added to a live review becomes an item immediately.
+            if let Some(live) = store::of_pr(&ctx.db, &repo, pr, &["queued", "running", "needs_you"])?.first() {
+                store::insert_item(&ctx.db, &live.id, &note_item(&store::Note { id: id.clone(), text: text.into(), must, created: now() }))?;
             }
             ctx.emit("pr_review:changed", json!({ "repo_id": repo, "pr": pr }));
             Ok(json!({"id": id}))
@@ -1112,7 +962,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         }
         "note_remove" => {
             let id = crate::ctx::arg_str(&a, "id")?;
-            ctx.db.exec("DELETE FROM pr_notes WHERE id=?1", [&id])?;
+            store::remove_note(&ctx.db, &id)?;
             Ok(Value::Null)
         }
         "settings_get" => {
@@ -1190,10 +1040,10 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
     }
     // Promote queued reviews up to the cap.
     loop {
-        let running = ctx.db.query("SELECT count(*) AS n FROM pr_reviews WHERE state='running'", [])?.first().and_then(|r| r["n"].as_i64()).unwrap_or(0);
-        if running >= 2 { break; }
-        let Some(next) = ctx.db.query("SELECT id FROM pr_reviews WHERE state='queued' ORDER BY started LIMIT 1", [])?.pop() else { break };
-        let id = next["id"].as_str().unwrap_or("").to_string();
+        if store::count_state(&ctx.db, "running")? >= 2 {
+            break;
+        }
+        let Some(id) = store::in_states(&ctx.db, &["queued"])?.into_iter().next().map(|r| r.id) else { break };
         rs::apply(&ctx.db, &id, Some(&[State::Queued]), State::Running, Change::default())?;
         if let Err(e) = spawn_orchestrator(ctx, &id).await {
             let error = format!("Could not start the orchestrator: {e}");
@@ -1208,41 +1058,37 @@ async fn tick(ctx: &Arc<Ctx>) -> Result<(), String> {
 /// failure) waits for an explicit restart, and new heads are handled by `rerun_candidates`.
 /// Without this, every 2-minute tick restarted stopped and failed reviews from scratch.
 fn auto_start_wanted(ctx: &Ctx, repo: &str, pr: i64, login: &str) -> Result<bool, String> {
-    Ok(ctx.db.query("SELECT id FROM pr_reviews WHERE repo=?1 AND pr=?2 AND github_login=?3 LIMIT 1", params![repo, pr, login])?.is_empty())
+    Ok(!store::ever_reviewed(&ctx.db, repo, pr, login)?)
 }
 
 /// The latest review per PR that should rerun when the head moves, with the head it reviewed.
-/// Only the latest review of each PR counts, so a PR whose latest review was stopped, failed or
-/// marked done is not resurrected through an older posted one. A review halted at its token
-/// budget waits for the person: rerunning it on every push would spend the budget again each time.
+/// See [`store::follow_candidates`].
 fn rerun_candidates(ctx: &Ctx, repo: &str, login: &str) -> Result<Vec<(i64, String)>, String> {
-    let rows = ctx.db.query(
-        "SELECT r.pr AS pr, r.head AS head FROM pr_reviews r \
-         WHERE r.repo=?1 AND r.github_login=?2 AND r.state IN ('posted','observed','running','needs_you') \
-         AND r.started = (SELECT MAX(l.started) FROM pr_reviews l WHERE l.repo=r.repo AND l.pr=r.pr AND l.github_login=r.github_login) \
-         AND NOT EXISTS (SELECT 1 FROM pr_items i WHERE i.review=r.id AND i.key='budget') \
-         ORDER BY r.started DESC",
-        params![repo, login],
-    )?;
     let mut seen = std::collections::HashSet::new();
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| Some((r["pr"].as_i64()?, r["head"].as_str().unwrap_or("").to_string())))
-        .filter(|(pr, _)| seen.insert(*pr))
-        .collect())
+    Ok(store::follow_candidates(&ctx.db, repo, login)?.into_iter().filter(|r| seen.insert(r.pr)).map(|r| (r.pr, r.head)).collect())
 }
 
 /// How many reviews need the person: state `needs_you`.
 pub fn needing_you(ctx: &Ctx) -> i64 {
-    ctx.db.query("SELECT count(*) AS n FROM pr_reviews WHERE state='needs_you'", []).ok().and_then(|r| r.first().and_then(|r| r["n"].as_i64())).unwrap_or(0)
+    store::needing_you(&ctx.db)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
 
-    fn item(id: &str, kind: &str, status: &str, verify: &str, human: bool, required: bool, severity: Option<i64>, origin: Option<&str>) -> Value {
-        json!({"id":id,"kind":kind,"status":status,"verify":verify,"human":human,"required":required,"severity":severity,"origin":origin})
+    #[allow(clippy::too_many_arguments)]
+    fn item(id: &str, kind: &str, status: &str, verify: &str, human: bool, required: bool, severity: Option<i64>, origin: Option<&str>) -> Item {
+        Item { id: id.into(), kind: kind.into(), status: status.into(), verify: verify.into(), human, required, severity, origin: origin.map(str::to_string), ..Default::default() }
+    }
+
+    fn review(coverage: Value, errors: Value) -> Review {
+        Review { coverage, errors, ..Default::default() }
+    }
+
+    fn policy(v: Value) -> Policy {
+        serde_json::from_value(v).unwrap()
     }
 
     #[test]
@@ -1335,20 +1181,20 @@ mod tests {
             "checks":[{"key":"ci:build","name":"build","state":"pass","url":""},{"key":"ci:lint","name":"lint","state":"fail","url":""}],
         });
         let items = checklist_items(&snapshot, &[]);
-        let by_key = |k: &str| items.iter().find(|i| i["key"] == k).cloned().unwrap();
-        assert_eq!(by_key("comment:1")["human"], false);
-        assert_eq!(by_key("comment:1")["required"], false);
-        assert_eq!(by_key("review:5")["human"], true);
-        assert_eq!(by_key("thread:t1")["status"], "open");
-        assert!(by_key("thread:t1")["detail"].as_str().unwrap().starts_with("Resolved on GitHub, verify on head."));
-        assert_eq!(by_key("claim:1")["required"], true);
-        assert_eq!(by_key("ci:build")["status"], "pass");
-        assert_eq!(by_key("ci:lint")["status"], "open");
+        let by_key = |k: &str| items.iter().find(|i| i.key == k).cloned().unwrap();
+        assert!(!by_key("comment:1").human);
+        assert!(!by_key("comment:1").required);
+        assert!(by_key("review:5").human);
+        assert_eq!(by_key("thread:t1").status, "open");
+        assert!(by_key("thread:t1").detail.starts_with("Resolved on GitHub, verify on head."));
+        assert!(by_key("claim:1").required);
+        assert_eq!(by_key("ci:build").status, "pass");
+        assert_eq!(by_key("ci:lint").status, "open");
     }
 
     #[test]
     fn build_body_lists_blocking_tally_and_pre_existing() {
-        let r = json!({"own": 0});
+        let r = Review::default();
         let items = vec![
             item("a", "claim", "fail", "confirmed", true, true, Some(0), Some("introduced")),
             item("b", "claim", "fail", "confirmed", true, false, Some(0), Some("pre_existing")),
@@ -1369,9 +1215,9 @@ mod tests {
             "claims":[], "checks":[],
         });
         let items = checklist_items(&snapshot, &[]);
-        let t = items.iter().find(|i| i["key"] == "thread:t2").unwrap();
-        assert_eq!(t["status"], "open");
-        assert_eq!(t["detail"], "still broken");
+        let t = items.iter().find(|i| i.key == "thread:t2").unwrap();
+        assert_eq!(t.status, "open");
+        assert_eq!(t.detail, "still broken");
     }
 
     #[test]
@@ -1392,22 +1238,22 @@ mod tests {
 
     #[test]
     fn basis_suffix_labels_match_contract() {
-        assert_eq!(basis_suffix(&json!({"basis":"runtime"})), " \u{2014} ran it");
-        assert_eq!(basis_suffix(&json!({"basis":"source_trace"})), " \u{2014} read code");
-        assert_eq!(basis_suffix(&json!({"basis":"runtime_and_source"})), " \u{2014} ran it and read code");
-        assert_eq!(basis_suffix(&json!({})), "");
+        assert_eq!(basis_suffix(&Item { basis: Some("runtime".into()), ..Default::default() }), " \u{2014} ran it");
+        assert_eq!(basis_suffix(&Item { basis: Some("source_trace".into()), ..Default::default() }), " \u{2014} read code");
+        assert_eq!(basis_suffix(&Item { basis: Some("runtime_and_source".into()), ..Default::default() }), " \u{2014} ran it and read code");
+        assert_eq!(basis_suffix(&Item::default()), "");
     }
 
     #[test]
     fn coverage_line_reports_full_when_everything_fetched() {
-        let r = json!({"coverage": {"comments": {"fetched": 3, "total": 3}}, "errors": []});
+        let r = review(json!({"comments": {"fetched": 3, "total": 3}}), json!([]));
         let line = coverage_line(&r);
         assert!(line.contains("Full"));
     }
 
     #[test]
     fn coverage_line_says_partial_and_errors_plainly_not_as_empty() {
-        let r = json!({"coverage": {"comments": {"fetched": 1, "total": 3}}, "errors": [{"message":"boom"}]});
+        let r = review(json!({"comments": {"fetched": 1, "total": 3}}), json!([{"message":"boom"}]));
         let line = coverage_line(&r);
         assert!(line.contains("Partial"));
         assert!(line.contains("comments 1/3"));
@@ -1419,14 +1265,14 @@ mod tests {
         // An older-shaped review row with no coverage/errors columns populated: treated as {}/[]
         // (full) per contract rather than erroring, but this is a known gap worth flagging if the
         // other lane's snapshot shape changes again.
-        let r = json!({});
+        let r = Review::default();
         let line = coverage_line(&r);
         assert!(line.contains("Coverage"));
     }
 
     #[test]
     fn build_body_shows_coverage_section() {
-        let r = json!({"own": 0, "coverage": {"checks": {"fetched": 2, "total": 5}}, "errors": []});
+        let r = review(json!({"checks": {"fetched": 2, "total": 5}}), json!([]));
         let items = vec![item("a", "claim", "pass", "none", true, true, None, None)];
         let v = verdict(&items);
         let (body, _inline) = build_body(&r, &items, &v, "summary text");
@@ -1452,15 +1298,15 @@ mod tests {
             "threads":[{"key":"thread:t","author":"ana","bot":false,"body":"null check missing","path":"a.rs","line":3,"resolved":true,"url":""}],
             "checks":[{"key":"ci:build","name":"build","state":"pass","url":""}],
         });
-        for it in checklist_items(&snapshot, &[]) { insert_item(&ctx, "rv", &it).unwrap(); }
+        for it in checklist_items(&snapshot, &[]) { store::insert_item(&ctx.db, "rv", &it).unwrap(); }
         // A must-note added while running becomes a required item right away.
         call(&ctx, "note_add", json!({"repo_id":"r1","pr":7,"text":"Upgrade path from 1.0 still works","must":true})).await.unwrap();
         let agent = |id: &str| ctx.db.query("SELECT * FROM agents WHERE id=?1", [id]).unwrap().pop().unwrap();
         let (lead, h1, v1, x) = (agent("lead"), agent("h1"), agent("v1"), agent("x"));
         let items = items_of(&ctx, "rv").unwrap();
-        let id_of = |k: &str| items.iter().find(|i| i["key"].as_str().unwrap().starts_with(k)).unwrap()["id"].as_str().unwrap().to_string();
+        let id_of = |k: &str| items.iter().find(|i| i.key.starts_with(k)).unwrap().id.clone();
         let (bot, thread, note) = (id_of("comment:1"), id_of("thread:t"), id_of("note:"));
-        assert_eq!(items.iter().find(|i| i["id"] == note.as_str()).unwrap()["required"], 1, "must-note is required");
+        assert!(items.iter().find(|i| i.id == note).unwrap().required, "must-note is required");
         assert_eq!(verdict(&items)["verdict"], "pending", "resolved thread is not proof; it stays open");
 
         // Outside agents cannot touch the review; the orchestrator alone adds risks.
@@ -1482,9 +1328,9 @@ mod tests {
         // The recorder cannot verify its own result; a refute reopens the item.
         assert!(pr_item_verify(&ctx, &h1, &risk, "confirm", "looks right to me after rereading", None, None).is_err());
         pr_item_verify(&ctx, &v1, &risk, "refute", "token is redacted by the logger filter at log.rs:12", None, None).unwrap();
-        let reopened = items_of(&ctx, "rv").unwrap().into_iter().find(|i| i["id"] == risk.as_str()).unwrap();
-        assert_eq!(reopened["status"], "open");
-        assert!(reopened["prev_evidence"].as_str().unwrap().contains("Refuted"));
+        let reopened = items_of(&ctx, "rv").unwrap().into_iter().find(|i| i.id == risk).unwrap();
+        assert_eq!(reopened.status, "open");
+        assert!(reopened.prev_evidence.unwrap().contains("Refuted"));
 
         // Redo, then an independent confirm: a confirmed introduced P1 requests changes.
         pr_item_result(&ctx, &h1, &risk, "fail", "redaction skipped on the retry path: ran sync with failing upstream, token in logs", Some("P1".trim_start_matches('P').parse().unwrap()), Some("introduced"), None, None, Some("runtime")).unwrap();
@@ -1547,10 +1393,10 @@ mod tests {
         let out = item_waive(&ctx, "env", "local jest coverage is enough").await.unwrap();
         assert_eq!(out["verdict"], "approve");
         let it = item_in_review(&ctx, "rv", "env").unwrap();
-        assert_eq!(it["status"], "not_applicable");
-        assert_eq!(it["verify"], "none", "the person's waiver needs no verifier");
-        assert!(it["evidence"].as_str().unwrap().contains("local jest coverage is enough"));
-        assert_eq!(row(&ctx, "rv").unwrap()["state"], "running", "the review can be submitted again");
+        assert_eq!(it.status, "not_applicable");
+        assert_eq!(it.verify, "none", "the person's waiver needs no verifier");
+        assert!(it.evidence.unwrap().contains("local jest coverage is enough"));
+        assert_eq!(row(&ctx, "rv").unwrap().state, "running", "the review can be submitted again");
         // A finished review keeps its checklist.
         ctx.db.exec("UPDATE pr_items SET status='blocked' WHERE id='env'", []).unwrap();
         ctx.db.exec("UPDATE pr_reviews SET state='observed' WHERE id='rv'", []).unwrap();
@@ -1559,7 +1405,7 @@ mod tests {
 
     #[test]
     fn own_pr_only_ever_comments() {
-        let eff = json!({"philium":"approves","humans":0,"matched":[]});
+        let eff = policy(json!({"philium":"approves","humans":0,"matched":[],"source":"base:b"}));
         for mode in ["observe", "comment", "enforce"] {
             for v in ["approve", "changes"] {
                 assert_eq!(decide_event(v, true, mode, &eff).0, "COMMENT", "{mode} {v}");
@@ -1581,9 +1427,9 @@ mod tests {
 
     #[test]
     fn decide_event_follows_mode_and_policy() {
-        let plain = json!({"philium":"approves","humans":0,"matched":[]});
-        let humans = json!({"philium":"approves","humans":1,"matched":[{"purpose":"Gateway needs a person"}]});
-        let comments = json!({"philium":"comments","humans":0,"matched":[]});
+        let plain = policy(json!({"philium":"approves","humans":0,"matched":[],"source":"base:b"}));
+        let humans = policy(json!({"philium":"approves","humans":1,"matched":[{"purpose":"Gateway needs a person","paths":[],"files":1}],"source":"base:b"}));
+        let comments = policy(json!({"philium":"comments","humans":0,"matched":[],"source":"base:b"}));
         assert_eq!(decide_event("approve", false, "observe", &plain).0, "APPROVE", "observe reports what would post");
         assert_eq!(decide_event("request_changes", false, "observe", &plain).0, "REQUEST_CHANGES");
         assert_eq!(decide_event("approve", false, "comment", &plain), ("COMMENT", None));
@@ -1596,10 +1442,9 @@ mod tests {
         assert_eq!(decide_event("request_changes", false, "enforce", &humans), ("REQUEST_CHANGES", None));
         assert_eq!(decide_event("approve", true, "enforce", &plain).0, "COMMENT", "own PR stays a comment");
         assert_eq!(decide_event("request_changes", true, "enforce", &plain).0, "COMMENT");
-        // Fail closed: an unparsed (string) or missing policy never approves.
-        let raw = Value::String(humans.to_string());
-        assert_eq!(decide_event("approve", false, "enforce", &raw).0, "COMMENT", "raw TEXT policy must not approve");
-        assert_eq!(decide_event("approve", false, "enforce", &Value::Null).0, "COMMENT", "missing policy must not approve");
+        // Fail closed: an unreadable or missing policy never approves.
+        assert_eq!(decide_event("approve", false, "enforce", &Policy::default()).0, "COMMENT", "missing policy must not approve");
+        assert_eq!(decide_event("approve", false, "enforce", &policy(json!({"philium":"approves","humans":0}))).0, "COMMENT", "a policy without a source must not approve");
         assert!(decide_event("approve", false, "enforce", &comments).1.unwrap().contains("Philium may only comment"));
     }
 
@@ -1612,8 +1457,8 @@ mod tests {
         ctx.db.exec("INSERT INTO agents(id,name,role,model_ref,parent_id,repo_id,created_at,last_active_at) VALUES('lead1','lead','orchestrator','m',NULL,'r1',1,1)", []).unwrap();
         ctx.db.exec("INSERT INTO pr_reviews(id,repo,origin,pr,base,head,state,verdict,lead,started,policy,mode) VALUES('rv','r1','o/r',1,'b','h','running','pending','lead1',1,?1,'enforce')", [policy]).unwrap();
         let r = review_for_agent(&ctx, &json!({"id":"lead1","repo_id":"r1"})).unwrap();
-        assert!(r["policy"].is_object(), "policy must be parsed JSON, got {:?}", r["policy"]);
-        assert_eq!(decide_event("approve", false, "enforce", &r["policy"]).0, "COMMENT");
+        assert_eq!(r.policy.humans, 1, "policy must be parsed, got {:?}", r.policy);
+        assert_eq!(decide_event("approve", false, "enforce", &r.policy).0, "COMMENT");
     }
 
     #[test]
@@ -1635,11 +1480,11 @@ mod tests {
     fn policy_items_flag_policy_change_and_invalid_file() {
         let bad = crate::review::pr_policy::resolve(Some("version: 2"), &[], "base:a");
         let items = policy_items(&bad, true);
-        assert_eq!(items[0]["kind"], "risk");
-        assert_eq!(items[0]["required"], true);
-        assert_eq!(items[0]["title"], "PR changes the review policy");
-        assert_eq!(items[1]["kind"], "note");
-        assert!(items[1]["title"].as_str().unwrap().starts_with("Policy file invalid: "));
+        assert_eq!(items[0].kind, "risk");
+        assert!(items[0].required);
+        assert_eq!(items[0].title, "PR changes the review policy");
+        assert_eq!(items[1].kind, "note");
+        assert!(items[1].title.starts_with("Policy file invalid: "));
         assert!(policy_items(&crate::review::pr_policy::resolve(None, &[], "default"), false).is_empty());
     }
 
@@ -1685,7 +1530,7 @@ mod tests {
 
     /// A repo whose base has an enforce policy and whose head adds src/café.rs.
     fn policy_repo(name: &str) -> (std::path::PathBuf, String, String) {
-        let dir = std::env::temp_dir().join(format!("{name}-{}", gen_id()));
+        let dir = std::env::temp_dir().join(format!("{name}-{}", crate::db::new_id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         sh(&dir, &["init", "-q", "-b", "main"]);
         let pol = dir.join(crate::review::pr_policy::PATH);
@@ -1709,8 +1554,8 @@ mod tests {
         let (eff, touches) = load_policy(&ctx, "r1", &base, &head).await;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!touches);
-        assert_eq!(eff["source"], format!("base:{base}"), "{eff}");
-        assert_eq!(eff["humans"], 1, "src/café.rs matched the Cafe rule: {eff}");
+        assert_eq!(eff.source, format!("base:{base}"), "{eff:?}");
+        assert_eq!(eff.humans, 1, "src/café.rs matched the Cafe rule: {eff:?}");
     }
 
     #[tokio::test]
@@ -1721,10 +1566,10 @@ mod tests {
         // A head the checkout cannot reach (as with a shallow clone missing the merge base).
         let (eff, _) = load_policy(&ctx, "r1", &base, "0123456789abcdef0123456789abcdef01234567").await;
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(eff["source"], "invalid", "{eff}");
-        assert_eq!(eff["mode"], "observe");
-        assert!(eff["error"].as_str().unwrap().contains("changed files"));
-        assert_eq!(policy_items(&eff, false)[0]["key"], "policy:invalid");
+        assert_eq!(eff.source, "invalid", "{eff:?}");
+        assert_eq!(eff.mode, "observe");
+        assert!(eff.error.as_deref().unwrap().contains("changed files"));
+        assert_eq!(policy_items(&eff, false)[0].key, "policy:invalid");
     }
 
     fn policy_fixture_at(ctx: &Arc<Ctx>, level: &str, budget: Option<i64>, path: &str) {
@@ -1748,9 +1593,9 @@ mod tests {
         let e = pr_item_result(&ctx, &h1, "risk1", "pass", ev, None, None, None, None, Some("source_trace")).unwrap_err();
         assert!(e.contains("deep review"), "{e}");
         pr_item_result(&ctx, &h1, "risk1", "pass", ev, None, None, None, None, Some("runtime")).unwrap();
-        assert!(deep_rejects(Some("deep"), "risk", "pass", Some("source_trace")));
-        assert!(!deep_rejects(Some("standard"), "risk", "pass", Some("source_trace")));
-        assert!(!deep_rejects(Some("deep"), "claim", "pass", Some("source_trace")));
+        assert!(deep_rejects("deep", "risk", "pass", Some("source_trace")));
+        assert!(!deep_rejects("standard", "risk", "pass", Some("source_trace")));
+        assert!(!deep_rejects("deep", "claim", "pass", Some("source_trace")));
     }
 
     fn review_at(ctx: &Ctx, id: &str, pr: i64, head: &str, state: &str, started: i64) {
@@ -1801,11 +1646,11 @@ mod tests {
         let e = pr_item_result(&ctx, &h1, "risk1", "pass", "ran sync with a failing upstream on head h, no token logged", None, None, None, None, Some("runtime")).unwrap_err();
         assert!(e.contains("budget"), "{e}");
         let r = row(&ctx, "rv").unwrap();
-        assert_eq!(r["state"], "needs_you");
-        assert_eq!(r["tokens_used"], 1100, "only the tree's requests since the review started");
-        let note = items_of(&ctx, "rv").unwrap().into_iter().find(|i| i["key"] == "budget").unwrap();
-        assert_eq!(note["status"], "blocked");
-        assert_eq!(note["title"], "Token budget 1000 reached at 1100");
+        assert_eq!(r.state, "needs_you");
+        assert_eq!(r.tokens_used, 1100, "only the tree's requests since the review started");
+        let note = items_of(&ctx, "rv").unwrap().into_iter().find(|i| i.key == "budget").unwrap();
+        assert_eq!(note.status, "blocked");
+        assert_eq!(note.title, "Token budget 1000 reached at 1100");
         assert_eq!(verdict(&items_of(&ctx, "rv").unwrap())["verdict"], "pending", "risk still open");
     }
 
@@ -1833,10 +1678,10 @@ mod tests {
         policy_fixture(&ctx, "standard", None);
         ctx.db.exec("INSERT INTO requests(ts,agent_id,provider_id,model,tokens_in,tokens_out) VALUES(?1,'helper','p','m',500,0)", [now()]).unwrap();
         enforce_budget(&ctx, "rv").unwrap();
-        assert_eq!(row(&ctx, "rv").unwrap()["tokens_used"], 500);
+        assert_eq!(row(&ctx, "rv").unwrap().tokens_used, 500);
         ctx.db.exec("DELETE FROM agents WHERE id='h1'", []).unwrap();
         enforce_budget(&ctx, "rv").unwrap();
-        assert_eq!(row(&ctx, "rv").unwrap()["tokens_used"], 500, "a removed helper's tokens still count");
+        assert_eq!(row(&ctx, "rv").unwrap().tokens_used, 500, "a removed helper's tokens still count");
     }
 
     #[tokio::test]
@@ -1847,7 +1692,7 @@ mod tests {
         let lead = ctx.db.query("SELECT * FROM agents WHERE id='lead'", []).unwrap().pop().unwrap();
         let e = pr_review_submit(&ctx, &lead, "a summary that is long enough").await.unwrap_err();
         assert!(e.contains("budget"), "{e}");
-        assert_eq!(row(&ctx, "rv").unwrap()["state"], "needs_you");
+        assert_eq!(row(&ctx, "rv").unwrap().state, "needs_you");
     }
 
     #[test]
@@ -1857,7 +1702,7 @@ mod tests {
         assert!(!enforce_budget_at(&ctx, "rv", 99).unwrap());
         assert!(enforce_budget_at(&ctx, "rv", 150).unwrap(), "no ledger rows yet, the live count is enough");
         let r = row(&ctx, "rv").unwrap();
-        assert_eq!((r["state"].as_str(), r["tokens_used"].as_i64()), (Some("needs_you"), Some(150)));
+        assert_eq!((r.state.as_str(), r.tokens_used), ("needs_you", 150));
     }
 
     #[tokio::test]
