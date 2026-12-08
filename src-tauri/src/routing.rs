@@ -23,6 +23,8 @@ pub struct Jobs {
     #[serde(default)]
     pub explore: Option<String>,
     #[serde(default)]
+    pub test: Option<String>,
+    #[serde(default)]
     pub code: Option<String>,
     #[serde(default)]
     pub verify: Option<String>,
@@ -61,18 +63,33 @@ impl Default for Config {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
+    /// Read and search the code.
     Explore,
+    /// Run builds, tests and the product.
+    Test,
+    /// Write code.
     Code,
+    /// Decide on another agent's finding.
     Verify,
+}
+
+/// Cost tier, resolved against the live model catalog at spawn time. No model ID is ever named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// The cheapest general model a provider offers.
+    Fast,
+    /// The provider's flagship (its most expensive general model when prices are known).
+    Strong,
 }
 
 impl Job {
     pub fn parse(s: &str) -> Result<Job, String> {
         match s {
             "explore" => Ok(Job::Explore),
+            "test" => Ok(Job::Test),
             "code" => Ok(Job::Code),
             "verify" => Ok(Job::Verify),
-            _ => Err(format!("unknown job {s}: use explore, code or verify")),
+            _ => Err(format!("unknown job {s}: use explore, test, code or verify")),
         }
     }
     /// Explicit job, else from the role: reviewer/verifier verify, everything else codes.
@@ -86,6 +103,7 @@ impl Job {
     pub fn as_str(self) -> &'static str {
         match self {
             Job::Explore => "explore",
+            Job::Test => "test",
             Job::Code => "code",
             Job::Verify => "verify",
         }
@@ -93,9 +111,36 @@ impl Job {
     fn label(self) -> &'static str {
         match self {
             Job::Explore => "Explore",
+            Job::Test => "Test",
             Job::Code => "Code",
             Job::Verify => "Verify",
         }
+    }
+    /// Reading, running and judging go to the cheap tier; writing code keeps the parent's model.
+    pub fn tier(self) -> Option<Tier> {
+        match self {
+            Job::Explore | Job::Test | Job::Verify => Some(Tier::Fast),
+            Job::Code => None,
+        }
+    }
+}
+
+/// Pure: a provider's model for a tier from its catalog (discovery order, blended price).
+/// Prices decide when known; otherwise the family name does (fast variants vs the flagship).
+pub fn pick_tier(models: &[(String, Option<f64>)], tier: Tier) -> Option<String> {
+    let general: Vec<&(String, Option<f64>)> = models.iter().filter(|(m, _)| !crate::providers::is_special_variant(m)).collect();
+    let priced = general.iter().filter_map(|(m, p)| p.map(|p| (m, p)));
+    let by_price = match tier {
+        Tier::Fast => priced.min_by(|a, b| a.1.total_cmp(&b.1)),
+        Tier::Strong => priced.max_by(|a, b| a.1.total_cmp(&b.1)),
+    };
+    if let Some((m, _)) = by_price {
+        return Some(m.to_string());
+    }
+    let ids: Vec<String> = general.iter().map(|(m, _)| m.clone()).collect();
+    match tier {
+        Tier::Fast => ids.iter().find(|m| crate::providers::is_fast_variant(m)).cloned(),
+        Tier::Strong => ids.iter().find(|m| !crate::providers::is_fast_variant(m)).cloned(),
     }
 }
 
@@ -107,6 +152,8 @@ pub struct Prov {
     pub trusted: bool,
     pub enabled: bool,
     pub default_model: Option<String>,
+    /// Enabled models with blended price, discovery order (`providers::catalog`).
+    pub models: Vec<(String, Option<f64>)>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -123,6 +170,16 @@ pub struct Route {
 
 fn pid(r: &str) -> &str {
     r.split('/').next().unwrap_or("")
+}
+
+/// A provider's model for the job's cost tier, as a full ref. None: the job has no tier or the
+/// catalog has nothing that fits.
+fn tier_ref(p: &Prov, job: Job) -> Option<String> {
+    pick_tier(&p.models, job.tier()?).map(|m| format!("{}/{m}", p.id))
+}
+
+fn tier_reason(job: Job) -> String {
+    format!("{} job: cheapest model", job.label())
 }
 
 /// The providers a helper may use: allowed list plus the parent's own, trusted and enabled only.
@@ -149,6 +206,12 @@ pub fn choose(
             if explicit.is_some_and(|m| m != parent) {
                 return Err("Helpers must keep the parent's model".into());
             }
+            // Routing off: the parent's provider only, but on the job's tier when it has one.
+            // Strict helpers keep the exact model (their mail is same-model only).
+            let home = provs.iter().find(|p| p.id == pid(parent) && p.enabled).filter(|_| !parent_strict && explicit.is_none());
+            if let Some(r) = home.and_then(|p| tier_ref(p, job)) {
+                return Ok(Route { model_ref: r, reason: tier_reason(job) });
+            }
             return Ok(Route { model_ref: parent.to_string(), reason: "Same as parent".into() });
         }
     };
@@ -168,8 +231,10 @@ pub fn choose(
         return Ok(Route { model_ref, reason: why.into() });
     }
 
+    // Another provider's model for this job: its tier model, else its default.
     let default_of = |id: &str| -> Option<String> {
-        pickable(cfg, parent, provs, id).and_then(|p| p.default_model.as_ref()).map(|m| format!("{id}/{m}"))
+        let p = pickable(cfg, parent, provs, id)?;
+        tier_ref(p, job).or_else(|| p.default_model.as_ref().map(|m| format!("{id}/{m}")))
     };
     let others: Vec<&String> = cfg.allowed.iter().filter(|a| a.as_str() != pid(parent)).collect();
     let mut note = String::new();
@@ -177,6 +242,7 @@ pub fn choose(
     let mut cands: Vec<(String, String)> = vec![];
     let job_ref = match job {
         Job::Explore => &cfg.jobs.explore,
+        Job::Test => &cfg.jobs.test,
         Job::Code => &cfg.jobs.code,
         Job::Verify => &cfg.jobs.verify,
     };
@@ -193,6 +259,9 @@ pub fn choose(
                 cands.push((r, "Second opinion on another provider".into()));
             }
         }
+    }
+    if let Some(r) = pickable(cfg, parent, provs, pid(parent)).and_then(|p| tier_ref(p, job)) {
+        cands.push((r, tier_reason(job)));
     }
     cands.push((parent.to_string(), "Same as parent".into()));
     for o in &others {
@@ -239,7 +308,7 @@ pub fn validate(cfg: &Config, provs: &[Prov]) -> Result<(), String> {
             return Err(format!("unknown provider {a}"));
         }
     }
-    for r in [&cfg.jobs.explore, &cfg.jobs.code, &cfg.jobs.verify].into_iter().flatten() {
+    for r in [&cfg.jobs.explore, &cfg.jobs.test, &cfg.jobs.code, &cfg.jobs.verify].into_iter().flatten() {
         if crate::providers::split_ref(r).is_none() {
             return Err(format!("{r} is not a provider/model reference"));
         }
@@ -286,7 +355,8 @@ pub fn providers(ctx: &Ctx) -> Vec<Prov> {
                 .enabled
                 .then(|| crate::providers::resolve(ctx, Some(&p.id)).ok().map(|(_, m)| m))
                 .flatten();
-            Prov { id: p.id, name: p.name, trusted: p.trusted, enabled: p.enabled, default_model }
+            let models = if p.enabled { crate::providers::catalog(ctx, &p.id) } else { vec![] };
+            Prov { id: p.id, name: p.name, trusted: p.trusted, enabled: p.enabled, default_model, models }
         })
         .collect()
 }
@@ -321,6 +391,17 @@ pub fn route(ctx: &Ctx, repo: Option<&str>, parent: &str, parent_strict: bool, j
 /// Is routing effectively on for this workspace right now?
 pub fn enabled(ctx: &Ctx, repo: Option<&str>) -> bool {
     load(ctx, repo).0.is_some_and(|c| c.enabled)
+}
+
+/// The review lead's model: the `review_model` setting when set, else the cheapest general model
+/// of the default model's provider, from the live catalog. None: keep the global default.
+pub fn lead_model(ctx: &Ctx) -> Option<String> {
+    let set = ctx.setting("review_model", "");
+    if !set.is_empty() {
+        return Some(set);
+    }
+    let (p, _) = crate::providers::resolve(ctx, None).ok()?;
+    pick_tier(&crate::providers::catalog(ctx, &p.id), Tier::Fast).map(|m| format!("{}/{m}", p.id))
 }
 
 /// A non-Strict helper's model, plus its route reason only when routing was on at spawn.
@@ -497,7 +578,7 @@ mod tests {
     use super::*;
 
     fn prov(id: &str, trusted: bool, enabled: bool) -> Prov {
-        Prov { id: id.into(), name: id.to_uppercase(), trusted, enabled, default_model: Some("m1".into()) }
+        Prov { id: id.into(), name: id.to_uppercase(), trusted, enabled, default_model: Some("m1".into()), models: vec![] }
     }
     fn provs() -> Vec<Prov> {
         vec![prov("a", true, true), prov("b", true, true), prov("c", true, true), prov("u", false, true), prov("d", true, false)]
@@ -671,5 +752,48 @@ mod tests {
         assert_eq!(Job::infer(None, Some("worker")).unwrap(), Job::Code);
         assert_eq!(Job::infer(Some("explore"), Some("reviewer")).unwrap(), Job::Explore);
         assert!(Job::infer(Some("nope"), None).is_err());
+    }
+
+    fn priced(list: &[(&str, Option<f64>)]) -> Vec<(String, Option<f64>)> {
+        list.iter().map(|(m, p)| (m.to_string(), *p)).collect()
+    }
+
+    #[test]
+    fn tiers_come_from_the_catalog() {
+        // Prices decide when known; special variants never qualify.
+        let cat = priced(&[("big", Some(10.0)), ("small", Some(1.0)), ("embed-x", Some(0.01))]);
+        assert_eq!(pick_tier(&cat, Tier::Fast).as_deref(), Some("small"));
+        assert_eq!(pick_tier(&cat, Tier::Strong).as_deref(), Some("big"));
+        // Unpriced (subscriptions): the family name decides.
+        let cat = priced(&[("pro-2", None), ("pro-2-mini", None), ("x-review", None)]);
+        assert_eq!(pick_tier(&cat, Tier::Fast).as_deref(), Some("pro-2-mini"));
+        assert_eq!(pick_tier(&cat, Tier::Strong).as_deref(), Some("pro-2"));
+        assert_eq!(pick_tier(&priced(&[("pro-2", None)]), Tier::Fast), None);
+    }
+
+    #[test]
+    fn jobs_get_the_cheap_tier_and_code_keeps_the_parent() {
+        let mut p = provs();
+        p[0].models = priced(&[("m1", Some(10.0)), ("m0", Some(1.0))]);
+        p[1].models = priced(&[("m1", Some(10.0)), ("tiny", Some(0.5))]);
+        let route = |c: Option<&Config>, job: Job| choose(c, "a/m1", false, job, None, &p, &none(), &[]).unwrap();
+        // Routing off: the parent's own provider, on the cheap tier for read/test/verify jobs.
+        for j in [Job::Explore, Job::Test, Job::Verify] {
+            let r = route(None, j);
+            assert_eq!(r.model_ref, "a/m0");
+            assert!(r.reason.contains("cheapest"), "{}", r.reason);
+        }
+        assert_eq!(route(None, Job::Code).model_ref, "a/m1");
+        // Strict parents keep the exact model.
+        assert_eq!(choose(None, "a/m1", true, Job::Explore, None, &p, &none(), &[]).unwrap().model_ref, "a/m1");
+        // Routing on: verify elsewhere uses the other provider's cheap tier; a busy home falls over.
+        let c = cfg(&["b"]);
+        assert_eq!(route(Some(&c), Job::Verify).model_ref, "b/tiny");
+        assert_eq!(route(Some(&c), Job::Explore).model_ref, "a/m0");
+        assert_eq!(choose(Some(&c), "a/m1", false, Job::Test, None, &p, &u(&[("a", 99.0, false)]), &[]).unwrap().model_ref, "b/tiny");
+        // A configured job model still wins.
+        let mut c = cfg(&["b"]);
+        c.jobs.test = Some("b/m1".into());
+        assert_eq!(route(Some(&c), Job::Test).model_ref, "b/m1");
     }
 }

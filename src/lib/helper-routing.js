@@ -1,7 +1,8 @@
 // Pure helpers for the "Helper models" settings section (docs/helper-routing.md).
 
 export const JOBS = [
-  { id: "explore", label: "Explore", hint: "Search, read and run tests" },
+  { id: "explore", label: "Explore", hint: "Read and search the code" },
+  { id: "test", label: "Test", hint: "Build, run tests and the product" },
   { id: "code", label: "Code", hint: "Write code" },
   { id: "verify", label: "Verify", hint: "Confirm another agent's finding" },
 ];
@@ -11,7 +12,7 @@ export const PRIVACY_LINE = "Helpers may send this workspace's code to the provi
 const GLOBAL_LINE = "Uses the global setting";
 
 export function defaultConfig() {
-  return { enabled: false, allowed: [], jobs: { explore: null, code: null, verify: null }, avoid_above_pct: 85, verify_elsewhere: true, lead_picks: false };
+  return { enabled: false, allowed: [], jobs: { explore: null, test: null, code: null, verify: null }, avoid_above_pct: 85, verify_elsewhere: true, lead_picks: false };
 }
 
 const REF = /^[^/\s]+\/\S+$/;
@@ -69,11 +70,11 @@ export function jobLabel(job) {
   return JOBS.find((j) => j.id === job)?.label ?? job;
 }
 
-// Model options for a job: "Same as parent" first, then models of allowed providers.
+// Model options for a job: "Automatic" (cheapest fitting model; Code keeps the parent's) first, then models of allowed providers.
 // A saved ref missing from the list is kept so the select never shows blank.
 export function jobModelOptions(models = [], providers = [], allowed = [], current = null) {
   const ok = new Set(pickableProviders(providers).map((p) => p.id).filter((id) => allowed.includes(id)));
-  const opts = [{ value: "", label: "Same as parent" }, ...models
+  const opts = [{ value: "", label: "Automatic" }, ...models
     .filter((m) => m.enabled !== 0 && ok.has(m.provider_id))
     .map((m) => ({ value: m.ref || `${m.provider_id}/${m.model_id}`, label: `${m.provider_name} / ${m.display || m.model_id}` }))];
   if (current && !opts.some((o) => o.value === current)) opts.push({ value: current, label: current });

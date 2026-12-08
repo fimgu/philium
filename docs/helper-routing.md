@@ -21,6 +21,7 @@ Stored in kv as JSON. `routing` is the global default; `routing:<repo_id>` is an
   "allowed": ["<provider_id>", "..."],
   "jobs": {
     "explore": null,
+    "test": null,
     "code": null,
     "verify": null
   },
@@ -37,7 +38,15 @@ Stored in kv as JSON. `routing` is the global default; `routing:<repo_id>` is an
 
 ## Jobs
 
-`agent_spawn` gains an optional `job`: `explore` (search, read, run tests), `code` (write code, default), `verify` (confirm another agent's finding). If omitted: role `reviewer`/`verifier` -> `verify`, otherwise `code`. Orchestrator briefs (agents.rs, pr_review.rs, review_run.rs) mention `job`.
+`agent_spawn` gains an optional `job`: `explore` (read and search), `test` (build, run tests, exercise the product), `code` (write code, default), `verify` (decide on another agent's finding).
+
+## Cost tiers (live catalog, no model IDs in code)
+
+Every job but `code` runs on the **fast tier**: the provider's cheapest general model by blended catalog price (`(3*price_in + price_out)/4`). Without prices (subscriptions) the family name decides: the first `mini/nano/lite/haiku/flash` variant in discovery order. Special variants (embed, audio, review, ...) never qualify. No fitting model: the parent's model. `code` keeps the parent's model.
+
+- Routing off: helpers stay on the parent's provider, on the job's tier. Strict parents keep their exact model.
+- Routing on: the tier model of the parent's provider comes right before "Same as parent", and other providers offer their tier model instead of their default.
+- The PR review lead uses the `review_model` setting when set, else the fast tier of the default provider. If omitted: role `reviewer`/`verifier` -> `verify`, otherwise `code`. Orchestrator briefs (agents.rs, pr_review.rs, review_run.rs) mention `job`.
 
 ## Choosing (pure function, unit tested)
 

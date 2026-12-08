@@ -16,7 +16,7 @@ test("default is off and malformed config fails closed", () => {
   const n = normaliseConfig({ enabled: "yes", allowed: ["a", "a", 3], jobs: { explore: "a/m", code: "bad" }, avoid_above_pct: 500, verify_elsewhere: false });
   assert.equal(n.enabled, false);
   assert.deepEqual(n.allowed, ["a"]);
-  assert.deepEqual(n.jobs, { explore: "a/m", code: null, verify: null });
+  assert.deepEqual(n.jobs, { explore: "a/m", test: null, code: null, verify: null });
   assert.equal(n.avoid_above_pct, 85);
   assert.equal(n.verify_elsewhere, false);
   assert.equal(n.lead_picks, false, "only a real true turns lead picking on");
@@ -45,7 +45,7 @@ test("labels and options", () => {
   const models = [{ provider_id: "a", provider_name: "A", model_id: "m1", ref: "a/m1", enabled: 1 }, { provider_id: "c", provider_name: "C", model_id: "m2", enabled: 1 }];
   const o = jobModelOptions(models, provs, ["a", "c"]);
   assert.deepEqual(o.map((x) => x.value), ["", "a/m1"]);
-  assert.equal(o[0].label, "Same as parent");
+  assert.equal(o[0].label, "Automatic");
   assert.deepEqual(jobModelOptions(models, provs, ["a"], "a/gone").map((x) => x.value), ["", "a/m1", "a/gone"]);
 });
 

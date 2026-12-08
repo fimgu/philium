@@ -220,12 +220,29 @@ pub fn resolve(ctx: &Ctx, model_ref: Option<&str>) -> Result<(Provider, String),
     Ok((p, mid))
 }
 
+/// Family words, not model IDs: vendors name their small fast models with these.
+const FAST_WORDS: [&str; 5] = ["mini", "nano", "lite", "haiku", "flash"];
+/// Special-purpose variants no agent should run on.
+const SPECIAL_WORDS: [&str; 12] = ["review", "auto", "preview", "instruct", "embed", "search", "image", "audio", "tts", "realtime", "transcribe", "moderation"];
+
+fn has_word(id: &str, words: &[&str]) -> bool {
+    let l = id.to_lowercase();
+    words.iter().any(|w| l.contains(w))
+}
+
+/// A small fast general model: the cheap tier when the catalog has no prices.
+pub fn is_fast_variant(id: &str) -> bool {
+    has_word(id, &FAST_WORDS) && !has_word(id, &SPECIAL_WORDS)
+}
+
+/// Not meant for general agent work (embeddings, audio, review-only, ...).
+pub fn is_special_variant(id: &str) -> bool {
+    has_word(id, &SPECIAL_WORDS)
+}
+
 /// Never pick review/auto/mini-style variants as the implicit default.
 fn is_minor_variant(id: &str) -> bool {
-    let l = id.to_lowercase();
-    ["review", "auto", "mini", "nano", "lite", "haiku", "flash", "preview", "instruct", "embed", "search", "image", "audio", "tts", "realtime", "transcribe", "moderation"]
-        .iter()
-        .any(|w| l.contains(w))
+    has_word(id, &FAST_WORDS) || has_word(id, &SPECIAL_WORDS)
 }
 
 /// Flagship pick: discovery order (as stored), skipping minor variants;
@@ -235,19 +252,28 @@ pub fn pick_default<'a>(ids: &'a [String]) -> Option<&'a String> {
 }
 
 fn first_model(ctx: &Ctx, pid: &str) -> Option<String> {
-    let rows = ctx.db.query("SELECT model_id FROM models WHERE provider_id=?1 AND enabled=1", [pid]).ok()?;
-    let enabled: Vec<String> = rows.iter().filter_map(|r| r["model_id"].as_str().map(str::to_string)).collect();
+    let ids: Vec<String> = catalog(ctx, pid).into_iter().map(|m| m.0).collect();
+    pick_default(&ids).cloned()
+}
+
+/// A provider's enabled models in discovery order (alphabetical after the known order), each
+/// with a blended price per 1M tokens when the catalog has one. Agent traffic is mostly input,
+/// so input weighs three times output.
+pub fn catalog(ctx: &Ctx, pid: &str) -> Vec<(String, Option<f64>)> {
+    let Ok(rows) = ctx.db.query("SELECT model_id, price_in, price_out FROM models WHERE provider_id=?1 AND enabled=1", [pid]) else { return vec![] };
+    let price = |r: &Value| Some((r["price_in"].as_f64()? * 3.0 + r["price_out"].as_f64()?) / 4.0);
+    let enabled: Vec<(String, Option<f64>)> = rows.iter().filter_map(|r| Some((r["model_id"].as_str()?.to_string(), price(r)))).collect();
     // Discovery order saved by refresh_models; alphabetical as a fallback.
     let order: Vec<String> = ctx
         .db
         .kv_get(&format!("models_order.{pid}"))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let mut ids: Vec<String> = order.into_iter().filter(|m| enabled.contains(m)).collect();
-    let mut rest: Vec<String> = enabled.into_iter().filter(|m| !ids.contains(m)).collect();
-    rest.sort();
-    ids.extend(rest);
-    pick_default(&ids).cloned()
+    let mut out: Vec<(String, Option<f64>)> = order.iter().filter_map(|m| enabled.iter().find(|e| &e.0 == m).cloned()).collect();
+    let mut rest: Vec<(String, Option<f64>)> = enabled.into_iter().filter(|e| !order.contains(&e.0)).collect();
+    rest.sort_by(|a, b| a.0.cmp(&b.0));
+    out.extend(rest);
+    out
 }
 
 /// Push enabled API-key providers (with keys from the vault) to the gateway.
