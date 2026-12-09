@@ -180,6 +180,21 @@ fn save_login(origin: &str, login: Option<&str>) -> Result<(), String> {
     crate::secrets::set(GH_LOGINS, &Value::Object(map).to_string())
 }
 /// The `owner/name` a checkout's remote points at.
+/// `owner/repo` and number from a pasted GitHub pull request link. Accepts what people paste:
+/// with or without scheme or `www.`, trailing `/files`, query or fragment.
+pub(crate) fn parse_pr_url(url: &str) -> Result<(String, i64), String> {
+    const BAD: &str = "Paste a GitHub pull request link, like github.com/owner/repo/pull/123";
+    let s = url.trim();
+    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
+    let s = s.strip_prefix("www.").unwrap_or(s);
+    let rest = s.strip_prefix("github.com/").ok_or(BAD)?;
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let (Some(owner), Some(repo), Some("pull"), Some(n)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(BAD.into()) };
+    let pr = n.parse::<i64>().ok().filter(|v| *v > 0).ok_or("That link has no valid pull request number")?;
+    Ok((format!("{owner}/{repo}"), pr))
+}
+
 pub(crate) fn origin_of(remote_url: &str) -> Result<String, String> {
     origin(remote_url)
 }
@@ -266,6 +281,23 @@ pub async fn call(ctx: &Ctx, method: &str, a: Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parses_pasted_pull_request_links() {
+        let ok = |u: &str| super::parse_pr_url(u).unwrap();
+        let want = ("adaptive-scale/inventorize".to_string(), 5911);
+        for u in [
+            "github.com/adaptive-scale/inventorize/pull/5911",
+            "https://github.com/adaptive-scale/inventorize/pull/5911",
+            "http://www.github.com/adaptive-scale/inventorize/pull/5911/",
+            " https://github.com/adaptive-scale/inventorize/pull/5911/files?w=1#diff ",
+        ] {
+            assert_eq!(ok(u), want, "{u}");
+        }
+        for u in ["", "github.com/a/b", "https://github.com/a/b/issues/3", "https://github.com/a/b/pull/x", "https://github.com/a/b/pull/0", "https://gitlab.com/a/b/pull/1", "https://github.com.evil.io/a/b/pull/1"] {
+            assert!(super::parse_pr_url(u).is_err(), "{u}");
+        }
+    }
+
     use super::*;
 
     #[test]

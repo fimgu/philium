@@ -301,17 +301,25 @@ export function PrReviewer(props) {
 
   useVisibleEvent('pr_review:changed', () => { reloadData(); reloadList(); reloadSettings(); }, { debounceMs: 300 });
 
+  const [urlError, setUrlError] = createSignal('');
+
   async function startReview() {
     const u = url().trim();
     if (!u) return;
     setBusy(true);
+    setUrlError('');
     try {
       const r = await rpc('pr_review.start', { repo_id: props.repo, url: u }, { local: true });
       setPr(r.pr);
       setUrl('');
       await Promise.all([reloadData(), reloadList()]);
       toast('Review started.', 'secure');
-    } catch (e) { toast(String(e), 'danger'); } finally { setBusy(false); }
+    } catch (e) {
+      // A link we can't use is the person's to fix right here, not an app failure.
+      const msg = String(e?.message ?? e);
+      if (/pull request link|pull request number|this checkout is/.test(msg)) setUrlError(msg);
+      else toast(msg, 'danger');
+    } finally { setBusy(false); }
   }
 
   async function toggleAuto(on) {
@@ -402,12 +410,15 @@ export function PrReviewer(props) {
         <input
           aria-label="Pull request URL"
           class="input grow"
-          placeholder="https://github.com/org/repo/pull/123"
+          placeholder="github.com/org/repo/pull/123"
           value={url()}
-          onInput={(e) => setUrl(e.currentTarget.value)}
+          aria-invalid={urlError() ? 'true' : undefined}
+          aria-describedby={urlError() ? 'pr-url-error' : undefined}
+          onInput={(e) => { setUrl(e.currentTarget.value); setUrlError(''); }}
         />
         <Button type="submit" variant="primary" busy={busy()} disabled={!url().trim()}>Review</Button>
       </form>
+      <Show when={urlError()}><p id="pr-url-error" role="alert" class="small" style={{ color: 'var(--danger)' }}>{urlError()}</p></Show>
       <Show when={shown()} fallback={<p class="small faint">Paste a pull request URL to start, or pick a reviewed PR below.</p>}>
         <ReviewCard data={data()} onStop={stop} onRestart={restart} onDone={done} onPublish={publish} onWaive={waive} onClose={() => setPr(null)} />
       </Show>

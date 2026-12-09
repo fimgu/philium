@@ -99,7 +99,7 @@ fn open(data_dir: &PathBuf) -> Result<Arc<Ctx>, String> {
 
 /// The repository and pull request a GitHub URL points at, and the review Philium has for it.
 fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), String> {
-    let (origin, pr) = parse_pr_url(url)?;
+    let (origin, pr) = crate::github::parse_pr_url(url)?;
     let id = crate::repos::list(&ctx.db)?
         .into_iter()
         .find(|r| crate::github::origin_of(r.remote()).is_ok_and(|o| o == origin))
@@ -109,23 +109,6 @@ fn resolve(ctx: &Arc<Ctx>, url: &str) -> Result<(String, i64, Option<Value>), St
     Ok((id, pr, review))
 }
 
-/// `origin` and pull request number from a GitHub pull request URL.
-fn parse_pr_url(url: &str) -> Result<(String, i64), String> {
-    let rest = url
-        .trim()
-        .trim_start_matches("https://github.com/")
-        .trim_start_matches("http://github.com/")
-        .trim_start_matches("github.com/");
-    let rest = rest.split(['?', '#']).next().unwrap_or("");
-    let mut parts = rest.split('/').filter(|s| !s.is_empty());
-    let owner = parts.next().ok_or("Not a pull request URL")?;
-    let repo = parts.next().ok_or("Not a pull request URL")?;
-    if parts.next() != Some("pull") {
-        return Err("Not a pull request URL".into());
-    }
-    let pr: i64 = parts.next().and_then(|s| s.parse().ok()).ok_or("No pull request number in the URL")?;
-    Ok((format!("{owner}/{repo}"), pr))
-}
 
 async fn status(ctx: &Arc<Ctx>, url: &str) -> Result<Value, String> {
     let (_, pr, review) = resolve(ctx, url)?;
@@ -139,18 +122,5 @@ async fn restart(ctx: &Arc<Ctx>, url: &str) -> Result<Value, String> {
         Some(id) => crate::review::pr_review::call(ctx, "restart", json!({"id": id})).await,
         // No review yet: start one for this pull request.
         None => crate::review::pr_review::call(ctx, "start", json!({"repo_id": repo, "url": format!("https://github.com/{repo}/pull/{pr}")})).await,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_pull_request_urls() {
-        assert_eq!(parse_pr_url("https://github.com/adaptive-scale/inventorize/pull/5714").unwrap(), ("adaptive-scale/inventorize".to_string(), 5714));
-        assert_eq!(parse_pr_url("https://github.com/a/b/pull/12/files").unwrap(), ("a/b".to_string(), 12));
-        assert!(parse_pr_url("https://github.com/a/b").is_err());
-        assert!(parse_pr_url("https://github.com/a/b/issues/3").is_err());
     }
 }

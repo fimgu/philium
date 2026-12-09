@@ -343,11 +343,11 @@ fn repo_path(ctx: &Ctx, repo: &str) -> Result<std::path::PathBuf, String> {
 }
 
 fn parse_pr_url(url: &str, expected: &str) -> Result<i64, String> {
-    let (owner_repo, n) = url.trim().trim_end_matches('/').strip_prefix("https://github.com/").and_then(|u| u.split_once("/pull/")).ok_or("Enter a GitHub pull request URL")?;
-    if !owner_repo.eq_ignore_ascii_case(expected) || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("PR must belong to the selected checkout".into());
+    let (owner_repo, n) = crate::github::parse_pr_url(url)?;
+    if !owner_repo.eq_ignore_ascii_case(expected) {
+        return Err(format!("That pull request is in {owner_repo}, but this checkout is {expected}"));
     }
-    n.parse::<i64>().ok().filter(|v| *v > 0).ok_or_else(|| "Invalid PR number".into())
+    Ok(n)
 }
 
 /// Start a review for a PR, or reuse one already running at the same head.
