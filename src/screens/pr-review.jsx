@@ -9,7 +9,8 @@ import { useGitHubConnection } from '../ui/github-account.jsx';
 import { useVisibleEvent } from '../lib/visibility.js';
 import { plainError } from '../lib/plain-error.js';
 import { Markdown } from '../ui/markdown.jsx';
-import { Button, Toggle, TextArea, Modal, toast, confirm, createLoadErrors, LoadError } from '../ui/kit.jsx';
+import { Button, Toggle, TextArea, Modal, ModelPicker, toast, confirm, createLoadErrors, LoadError } from '../ui/kit.jsx';
+import { useStore } from '../lib/store.js';
 import {
   verdictLabel, verdictTone, tally, tallyLine, groupByKind,
   itemMark, verifyLine, escalationLine, originLabel, severityLabel, basisLabel, coverageLine,
@@ -288,6 +289,7 @@ export function PrReviewer(props) {
   const [prLimit, setPrLimit] = createSignal(20);
   const [leftovers, setLeftovers] = createSignal([]);
   const [github] = useGitHubConnection(() => props.repo);
+  const store = useStore();
 
   const [errors, wrap] = createLoadErrors();
   const [settings, { refetch: reloadSettings }] = createResource(() =>
@@ -325,6 +327,14 @@ export function PrReviewer(props) {
   async function toggleAuto(on) {
     try { await rpc('pr_review.settings_set', { auto: on }, { local: true }); await reloadSettings(); }
     catch (e) { toast(String(e), 'danger'); }
+  }
+
+  async function setLeadModel(m) {
+    try {
+      await rpc('pr_review.settings_set', { lead_model: m || null }, { local: true });
+      await reloadSettings();
+      toast(m ? `New reviews start their lead on ${m}.` : 'New reviews pick the lead model automatically.', 'good');
+    } catch (e) { toast(String(e), 'danger'); }
   }
 
   async function setRerun(on) {
@@ -480,6 +490,22 @@ export function PrReviewer(props) {
           on={settings()?.rerun === 'auto'}
           onChange={setRerun}
         />
+        <div class="field" aria-label="Review lead model">
+          <div class="small">Lead model</div>
+          <div class="row" style={{ gap: '8px', 'align-items': 'center' }}>
+            <ModelPicker
+              value={settings()?.lead_model || ''}
+              onValue={setLeadModel}
+              models={store.models() ?? []}
+              providers={store.providers() ?? []}
+              placeholder={settings()?.lead_default ? `Automatic (${settings().lead_default})` : 'Automatic (cheapest fast model)'}
+            />
+            <Show when={settings()?.lead_model}>
+              <Button variant="ghost" onClick={() => setLeadModel('')}>Use automatic</Button>
+            </Show>
+          </div>
+          <p class="small faint" style={{ margin: '4px 0 0' }}>The agent that plans the review and hands work to helpers. Automatic uses the cheapest fast model of your default provider. Applies to reviews started after the change.</p>
+        </div>
         <PolicyPanel data={policy()} onMode={setMode} />
       </details>
       <Show when={leftovers().length > 0}>

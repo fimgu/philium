@@ -1054,7 +1054,7 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "settings_get" => {
-            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx), "problem": watcher_problem_for(ctx, a["repo_id"].as_str())});
+            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx), "problem": watcher_problem_for(ctx, a["repo_id"].as_str()), "lead_model": lead_model_setting(ctx), "lead_default": crate::routing::lead_model(ctx).filter(|_| lead_model_setting(ctx).is_null())});
             if let Some(repo) = a["repo_id"].as_str() {
                 out["mode"] = json!(ctx.db.kv_get(&format!("pr_review.mode:{repo}")).filter(|m| !m.is_empty()));
             }
@@ -1070,7 +1070,15 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
                 }
                 ctx.db.kv_set("pr_review.rerun", rerun)?;
             }
-            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx)});
+            if let Some(m) = a.get("lead_model") {
+                // null or "" goes back to the automatic pick (the cheapest fast model).
+                let m = m.as_str().unwrap_or("").trim();
+                if !m.is_empty() && !m.contains('/') {
+                    return Err("lead_model is provider/model".into());
+                }
+                ctx.db.kv_set("setting.review_model", m)?;
+            }
+            let mut out = json!({"auto": ctx.db.kv_get("pr_review.auto").as_deref() == Some("1"), "rerun": rerun_setting(ctx), "lead_model": lead_model_setting(ctx)});
             if let (Some(repo), Some(_)) = (a["repo_id"].as_str(), a.get("mode")) {
                 // null or "" clears the override (back to the file's mode).
                 let mode = a["mode"].as_str().unwrap_or("");
@@ -1094,6 +1102,12 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         }
         _ => Err(format!("unknown pr_review.{m}")),
     }
+}
+
+/// The model the person chose for review leads, or null for the automatic pick.
+fn lead_model_setting(ctx: &Ctx) -> Value {
+    let m = ctx.setting("review_model", "");
+    if m.is_empty() { Value::Null } else { json!(m) }
 }
 
 /// What happens when a reviewed pull request gets a new head: `ask` (the default) marks the
@@ -1911,6 +1925,14 @@ mod tests {
         assert!(!store::set_new_head(&ctx.db, "rv", "h2").unwrap(), "announced once");
         assert!(call(&ctx, "settings_set", json!({"rerun":"always"})).await.is_err());
         assert_eq!(call(&ctx, "settings_set", json!({"rerun":"auto"})).await.unwrap()["rerun"], "auto");
+        // The review lead's model: set, used by the lead, then back to automatic.
+        assert!(call(&ctx, "settings_set", json!({"lead_model":"no-provider"})).await.is_err());
+        let out = call(&ctx, "settings_set", json!({"lead_model":"p/big"})).await.unwrap();
+        assert_eq!(out["lead_model"], "p/big");
+        assert_eq!(crate::routing::lead_model(&ctx).as_deref(), Some("p/big"));
+        assert_eq!(call(&ctx, "settings_get", json!({})).await.unwrap()["lead_model"], "p/big");
+        call(&ctx, "settings_set", json!({"lead_model":null})).await.unwrap();
+        assert!(call(&ctx, "settings_get", json!({})).await.unwrap()["lead_model"].is_null());
     }
 
     #[test]

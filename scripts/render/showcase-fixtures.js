@@ -219,7 +219,7 @@ export const SHOWCASE = {
   },
   "routing.preview": { model_ref: "chatgpt/gpt-6.1", reason: "Claude at 92%, used ChatGPT" },
   "routing.set": { ok: true },
-  "pr_review.settings_get": { auto: true, rerun: "ask" },
+  "pr_review.settings_get": { auto: true, rerun: "ask", lead_model: null, lead_default: "anthropic/fast-model" },
   "pr_review.list": [],
   "memory.list": [
     { id: "m1", kind: "rule", title: "Never edit generated files under src/gen; change the schema and regenerate.", body: "", files: ["src/gen/"], source: "you", author: "you", updated_at: now - 6 * 86400000, uses: 14, stale: false },
