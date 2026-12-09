@@ -1028,6 +1028,11 @@ pub async fn call(ctx: &Arc<Ctx>, m: &str, a: Value) -> Result<Value, String> {
         }
         "restart" => {
             let r = row(ctx, &crate::ctx::arg_str(&a, "id")?)?;
+            // A review waiting on the person (budget spent, blocked) at the same head would
+            // otherwise be handed back as is, so Restart did nothing. Retire it first.
+            if ["queued", "running", "needs_you"].contains(&r.state.as_str()) {
+                supersede(ctx, &r.id, State::Superseded).await?;
+            }
             Ok(start_review(ctx, &r.repo, r.pr, r.auto).await?.json())
         }
         "note_add" => {
