@@ -505,7 +505,7 @@ impl Gateway {
         if s.state != "pending" {
             self.persist(&s);
             if let Some(tree) = finished_tree {
-                self.charge(&tree, s.input_tokens.unwrap_or(0).saturating_add(s.output_tokens.unwrap_or(0)));
+                self.charge(&tree, budget_tokens(s.input_tokens.unwrap_or(0), s.cached_tokens.unwrap_or(0), s.output_tokens.unwrap_or(0)));
             }
         }
         let _ = self.events.send(s);
@@ -1331,10 +1331,27 @@ async fn antigravity(
     out
 }
 
+/// Tokens a request counts against a budget. Cache reads count a tenth: providers bill them at
+/// about a tenth of fresh input, and an agent rereads its whole context every turn, so counting
+/// them in full made a normal multi-agent review (94% cache reads) look ten times its real size.
+pub fn budget_tokens(input: u64, cached: u64, output: u64) -> u64 {
+    let cached = cached.min(input);
+    (input - cached).saturating_add(cached / 10).saturating_add(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn budget_counts_cache_reads_at_a_tenth() {
+        assert_eq!(super::budget_tokens(1000, 0, 50), 1050);
+        assert_eq!(super::budget_tokens(1000, 900, 50), 100 + 90 + 50);
+        assert_eq!(super::budget_tokens(100, 500, 0), 10, "cached never exceeds input");
+        // The review that hit the old cap: 10.0M in, 9.36M of it cached, 147k out.
+        assert_eq!(super::budget_tokens(9_997_434, 9_357_837, 146_575), 1_721_955);
+    }
 
     type Seen = Arc<StdMutex<Vec<(HeaderMap, String)>>>;
 

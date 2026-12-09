@@ -425,7 +425,7 @@ pub fn members(db: &Db, review: &str) -> Result<Vec<(String, String)>, String> {
 
 /// Tokens one agent spent since `since`, from the gateway ledger (keyed by name or id).
 pub fn agent_tokens(db: &Db, id: &str, name: &str, since: i64) -> Result<i64, String> {
-    count(db, "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3", params![id, name, since])
+    count(db, "SELECT COALESCE(SUM(tokens_in-MIN(tokens_cached,tokens_in)+MIN(tokens_cached,tokens_in)/10+tokens_out),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3", params![id, name, since])
 }
 
 /// What one agent spent since `since`: tokens, estimated dollars (None when nothing was
@@ -440,7 +440,7 @@ pub struct Spend {
 pub fn agent_spend(db: &Db, id: &str, name: &str, since: i64) -> Result<Spend, String> {
     db.read(|c| {
         c.query_row(
-            "SELECT COALESCE(SUM(tokens_in+tokens_out),0), SUM(cost), COALESCE(MAX(billing='included'),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3",
+            "SELECT COALESCE(SUM(tokens_in-MIN(tokens_cached,tokens_in)+MIN(tokens_cached,tokens_in)/10+tokens_out),0), SUM(cost), COALESCE(MAX(billing='included'),0) FROM requests WHERE (agent_id=?1 OR agent_id=?2) AND ts>=?3",
             params![id, name, since],
             |r| Ok(Spend { tokens: r.get(0)?, cost: r.get(1)?, included: r.get::<_, i64>(2)? != 0 }),
         )

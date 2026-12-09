@@ -6,11 +6,11 @@ use serde_json::{json, Value};
 
 pub const PATH: &str = ".philium/review-policy.yml";
 
-/// Token cap for a review whose policy file sets none, counted over the whole agent tree.
-/// Past reviews used a median of about 19M tokens, most of it cached input, and the worst
-/// ran to 95M. 10M stops a runaway review early while a normal one finishes. A repository
-/// can raise or lower it with `budget_tokens` in its policy file.
-pub const DEFAULT_BUDGET_TOKENS: u64 = 10_000_000;
+/// Token cap for a review whose policy file sets none, counted over the whole agent tree with
+/// cache reads at a tenth (`gateway::budget_tokens`). A 12-agent review of a 4-service PR came
+/// to about 1.7M on that count (10M raw, 94% cache reads). 5M leaves room for bigger PRs and
+/// still stops a runaway. A repository can raise or lower it with `budget_tokens` in its policy file.
+pub const DEFAULT_BUDGET_TOKENS: u64 = 5_000_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
